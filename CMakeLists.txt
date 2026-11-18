@@ -537,6 +537,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_paired_flowpaths_cpu.cpp
     src/cpu/lsdtt_landscape_equilibration_cpu.cpp
     src/cpu/lsdtt_manning_hydraulics_cpu.cpp
+    src/cpu/lsdtt_medial_axis_cpu.cpp
 )
 
 if(LSDTT_HAS_EIGEN)
@@ -660,6 +661,7 @@ lsdtt_cli(lsdtt-raster-preprocessing   cli/lsdtt-raster-preprocessing.cpp)
 lsdtt_cli(lsdtt-synthetic-surfaces cli/lsdtt-synthetic-surfaces.cpp)
 lsdtt_cli(lsdtt-synthetic-networks     cli/lsdtt-synthetic-networks.cpp)
 lsdtt_cli(lsdtt-surface-metrics        cli/lsdtt-surface-metrics.cpp)
+lsdtt_cli(lsdtt-medial-axis             cli/lsdtt-medial-axis.cpp)
 lsdtt_cli(lsdtt-slope-area             cli/lsdtt-slope-area.cpp)
 lsdtt_cli(lsdtt-channel-extraction     cli/lsdtt-channel-extraction.cpp)
 lsdtt_cli(lsdtt-internal-drainage      cli/lsdtt-internal-drainage.cpp)
