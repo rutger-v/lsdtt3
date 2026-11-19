@@ -59,6 +59,7 @@ struct ball_result
 {
     point3d center;
     double radius = 0.0;
+    point3d source_surface_point;
     std::size_t neighbour_cell = 0;
 };
 
@@ -188,6 +189,7 @@ bool shrink_ball_at_cell(
 
     result.center = center_next;
     result.radius = radius;
+    result.source_surface_point = p;
     result.neighbour_cell = point_cells[neighbour_next];
     return true;
 }
@@ -311,8 +313,164 @@ medial_axis_result compute_interior_medial_axis(
             continue;
         }
         result.points.push_back(medial_axis_point{
-            ball.center, ball.radius, point_cells[i], ball.neighbour_cell});
+            ball.center, ball.radius, point_cells[i], ball.source_surface_point,
+            ball.neighbour_cell});
     }
+    return result;
+}
+
+std::vector<medial_axis_ridge_point> project_interior_medial_axis_to_dem_cells(
+    const lsdtt_raster_cpu& dem,
+    const std::vector<medial_axis_point>& medial_points)
+{
+    if (dem.empty()) throw std::invalid_argument("DEM raster is empty");
+    dem.get_meta().check_projected_metres();
+
+    const auto& z = dem.get_data();
+    const auto& mask = dem.get_mask();
+    const auto& meta = dem.get_meta();
+    std::vector<point3d> surface_points;
+    surface_points.reserve(z.size());
+    for (int row = 0; row < meta.n_rows; ++row)
+    {
+        for (int col = 0; col < meta.n_cols; ++col)
+        {
+            const std::size_t cell = static_cast<std::size_t>(row) *
+                                     static_cast<std::size_t>(meta.n_cols) +
+                                     static_cast<std::size_t>(col);
+            if (mask[cell] == 0u || meta.is_nodata(z[cell]) ||
+                !std::isfinite(z[cell]))
+                continue;
+            surface_points.push_back(point3d{
+                cell_centre_x(meta, col), cell_centre_y(meta, row), z[cell]});
+        }
+    }
+    if (surface_points.empty() || medial_points.empty()) return {};
+
+    const kd_tree_3d tree(surface_points);
+    std::vector<std::size_t> selected_cells;
+    std::vector<medial_axis_ridge_point> result;
+    selected_cells.reserve(medial_points.size());
+    result.reserve(medial_points.size());
+
+    for (const medial_axis_point& medial : medial_points)
+    {
+        const point3d& p = medial.source_surface_point;
+        const double half_cell = 0.5 * meta.cell_size;
+        const point3d q{
+            cell_centre_x(meta, static_cast<int>(
+                medial.neighbour_cell % static_cast<std::size_t>(meta.n_cols))),
+            cell_centre_y(meta, static_cast<int>(
+                medial.neighbour_cell / static_cast<std::size_t>(meta.n_cols))),
+            z[medial.neighbour_cell]};
+
+        const double x_low = std::min(p.x, q.x);
+        const double x_high = std::max(p.x, q.x);
+        const double y_low = std::min(p.y, q.y);
+        const double y_high = std::max(p.y, q.y);
+
+        const point3d pq = subtract(q, p);
+        const double pq_length_squared = dot(pq, pq);
+        if (!(pq_length_squared > 0.0) || !std::isfinite(pq_length_squared))
+            continue;
+        const point3d c_minus_p = subtract(medial.center, p);
+        const double projection_factor = dot(c_minus_p, pq) / pq_length_squared;
+        const point3d point_on_line{
+            p.x + projection_factor * pq.x,
+            p.y + projection_factor * pq.y,
+            p.z + projection_factor * pq.z};
+        const point3d direction = subtract(point_on_line, medial.center);
+        const double direction_length = norm(direction);
+        if (!(direction_length > 0.0) || !std::isfinite(direction_length))
+            continue;
+
+        int col_min = static_cast<int>(std::ceil(
+            (x_low - half_cell - meta.x_min) / meta.cell_size));
+        int col_max = static_cast<int>(std::floor(
+            (x_high + half_cell - meta.x_min) / meta.cell_size));
+        int row_min = static_cast<int>(std::ceil(
+            (meta.y_max() - (y_high + half_cell)) / meta.cell_size));
+        int row_max = static_cast<int>(std::floor(
+            (meta.y_max() - (y_low - half_cell)) / meta.cell_size));
+        col_min = std::clamp(col_min, 0, meta.n_cols - 1);
+        col_max = std::clamp(col_max, 0, meta.n_cols - 1);
+        row_min = std::clamp(row_min, 0, meta.n_rows - 1);
+        row_max = std::clamp(row_max, 0, meta.n_rows - 1);
+        if (col_min > col_max || row_min > row_max) continue;
+
+        // KD-tree range query for the 3D envelope around the p-q endpoints;
+        // retain candidates inside the Python script's exact XY box below.
+        const point3d query{
+            0.5 * (p.x + q.x), 0.5 * (p.y + q.y),
+            0.5 * (p.z + q.z)};
+        const double z_range = std::abs(p.z - q.z) * 0.5;
+        const double search_radius = std::sqrt(
+            0.25 * pq_length_squared +
+            0.25 * meta.cell_size * meta.cell_size + z_range * z_range);
+        const auto tree_candidates = tree.radius_search(query, search_radius);
+
+        double best_distance = std::numeric_limits<double>::infinity();
+        std::size_t best_cell = std::numeric_limits<std::size_t>::max();
+        for (const std::size_t point_index : tree_candidates)
+        {
+            const point3d& candidate = surface_points[point_index];
+            const double candidate_col_position =
+                (candidate.x - meta.x_min) / meta.cell_size - 0.5;
+            const double candidate_row_position =
+                (meta.y_max() - candidate.y) / meta.cell_size - 0.5;
+            const int candidate_col = static_cast<int>(std::llround(
+                candidate_col_position));
+            const int candidate_row = static_cast<int>(std::llround(
+                candidate_row_position));
+            if (candidate_col < col_min || candidate_col > col_max ||
+                candidate_row < row_min || candidate_row > row_max)
+                continue;
+            const point3d offset = subtract(medial.center, candidate);
+            const point3d cross{
+                offset.y * direction.z - offset.z * direction.y,
+                offset.z * direction.x - offset.x * direction.z,
+                offset.x * direction.y - offset.y * direction.x};
+            const double distance = norm(cross) / direction_length;
+            if (distance < best_distance ||
+                (distance == best_distance && point_index < best_cell))
+            {
+                best_distance = distance;
+                best_cell = point_index;
+            }
+        }
+        if (best_cell == std::numeric_limits<std::size_t>::max()) continue;
+
+        // The k-d tree indexes compact valid-surface points. Translate back to
+        // the DEM cell by exact XY cell-center lookup for stable aggregation.
+        const point3d& selected = surface_points[best_cell];
+        const int col = static_cast<int>(std::llround(
+            (selected.x - meta.x_min) / meta.cell_size - 0.5));
+        const int row = static_cast<int>(std::llround(
+            (meta.y_max() - selected.y) / meta.cell_size - 0.5));
+        if (row < 0 || row >= meta.n_rows || col < 0 || col >= meta.n_cols)
+            continue;
+        const std::size_t selected_cell = static_cast<std::size_t>(row) *
+                                          static_cast<std::size_t>(meta.n_cols) +
+                                          static_cast<std::size_t>(col);
+        const auto found = std::find(selected_cells.begin(), selected_cells.end(),
+                                     selected_cell);
+        if (found == selected_cells.end())
+        {
+            selected_cells.push_back(selected_cell);
+            result.push_back(medial_axis_ridge_point{
+                selected, medial.radius_metres, {medial.radius_metres}, 1});
+        }
+        else
+        {
+            auto& aggregate = result[static_cast<std::size_t>(
+                std::distance(selected_cells.begin(), found))];
+            aggregate.radii_metres.push_back(medial.radius_metres);
+            aggregate.radius_largest_metres = std::max(
+                aggregate.radius_largest_metres, medial.radius_metres);
+            ++aggregate.count;
+        }
+    }
+
     return result;
 }
 

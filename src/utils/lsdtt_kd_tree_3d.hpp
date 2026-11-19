@@ -91,6 +91,20 @@ public:
         return best;
     }
 
+    // Return indices within a Euclidean radius, ordered by source index.
+    [[nodiscard]] std::vector<std::size_t> radius_search(
+        const point3d& query, double radius) const
+    {
+        validate_query(query);
+        if (!std::isfinite(radius) || radius < 0.0)
+            throw std::invalid_argument(
+                "kd_tree_3d search radius must be finite and non-negative");
+        std::vector<std::size_t> result;
+        radius_search(root_, query, radius * radius, result);
+        std::sort(result.begin(), result.end());
+        return result;
+    }
+
     // Return up to k nearest indices excluding every point at exactly the same
     // coordinates as excluded_index. Useful when duplicate raster samples
     // represent the same geometric surface location.
@@ -237,6 +251,24 @@ private:
             : best.back().distance_squared;
         if (delta * delta <= worst)
             search_excluding_location(far_child, query, k, excluded_point, best);
+    }
+
+    void radius_search(int node_index, const point3d& query,
+                       double radius_squared,
+                       std::vector<std::size_t>& result) const
+    {
+        if (node_index < 0) return;
+        const node& current = nodes_[static_cast<std::size_t>(node_index)];
+        const point3d& point = points_[current.point_index];
+        if (distance_squared(query, point) <= radius_squared)
+            result.push_back(current.point_index);
+
+        const double delta = query[current.axis] - point[current.axis];
+        const int near_child = delta <= 0.0 ? current.left : current.right;
+        const int far_child = delta <= 0.0 ? current.right : current.left;
+        radius_search(near_child, query, radius_squared, result);
+        if (delta * delta <= radius_squared)
+            radius_search(far_child, query, radius_squared, result);
     }
 
     static void validate_query(const point3d& query)

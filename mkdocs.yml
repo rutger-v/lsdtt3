@@ -98,6 +98,7 @@ nav:
       - Raster preprocessing: cli_reference/cli_reference_lsdtt_raster_preprocessing.md
     - Surface analysis:
       - Surface metrics: cli_reference/cli_reference_lsdtt_surface_metrics.md
+      - Medial axis: cli_reference/cli_reference_lsdtt_medial_axis.md
       - Feature finder: cli_reference/cli_reference_lsdtt_feature_finder.md
       - Spectral analysis: cli_reference/cli_reference_lsdtt_spectral_analysis.md
       - Raster calculator: cli_reference/cli_reference_lsdtt_raster_calculator.md

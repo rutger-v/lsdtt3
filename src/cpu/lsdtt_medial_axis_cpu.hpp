@@ -36,7 +36,16 @@ struct medial_axis_point
     point3d center;
     double radius_metres = 0.0;
     std::size_t source_cell = 0;
+    point3d source_surface_point;
     std::size_t neighbour_cell = 0;
+};
+
+struct medial_axis_ridge_point
+{
+    point3d surface_point;
+    double radius_largest_metres = 0.0;
+    std::vector<double> radii_metres;
+    std::size_t count = 0;
 };
 
 struct medial_axis_result
@@ -56,5 +65,14 @@ struct medial_axis_result
     const lsdtt_raster_cpu& dzdx,
     const lsdtt_raster_cpu& dzdy,
     const medial_axis_options& options = {});
+
+// Project interior MAT centers to the closest valid DEM cell-center sample
+// using the p-q perpendicular-line method from MAT_ridge_point_detection.py.
+// Returns one record per selected surface cell, aggregating all contributing
+// medial-ball radii in input point order.
+[[nodiscard]] std::vector<medial_axis_ridge_point>
+project_interior_medial_axis_to_dem_cells(
+    const lsdtt_raster_cpu& dem,
+    const std::vector<medial_axis_point>& medial_points);
 
 } // namespace lsdtt
