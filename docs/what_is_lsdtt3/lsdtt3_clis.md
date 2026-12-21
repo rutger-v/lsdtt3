@@ -126,7 +126,7 @@ The physics, the scaling schemes and the CRONUS/OCTOPUS comparisons are in
 |---|---|
 | `lsdtt-lem` | Landscape evolution model descended from MuddPILE and DONKmodel. Fluvial incision plus a choice of hillslope solvers. |
 | `lsdtt-advection-diffusion` | A deliberately small transient model (D8 or D-infinity fluvial incision, linear hillslope diffusion, uniform uplift) for controlled numerical experiments. |
-| `lsdtt-litho-lem` | The same small transient model over 3D lithology: a stratigraphic potential field built from planar and folded deformation steps, cut into units whose erodibility sets K as the rock is exhumed. |
+| `lsdtt-litho-lem` | The same small transient model over 3D lithology: a stratigraphic potential field built from planar and folded deformation steps, cut into units whose erodibility K and hillslope diffusivity D apply as the rock is exhumed. |
 | `lsdtt-lithology-erodibility` | Turns a lithology map and a lithology → erodibility table into an erodibility (K) raster for `lsdtt-lem`. |
 | `lsdtt-synthetic-surfaces` | Synthetic rasters for testing analysis routines. |
 | `lsdtt-synthetic-networks` | Synthetic Optimal Channel Networks; branching changes with the energy exponent gamma. |

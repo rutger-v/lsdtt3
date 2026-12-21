@@ -154,13 +154,33 @@ lsdtt_raster_cpu compute_roering_hillslope_transport(
 // Dirichlet nodes held at their input elevation, exactly like an 'o' edge, so
 // the hillslopes relax toward the CHANNEL elevations rather than only toward
 // the domain edges. Empty (default) = no channel set.
+//
+// kappa_field (optional, full-grid sized, m^2/yr): a diffusivity per cell. Empty
+// (default) = the scalar kappa everywhere. When given, kappa is not used: each
+// face between two cells gets ONE diffusivity, the harmonic mean
+//     kappa_f = 2 kappa_P kappa_Q / (kappa_P + kappa_Q)
+// (Patankar 1980), and its own coefficient gamma_f = kappa_f dt / (2 h^2). Each
+// face is computed once (the east and south face of every cell; periodic edges
+// pair the first and last cell), so both cells use the same value: the scheme
+// conserves mass across contacts and stays unconditionally stable. Where the
+// two cells have equal diffusivity the face takes that value exactly, so a
+// uniform field gives the same output, bit for bit, as the scalar kappa. A face
+// to a masked cell takes the valid cell's diffusivity (it is only used where the
+// scalar path would use kappa). Every valid cell must have a finite kappa >= 0;
+// throws std::invalid_argument otherwise, or if the size is wrong.
+//
+// The explicit half of each sweep multiplies z_P by 1 - gamma_N - gamma_S (or
+// 1 - gamma_E - gamma_W). Where that is negative a cell can overshoot its
+// neighbours slightly. That is not an instability, but it is set by the LARGEST
+// face diffusivity: max(kappa) dt / h^2 <= 1 avoids it.
 // -----------------------------------------------------------------------------
 lsdtt_raster_cpu compute_adi_hillslope_transport(
     const lsdtt_raster_cpu& dem,
     float kappa,
     float dt,
     const std::string& boundary_conditions,
-    const std::vector<std::uint8_t>& is_channel = {}
+    const std::vector<std::uint8_t>& is_channel = {},
+    const std::vector<float>& kappa_field = {}
 );
 
 

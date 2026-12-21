@@ -173,6 +173,14 @@ struct lsdtt_lem_options
     // `automatic` that one step is taken split, with Picard, and a message on stderr.
     hillslope_coupling_scheme coupling_scheme = hillslope_coupling_scheme::automatic;
     float hillslope_diffusivity           = 1e-3f;
+    // Optional per-pixel hillslope diffusivity (m^2/yr), flat raster order on the
+    // model grid. Empty (default) = the scalar hillslope_diffusivity everywhere.
+    // Only the "adi" hillslope model accepts it (faces take the harmonic mean of
+    // the two cells; see compute_adi_hillslope_transport); run_lem_step throws
+    // std::invalid_argument for any other model. Finite and >= 0 on every valid
+    // pixel. Checked and read on every call, never cached, so a caller may
+    // rewrite it between steps. Values at DEM-nodata pixels are never read.
+    std::vector<float> hillslope_diffusivity_field;
     bool  enable_nonlinear_hillslopes     = false;
     float critical_hillslope_slope        = 0.6f;
     bool  deposit_on_hillslope_baselevels = true;

@@ -462,20 +462,26 @@ void test_sequence(const std::string& dir)
     check(good.n_units() == 3 && good.names()[2] == "cover" && near(good.levels()[1], 50.0) &&
               good.has_diffusivity() && near(good.D()[1], 0.01),
           "units CSV: names, levels, K and D read in order");
-    const auto noD = load_strat_sequence_csv(write_file(dir, "units_nod.csv",
-        "name,top_level,K\nlower,0,1e-6\nupper,,2e-6\n"));
-    check(!noD.has_diffusivity(), "units CSV: D is optional");
+    check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "units_nod.csv",
+              "name,top_level,K\nlower,0,1e-6\nupper,,2e-6\n")); }, "D"),
+          "units CSV: the D column is required");
+    check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "units_blankd.csv",
+              "name,top_level,K,D\nlower,0,1e-6,0.01\nupper,,2e-6,\n")); }, "D"),
+          "units CSV: a blank D is refused");
+    check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "units_negd.csv",
+              "name,top_level,K,D\nlower,0,1e-6,-0.01\nupper,,2e-6,0.01\n")); }, "D"),
+          "units CSV: a negative D is refused");
     check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "u1.csv",
-              "name,top_level,K\nlower,0,1e-6\nupper,10,2e-6\n")); }, "leave its top_level blank"),
+              "name,top_level,K,D\nlower,0,1e-6,0.01\nupper,10,2e-6,0.01\n")); }, "leave its top_level blank"),
           "units CSV: a top_level on the youngest unit is refused");
     check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "u2.csv",
-              "name,top,K\nlower,0,1e-6\nupper,,2e-6\n")); }, "unknown column 'top'"),
+              "name,top,K,D\nlower,0,1e-6,0.01\nupper,,2e-6,0.01\n")); }, "unknown column 'top'"),
           "units CSV: unknown columns are refused");
     check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "u3.csv",
-              "name,top_level,K\nlower,,1e-6\nupper,,2e-6\n")); }, "top_level"),
+              "name,top_level,K,D\nlower,,1e-6,0.01\nupper,,2e-6,0.01\n")); }, "top_level"),
           "units CSV: a blank top_level below the youngest unit is refused");
     check(throws_with([&] { load_strat_sequence_csv(write_file(dir, "u4.csv",
-              "name,top_level,K\nlower,30,1e-6\nmid,10,1e-6\nupper,,2e-6\n")); }, "must increase"),
+              "name,top_level,K,D\nlower,30,1e-6,0.01\nmid,10,1e-6,0.01\nupper,,2e-6,0.01\n")); }, "must increase"),
           "units CSV: decreasing levels are refused");
 }
 

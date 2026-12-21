@@ -3,16 +3,15 @@
 `lsdtt-litho-lem` is a small transient landscape-evolution model over
 three-dimensional lithology. Its processes are those of
 `lsdtt-advection-diffusion`: D8 or D-infinity fluvial incision, linear ADI
-hillslope diffusion and uniform uplift. In addition, the erodibility `K` of
-every pixel comes from the rock exposed at the surface at that moment.
+hillslope diffusion and uniform uplift. In addition, the erodibility `K` and
+the hillslope diffusivity `D` of every pixel come from the rock exposed at the
+surface at that moment.
 
 The geology is described by a **stratigraphic potential field** `phi(x, y, z)`:
 flat-lying layers deformed by an ordered list of planar (tilt) and folded
 steps, then cut into rock units at given values of `phi`. As the landscape
-erodes and the rock is uplifted, new units are exposed and `K` changes with
-them.
-
-Per-unit hillslope diffusivity is not supported yet: `D` is uniform.
+erodes and the rock is uplifted, new units are exposed and `K` and `D` change
+with them.
 
 ## Usage
 
@@ -54,7 +53,7 @@ model settings.
 5. Read the structure (`structure_csv`) and check it against periodic
    boundaries.
 6. Enter the fixed-timestep loop. Each step:
-    1. finds the unit, and so `K`, of the rock at every surface pixel;
+    1. finds the unit, and so `K` and `D`, of the rock at every surface pixel;
     2. applies uniform uplift, routes flow on the start-of-step surface,
        applies fluvial incision and ADI hillslope diffusion, and restores the
        baselevel boundaries;
@@ -65,7 +64,8 @@ model settings.
 
 The fluvial incision implementation follows Braun and Willett (2013) for D8
 and Anand et al. (2020) for D-infinity. The ADI hillslope diffusion follows
-Perron et al. (2008).
+Perron et al. (2008), with a diffusivity that varies from pixel to pixel; see
+[Hillslope diffusivity across contacts](#hillslope-diffusivity-across-contacts).
 
 ## Lithology
 
@@ -93,31 +93,31 @@ geology was defined; see [The rock frame](#the-rock-frame).
 One row per unit, **oldest first**:
 
 ```text
-name,top_level,K
-basement,-6,0.0001
-lower sandstone,-3,0.0004
-mudstone,0,0.0001
-upper sandstone,3,0.0004
-cover,,0.0002
+name,top_level,K,D
+basement,-6,0.0001,0.01
+lower sandstone,-3,0.0004,0.04
+mudstone,0,0.0001,0.01
+upper sandstone,3,0.0004,0.04
+cover,,0.0002,0.025
 ```
 
 | Column | Required | Meaning |
 |---|---|---|
-| `name` | yes | Unit name. A name may be repeated: each row is still its own layer, with its own contacts and `K`. |
+| `name` | yes | Unit name. A name may be repeated: each row is still its own layer, with its own contacts, `K` and `D`. |
 | `top_level` | yes | `phi` of the unit's upper contact, increasing down the file. Leave it blank on the last (youngest) row: the youngest unit is unbounded above. |
 | `K` | yes | Erodibility of the unit, finite and `> 0`. |
-| `D` | no | Hillslope diffusivity (m² yr⁻¹). Read and checked, but not used yet: `D` from the parameter file applies everywhere. |
+| `D` | yes | Hillslope diffusivity of the unit (m² yr⁻¹), finite and `>= 0`. |
 
 Repeated names describe repeated lithologies, for example alternating
 resistant and weak beds:
 
 ```text
-name,top_level,K
-hard,-150,0.00001
-soft,-100,0.0001
-hard,-50,0.00001
-soft,0,0.0001
-hard,,0.00001
+name,top_level,K,D
+hard,-150,0.00001,0.002
+soft,-100,0.0001,0.01
+hard,-50,0.00001,0.002
+soft,0,0.0001,0.01
+hard,,0.00001,0.002
 ```
 
 With `n` units there are `n - 1` contacts. Unit `k` lies between the top of
@@ -322,8 +322,8 @@ tracks the **cumulative uplift** `Uc` of every pixel (the sum of
 z_rock = ζ − Uc
 ```
 
-the elevation the surface rock had at `t = 0`. The unit there, and its `K`,
-is what the fluvial step uses. Erosion lowers `ζ − Uc`, so a pixel that erodes
+the elevation the surface rock had at `t = 0`. The unit there, and its `K` and
+`D`, are what the fluvial and hillslope steps use. Erosion lowers `ζ − Uc`, so a pixel that erodes
 cuts down into older or younger strata exactly as the structure dictates;
 a pixel that keeps pace with uplift stays in the same rock.
 
@@ -332,8 +332,44 @@ pixel, including the fixed-elevation baselevel pixels whose surface is held.
 `Uc` is kept in double precision and written with every elevation output as
 `<frame>_cumulative_uplift.tif`.
 
-`K` is evaluated from the surface at the start of each step and held for that
-step.
+`K` and `D` are evaluated from the surface at the start of each step and held
+for that step.
+
+## Hillslope diffusivity across contacts
+
+Hillslope diffusion is solved with the alternating direction implicit (ADI)
+method: each step is split into two half steps, one implicit along rows and one
+implicit along columns, each solved as tridiagonal systems. Soil moves between
+neighbouring pixels through the **face** they share, at a rate set by the
+slope between them and a diffusivity for that face.
+
+With a uniform `D` every face has the same diffusivity. With `D` from the
+rock, two neighbouring pixels can lie in different units. The face between
+pixels `P` and `Q` then takes the **harmonic mean** of their diffusivities
+(Patankar, 1980, *Numerical Heat Transfer and Fluid Flow*):
+
+```text
+D_face = 2 D_P D_Q / (D_P + D_Q)
+```
+
+The harmonic mean treats the face as two half-cells in series: soil has to
+cross the half in `P` and then the half in `Q`, so the less mobile rock limits
+the flux, as in two pipes joined end to end. For `D_P = 1` and `D_Q = 0.01` it
+gives about 0.02, where an ordinary average would give about 0.5. Where both
+pixels are in the same unit, the face takes that unit's `D` exactly.
+
+Each face is computed once and shared by the two pixels on either side, so
+whatever soil leaves one pixel arrives in the other: soil is conserved at
+contacts, and the scheme stays stable for any timestep. At steady state the
+flux is the same on both sides of a contact, so the hillslope gradient jumps
+across it in inverse proportion to `D`.
+
+The face coefficient is `gamma = D_face dt / (2 dx²)`. The explicit half of
+each ADI half step multiplies a pixel's elevation by `1 - gamma_N - gamma_S`
+(or `1 - gamma_E - gamma_W`); where that is negative, a pixel can overshoot
+its neighbours slightly next to sharp features. This is not an instability,
+but it is set by the **largest** `D`, so the run log prints a note at the
+start when `max(D) dt / dx² > 1`. A shorter timestep avoids it.
 
 ## Input/output parameters
 
@@ -351,6 +387,7 @@ step.
 | `frequency_of_output_writing` | int | `0` | Write intermediate outputs every N iterations. |
 | `write_unit_maps` | bool | `true` | Write the map of units at the surface with every elevation output. |
 | `write_erodibility_rasters` | bool | `false` | Write `K` at the surface with every elevation output. |
+| `write_diffusivity_rasters` | bool | `false` | Write `D` at the surface with every elevation output. |
 | `write_phi_rasters` | bool | `false` | Write `phi` of the surface rock with every elevation output. |
 
 The hillshade and drainage-area diagnostics, and `read_path` / `read_fname`,
@@ -369,8 +406,9 @@ the end (frame `_modelled`). Each frame has:
 | `<write_fname><frame>_unit_code.tif` | `write_unit_maps` | Name code of the rock at the surface (Int16): one code per distinct unit name, numbered from 0 in order of first appearance in `units_csv`, so layers that share a name share a code. |
 | `<write_fname><frame>_unit_code.qml` | `write_unit_maps` | QGIS style for the unit code raster, labelling every code with its unit name. |
 | `<write_fname><frame>_erodibility.tif` | `write_erodibility_rasters` | `K` at the surface. |
+| `<write_fname><frame>_diffusivity.tif` | `write_diffusivity_rasters` | `D` at the surface (per pixel; faces use the harmonic mean of these). |
 | `<write_fname><frame>_phi.tif` | `write_phi_rasters` | `phi` of the surface rock. Contacts are its contours at the `top_level` values. |
-| `<write_fname>_unit_legend.csv` | `write_unit_maps` | Once per run, one row per layer: `layer, code, name, bottom_level, top_level, K` (and `D` if given). `layer` is the row of `units_csv` (0 = oldest), `code` the name code used in the unit map. |
+| `<write_fname>_unit_legend.csv` | `write_unit_maps` | Once per run, one row per layer: `layer, code, name, bottom_level, top_level, K, D`. `layer` is the row of `units_csv` (0 = oldest), `code` the name code used in the unit map. |
 
 **Map of unit names.** A raster holds numbers, so the unit map is written as
 codes, with two companions that carry the names: the QGIS style file next to
@@ -395,9 +433,9 @@ exactly. Keep `units_csv` and `structure_csv` unchanged when resuming.
 
 ## Fluvial, hillslope and uplift parameters
 
-These are as in `lsdtt-advection-diffusion`, except that there is no `K`
-parameter: erodibility comes from `units_csv`. `D` (hillslope diffusivity)
-and `uplift_rate` are uniform.
+These are as in `lsdtt-advection-diffusion`, except that there are no `K` and
+`D` parameters: erodibility and hillslope diffusivity come from `units_csv`.
+`uplift_rate` is uniform.
 
 ## Example
 
@@ -421,7 +459,6 @@ structure_coordinates: relative
 fluvial_incision_model: dinf
 m_exponent: 0.5
 n_exponent: 1
-D: 0.01
 uplift_rate: 0.0005
 
 timestep: 500
@@ -430,6 +467,7 @@ frequency_of_output_writing: 400
 
 write_unit_maps: true
 write_erodibility_rasters: true
+write_diffusivity_rasters: true
 write_phi_rasters: true
 write_hillshade_rasters: true
 ```
@@ -437,12 +475,12 @@ write_hillshade_rasters: true
 `units.csv` (alternating strong and weak beds above a strong basement):
 
 ```text
-name,top_level,K
-basement,-400,0.00002
-weak 1,-300,0.0001
-strong 1,-200,0.00002
-weak 2,-100,0.0001
-strong 2,,0.00002
+name,top_level,K,D
+basement,-400,0.00002,0.005
+weak 1,-300,0.0001,0.02
+strong 1,-200,0.00002,0.005
+weak 2,-100,0.0001,0.02
+strong 2,,0.00002,0.005
 ```
 
 `structure.csv` (inclined folds verging north, tilted afterwards):
@@ -481,7 +519,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `units_csv` | `string` | - | `io` | - | CSV of rock units, oldest first: name, top_level, K (and optionally D). | Required. A name may be repeated (e.g. alternating hard and soft beds); each row is still its own layer with its own contacts and K. top_level is the phi value of the unit's upper contact; leave it blank for the youngest unit, which is unbounded above. K is the erodibility of the unit in m^(1-2m) yr^-1; with use_specific_drainage_area it is K_a (Bonetti et al., 2020, PNAS), equivalent to K*dx^m (Litwin et al., 2025, ESurf), in m^(1-m) yr^-1. A D column is read and checked but not used yet: D from the parameter file applies everywhere. A relative path is relative to the working directory. |
+| `units_csv` | `string` | - | `io` | - | CSV of rock units, oldest first: name, top_level, K, D. | Required. A name may be repeated (e.g. alternating hard and soft beds); each row is still its own layer with its own contacts, K and D. top_level is the phi value of the unit's upper contact; leave it blank for the youngest unit, which is unbounded above. K is the erodibility of the unit in m^(1-2m) yr^-1; with use_specific_drainage_area it is K_a (Bonetti et al., 2020, PNAS), equivalent to K*dx^m (Litwin et al., 2025, ESurf), in m^(1-m) yr^-1. D is the hillslope diffusivity of the unit in m^2 yr^-1, finite and &gt;= 0. A relative path is relative to the working directory. |
 | `structure_csv` | `string` | - | `io` | - | CSV of deformation steps, oldest first (planar and folded). | Optional; empty gives flat-lying strata (phi = z). Columns: type (planar or folded), step, name, dip, dip_direction, overturned (planar), amplitude, wavelength, trend, plunge, axial_dip (folded), x0, y0, z0 (both). Steps are composed: phi is found by undoing them, youngest first, back to flat layers. A relative path is relative to the working directory. |
 | `structure_coordinates` | `string` | `relative` | `param` | - | How x0 and y0 in structure_csv are given: relative or absolute. | relative: metres from the lower-left (south-west) corner of the grid. absolute: map coordinates in the grid's CRS. |
 | `check_periodic_geology` | `bool` | `true` | `switch` | - | Refuse geology that does not repeat across periodic boundaries. | On a periodic axis phi must repeat over one domain length, or the units jump at the seam. Set false only if such a seam is intended. |
@@ -520,8 +558,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `hillslope_model` | `string` | `adi` | `param` | - | Hillslope model; only adi is supported. | ADI linear diffusion follows Perron et al. (2008, doi:10.1029/2007JF000977). |
-| `D` | `float` | `1e-3` | `param` | - | Hillslope diffusivity D (m^2 yr^-1). | Uniform: a D column in units_csv is not used yet. |
+| `hillslope_model` | `string` | `adi` | `param` | - | Hillslope model; only adi is supported. | ADI linear diffusion follows Perron et al. (2008, doi:10.1029/2007JF000977). The diffusivity D of every pixel comes from the D column of units_csv; each face between two pixels uses the harmonic mean of their D, so a resistant unit limits the flux across a contact. |
 
 ### Uplift
 
@@ -545,6 +582,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `frequency_of_output_writing` | `int` | `0` | `param` | - | Write elevation every N iterations; 0 disables intermediate output. | Initial and final elevation are always written, each with a cumulative uplift raster (&lt;frame&gt;_cumulative_uplift.tif), which is also what a resumed run reads back. |
 | `write_unit_maps` | `bool` | `true` | `switch` | - | Write a map of the unit at the surface with each elevation output. | &lt;frame&gt;_unit_code.tif holds the name code of the rock at the surface: one code per distinct unit name, numbered from 0 in order of first appearance in units_csv, so layers that share a name share a code. &lt;frame&gt;_unit_code.qml beside it is a QGIS style that labels every code with its name, so QGIS opens the raster as a map of unit names. &lt;write_fname&gt;_unit_legend.csv lists every layer: layer, code, name, contact levels and K. |
 | `write_erodibility_rasters` | `bool` | `false` | `switch` | - | Write the erodibility K at the surface with each elevation output. | &lt;frame&gt;_erodibility.tif: the K the fluvial step used (initial and intermediate frames) or would use next (final frame). |
+| `write_diffusivity_rasters` | `bool` | `false` | `switch` | - | Write the hillslope diffusivity D at the surface with each elevation output. | &lt;frame&gt;_diffusivity.tif: the D of each pixel that the hillslope step used (initial and intermediate frames) or would use next (final frame). Faces between pixels use the harmonic mean of these values. |
 | `write_phi_rasters` | `bool` | `false` | `switch` | - | Write phi of the rock at the surface with each elevation output. | &lt;frame&gt;_phi.tif: the potential field at the surface, i.e. the elevation the surface rock had before deformation. Contacts are its contour lines at the units_csv top_level values. |
 | `write_hillshade_rasters` | `bool` | `false` | `switch` | - | Write hillshade diagnostic rasters. | Written for the initial, intermediate and final topography, in the format set by diagnostics_write_output_format. |
 | `write_drainage_area_rasters` | `bool` | `false` | `switch` | - | Write log10 drainage-area diagnostic rasters. | Written for the initial, intermediate and final topography, in the format set by diagnostics_write_output_format. Uses the routing model selected by fluvial_incision_model. |

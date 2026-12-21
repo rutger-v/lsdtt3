@@ -12,12 +12,13 @@
 //
 // A small transient landscape-evolution model over 3D lithology. It combines
 // D8 or D-infinity fluvial incision, linear ADI hillslope diffusion and uniform
-// uplift (as lsdtt-advection-diffusion), with an erodibility K that comes from
-// the rock exposed at the surface.
+// uplift (as lsdtt-advection-diffusion), with an erodibility K and a hillslope
+// diffusivity D that come from the rock exposed at the surface. The ADI faces
+// between pixels take the harmonic mean of the two pixels' D.
 //
 // The geology is a stratigraphic potential field phi(x, y, z) at t = 0, built
 // from a structure CSV (flat layers deformed by planar and folded steps), cut
-// into units by a units CSV (contact levels and K per unit). See
+// into units by a units CSV (contact levels, K and D per unit). See
 // lsdtt_potential_lithology_cpu.hpp and lsdtt_potential_stratigraphy_cpu.hpp.
 //
 // The run tracks the cumulative rock uplift Uc of every pixel. The rock at the
@@ -29,7 +30,7 @@
 //   3. Generate the red-noise initial surface, load a grid, or resume
 //   4. Fill the initial surface and apply baselevel boundaries
 //   5. Enter the fixed-timestep loop
-//      a. K from the rock at the surface (phi at zeta - Uc)
+//      a. K and D from the rock at the surface (phi at zeta - Uc)
 //      b. Uplift, flow routing, fluvial incision, ADI hillslope diffusion and
 //         baselevel restoration (run_lem_step)
 //      c. Add the step's uplift to the cumulative uplift
@@ -83,7 +84,7 @@ void print_banner()
         << "============================================================\n"
         << "|| Welcome to lsdtt-litho-lem                             ||\n"
         << "|| A transient landscape-evolution model over 3D          ||\n"
-        << "|| lithology: planar and folded strata set K              ||\n"
+        << "|| lithology: planar and folded strata set K and D        ||\n"
         << "|| Part of lsdtt3                                         ||\n"
         << "============================================================\n"
         << "|| -v or --version    : full lsdtt3 release version       ||\n"
@@ -249,16 +250,16 @@ int main(int argc, char* argv[])
     // --- Lithology ---
     string_default_map["units_csv"] = "";
     help_map["units_csv"] = {
-        "string", "", "CSV of rock units, oldest first: name, top_level, K (and optionally D).",
+        "string", "", "CSV of rock units, oldest first: name, top_level, K, D.",
         "Required. A name may be repeated (e.g. alternating hard and soft beds); "
-        "each row is still its own layer with its own contacts and K. "
+        "each row is still its own layer with its own contacts, K and D. "
         "top_level is the phi value of the unit's upper contact; leave it "
         "blank for the youngest unit, which is unbounded above. K is the erodibility "
         "of the unit in m^(1-2m) yr^-1; with use_specific_drainage_area it is K_a "
         "(Bonetti et al., 2020, PNAS), equivalent to K*dx^m (Litwin et al., 2025, "
-        "ESurf), in m^(1-m) yr^-1. A D "
-        "column is read and checked but not used yet: D from the parameter file "
-        "applies everywhere. A relative path is relative to the working directory.",
+        "ESurf), in m^(1-m) yr^-1. D is the hillslope diffusivity of the unit in "
+        "m^2 yr^-1, finite and >= 0. A relative path is relative to the working "
+        "directory.",
         "Lithology", "io", ""};
 
     string_default_map["structure_csv"] = "";
@@ -397,14 +398,15 @@ int main(int argc, char* argv[])
     help_map["hillslope_model"] = {
         "string", "adi", "Hillslope model; only adi is supported.",
         "ADI linear diffusion follows Perron et al. "
-        "(2008, doi:10.1029/2007JF000977).",
+        "(2008, doi:10.1029/2007JF000977). The diffusivity D of every pixel "
+        "comes from the D column of units_csv; each face between two pixels "
+        "uses the harmonic mean of their D, so a resistant unit limits the "
+        "flux across a contact.",
         "Hillslope diffusion", "param", ""};
 
-    float_default_map["D"] = 1e-3f;
-    help_map["D"] = {
-        "float", "1e-3", "Hillslope diffusivity D (m^2 yr^-1).",
-        "Uniform: a D column in units_csv is not used yet.",
-        "Hillslope diffusion", "param", ""};
+    // Hillslope diffusivity has no parameter here: it comes from the D column
+    // of units_csv (m^2 yr^-1). Faces between pixels take the harmonic mean of
+    // the two pixels' D (see compute_adi_hillslope_transport).
 
     // --- Uplift ---
     float_default_map["uplift_rate"] = 1e-4f;
@@ -462,6 +464,14 @@ int main(int argc, char* argv[])
         "bool", "false", "Write the erodibility K at the surface with each elevation output.",
         "<frame>_erodibility.tif: the K the fluvial step used (initial and "
         "intermediate frames) or would use next (final frame).",
+        "Outputs", "switch", ""};
+
+    bool_default_map["write_diffusivity_rasters"] = false;
+    help_map["write_diffusivity_rasters"] = {
+        "bool", "false", "Write the hillslope diffusivity D at the surface with each elevation output.",
+        "<frame>_diffusivity.tif: the D of each pixel that the hillslope step "
+        "used (initial and intermediate frames) or would use next (final "
+        "frame). Faces between pixels use the harmonic mean of these values.",
         "Outputs", "switch", ""};
 
     bool_default_map["write_phi_rasters"] = false;
@@ -567,7 +577,7 @@ int main(int argc, char* argv[])
                     sf.at("diagnostics_write_output_format") == "both",
                 "diagnostics_write_output_format must be cog, png, or both");
         require(!sf.at("units_csv").empty(),
-                "units_csv is required: a CSV of rock units (name, top_level, K)");
+                "units_csv is required: a CSV of rock units (name, top_level, K, D)");
         require(sf.at("structure_coordinates") == "relative" ||
                     sf.at("structure_coordinates") == "absolute",
                 "structure_coordinates must be relative or absolute");
@@ -590,7 +600,9 @@ int main(int argc, char* argv[])
     options.n_exponent = ff.at("n_exponent");
     options.drainage_area_moving_average_kernel_size_pixels =
         ifs.at("drainage_area_moving_average_kernel_size_pixels");
-    options.hillslope_diffusivity = ff.at("D");
+    // The scalar is not used while hillslope_diffusivity_field is set, which
+    // it is before every step; it is set to the largest unit D below.
+    options.hillslope_diffusivity = 0.0f;
     options.uplift_rate = ff.at("uplift_rate");
     options.divide_area_by_dx = bf.at("use_specific_drainage_area");
     options.multiply_stream_power_term_by_w_over_dx =
@@ -783,7 +795,7 @@ int main(int argc, char* argv[])
         else if (k == 0) std::cout << "below " << unit_levels.front();
         else if (k + 1 == unit_names.size()) std::cout << "from " << unit_levels.back() << " up";
         else std::cout << unit_levels[k - 1] << " to " << unit_levels[k];
-        std::cout << "   K = " << unit_K[k] << "\n";
+        std::cout << "   K = " << unit_K[k] << "   D = " << unit_D[k] << "\n";
     }
     if (geology->field().n_steps() == 0)
         std::cout << "  Structure: flat-lying strata (phi = z)\n";
@@ -794,9 +806,20 @@ int main(int argc, char* argv[])
             std::cout << "    " << (s + 1) << ". "
                       << lsdtt::describe_phi_step(geology->field().steps()[s]) << "\n";
     }
-    if (!unit_D.empty())
-        std::cout << "  NOTE: units_csv has a D column; it is not used yet. D = "
-                  << ff.at("D") << " m^2/yr applies everywhere.\n";
+    // The explicit half of each ADI sweep multiplies z_P by 1 - gamma_N - gamma_S;
+    // with gamma = D dt / (2 h^2) that stays >= 0 while D dt / h^2 <= 1. Beyond
+    // that a pixel can overshoot its neighbours slightly near sharp features.
+    // Not an instability, but set by the LARGEST D, so it is reported.
+    {
+        const double D_max = *std::max_element(unit_D.begin(), unit_D.end());
+        options.hillslope_diffusivity = static_cast<float>(D_max);
+        const double ratio = D_max * static_cast<double>(ff.at("timestep")) /
+                             (meta.cell_size * meta.cell_size);
+        if (ratio > 1.0)
+            std::cout << "  NOTE: the largest D gives D dt / dx^2 = " << ratio
+                      << " > 1. ADI stays stable, but small overshoots next to "
+                         "sharp features are possible; a shorter timestep avoids them.\n";
+    }
     std::cout << "\n";
 
     // The geology at the surface: unit index of the rock at zeta - Uc.
@@ -815,8 +838,7 @@ int main(int argc, char* argv[])
             std::cerr << "FATAL: cannot write " << legend_path << "\n";
             return 1;
         }
-        legend << "layer,code,name,bottom_level,top_level,K" << (unit_D.empty() ? "" : ",D")
-               << "\n" << std::setprecision(10);
+        legend << "layer,code,name,bottom_level,top_level,K,D\n" << std::setprecision(10);
         for (std::size_t k = 0; k < unit_names.size(); ++k)
         {
             legend << k << "," << name_codes[k] << "," << csv_quote(unit_names[k]) << ",";
@@ -824,7 +846,7 @@ int main(int argc, char* argv[])
             legend << ",";
             if (k + 1 < unit_names.size()) legend << unit_levels[k];
             legend << "," << unit_K[k];
-            if (!unit_D.empty()) legend << "," << unit_D[k];
+            legend << "," << unit_D[k];
             legend << "\n";
         }
     }
@@ -969,6 +991,10 @@ int main(int argc, char* argv[])
             loader.write_full(
                 lsdtt::lsdtt_potential_stratigraphy::map_units(units, unit_K, nodata), meta,
                 diagnostic_path("", frame, "_erodibility", ".tif"), geology_format);
+        if (bf.at("write_diffusivity_rasters"))
+            loader.write_full(
+                lsdtt::lsdtt_potential_stratigraphy::map_units(units, unit_D, nodata), meta,
+                diagnostic_path("", frame, "_diffusivity", ".tif"), geology_format);
         if (bf.at("write_phi_rasters"))
         {
             const std::vector<double> phi = geology->phi_on_grid(
@@ -1006,8 +1032,8 @@ int main(int argc, char* argv[])
     // Step 5 - Fixed-timestep loop
     //
     // Each step:
-    //   a. K of the rock at the surface (phi at zeta - Uc) becomes the
-    //      erodibility field
+    //   a. K and D of the rock at the surface (phi at zeta - Uc) become the
+    //      erodibility and hillslope diffusivity fields
     //   b. run_lem_step: uniform uplift and base level, flow routing (on the
     //      start-of-step surface) and fluvial incision, ADI hillslope
     //      diffusion and boundary restoration
@@ -1019,9 +1045,11 @@ int main(int argc, char* argv[])
     for (int iteration = starting_iteration + 1;
          iteration <= ifs.at("number_of_iterations"); ++iteration)
     {
-        // Step 5a - Erodibility from the rock at the surface
+        // Step 5a - Erodibility and diffusivity from the rock at the surface
         options.erodibility_field =
             lsdtt::lsdtt_potential_stratigraphy::map_units(surface_units, unit_K);
+        options.hillslope_diffusivity_field =
+            lsdtt::lsdtt_potential_stratigraphy::map_units(surface_units, unit_D);
 
         // Step 5b - Advance one timestep
         std::pair<lsdtt::lsdtt_raster_cpu, lsdtt::lsdtt_lem_step_stats> result;

@@ -1,6 +1,6 @@
-name,top_level,K
-basement,-6,0.0001
-lower sandstone,-3,0.0004
-mudstone,0,0.0001
-upper sandstone,3,0.0004
-cover,,0.0002
+name,top_level,K,D
+basement,-6,0.0001,0.01
+lower sandstone,-3,0.0004,0.04
+mudstone,0,0.0001,0.01
+upper sandstone,3,0.0004,0.04
+cover,,0.0002,0.025

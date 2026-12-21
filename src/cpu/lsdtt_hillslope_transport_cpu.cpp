@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #ifdef _OPENMP
@@ -367,7 +369,8 @@ lsdtt_raster_cpu compute_adi_hillslope_transport(
     float kappa,
     float dt,
     const std::string& boundary_conditions,
-    const std::vector<std::uint8_t>& is_channel)
+    const std::vector<std::uint8_t>& is_channel,
+    const std::vector<float>& kappa_field)
 {
     const lsdtt_raster_meta& meta = dem.get_meta();
     const int nrows = meta.n_rows;
@@ -444,6 +447,79 @@ lsdtt_raster_cpu compute_adi_hillslope_transport(
 
     float base_gamma = kappa * dt / (2.0f * h * h);
     int max_dim = std::max(nrows, ncols);
+
+    // -----------------------------------------------------------------
+    // Spatially variable diffusivity: one gamma per face.
+    //
+    // gamma_east[idx] is the face between (r, c) and (r, c + 1), wrapping to
+    // column 0 on a periodic east-west axis; gamma_south[idx] the face between
+    // (r, c) and (r + 1, c), wrapping to row 0 on a periodic north-south axis.
+    // The north and west faces of a cell are the south and east faces of its
+    // neighbours, so every face is computed once and shared by both cells.
+    // -----------------------------------------------------------------
+    const bool variable = !kappa_field.empty();
+    std::vector<float> gamma_east, gamma_south;
+    if (variable)
+    {
+        const std::size_t n = static_cast<std::size_t>(nrows) * static_cast<std::size_t>(ncols);
+        if (kappa_field.size() != n)
+            throw std::invalid_argument(
+                "compute_adi_hillslope_transport: kappa_field has " +
+                std::to_string(kappa_field.size()) + " cells for a grid of " + std::to_string(n));
+        for (std::size_t i = 0; i < n; ++i)
+            if (mask[i] && !(std::isfinite(kappa_field[i]) && kappa_field[i] >= 0.0f))
+                throw std::invalid_argument(
+                    "compute_adi_hillslope_transport: kappa_field must be finite and >= 0 on "
+                    "every valid cell; cell (" + std::to_string(i / ncols) + ", " +
+                    std::to_string(i % ncols) + ") has " + std::to_string(kappa_field[i]));
+
+        // Harmonic mean of two cells; equal values give that value exactly.
+        // A masked cell contributes nothing: the face takes the valid cell's
+        // diffusivity (such faces are zeroed below unless an edge is periodic).
+        auto face_kappa = [&](std::size_t p, std::size_t q) -> float
+        {
+            const bool vp = mask[p] != 0, vq = mask[q] != 0;
+            if (!vp && !vq) return 0.0f;
+            if (!vq) return kappa_field[p];
+            if (!vp) return kappa_field[q];
+            const float kp = kappa_field[p], kq = kappa_field[q];
+            if (kp == kq) return kp;
+            const double sum = static_cast<double>(kp) + static_cast<double>(kq);
+            if (sum <= 0.0) return 0.0f;
+            return static_cast<float>(2.0 * static_cast<double>(kp) * static_cast<double>(kq) / sum);
+        };
+        // The same float arithmetic as base_gamma, so a uniform field is
+        // bitwise identical to the scalar path.
+        auto to_gamma = [&](float kf) -> float { return kf * dt / (2.0f * h * h); };
+
+        gamma_east.assign(n, 0.0f);
+        gamma_south.assign(n, 0.0f);
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                const std::size_t p = static_cast<std::size_t>(r * ncols + c);
+                if (c + 1 < ncols)
+                    gamma_east[p] = to_gamma(face_kappa(p, p + 1));
+                else if (per_e || per_w)
+                    gamma_east[p] = to_gamma(face_kappa(p, static_cast<std::size_t>(r * ncols)));
+                if (r + 1 < nrows)
+                    gamma_south[p] = to_gamma(face_kappa(p, p + static_cast<std::size_t>(ncols)));
+                else if (per_n || per_s)
+                    gamma_south[p] = to_gamma(face_kappa(p, static_cast<std::size_t>(c)));
+            }
+    }
+    // The four face coefficients of cell (r, c), before the boundary rules.
+    auto face_gammas = [&](int r, int c, float& gN, float& gE, float& gS, float& gW)
+    {
+        if (!variable) { gN = gE = gS = gW = base_gamma; return; }
+        const std::size_t p = static_cast<std::size_t>(r * ncols + c);
+        const int rn = (r == 0) ? nrows - 1 : r - 1;
+        const int cw = (c == 0) ? ncols - 1 : c - 1;
+        gE = gamma_east[p];
+        gS = gamma_south[p];
+        gW = gamma_east[static_cast<std::size_t>(r * ncols + cw)];
+        gN = gamma_south[static_cast<std::size_t>(rn * ncols + c)];
+    };
     
     std::vector<float> A(max_dim), B(max_dim), C_arr(max_dim), D(max_dim);
     std::vector<float> c_prime(max_dim), d_prime(max_dim), x_res(max_dim);
@@ -529,8 +605,8 @@ lsdtt_raster_cpu compute_adi_hillslope_transport(
             }
             else
             {
-                float gN = base_gamma, gS = base_gamma;
-                float gE = base_gamma, gW = base_gamma;
+                float gN, gS, gE, gW;
+                face_gammas(r, c, gN, gE, gS, gW);
 
                 if (!per_n && !is_valid(r - 1, c)) gN = 0.0f;
                 if (!per_s && !is_valid(r + 1, c)) gS = 0.0f;
@@ -569,8 +645,8 @@ lsdtt_raster_cpu compute_adi_hillslope_transport(
             }
             else
             {
-                float gN = base_gamma, gS = base_gamma;
-                float gE = base_gamma, gW = base_gamma;
+                float gN, gS, gE, gW;
+                face_gammas(r, c, gN, gE, gS, gW);
 
                 // Reduce flux to zero at open boundaries and mask borders
                 if (!per_n && !is_valid(r - 1, c)) gN = 0.0f;

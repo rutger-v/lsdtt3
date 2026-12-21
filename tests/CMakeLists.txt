@@ -2705,20 +2705,22 @@ add_lsdtt_cli_smoke_test(
     --expect ll_model_iteration_10_unit_code.tif
     --expect ll_model_iteration_10_erodibility.tif
     --expect ll_model_iteration_10_phi.tif
+    --expect ll_model_iteration_10_diffusivity.tif
     --expect ll_model_iteration_20_cumulative_uplift.tif
     --expect ll_modelled_unit_code.tif
     --expect ll_modelled_unit_code.qml
     --expect ll_modelled_erodibility.tif
     --expect ll_modelled_phi.tif
+    --expect ll_modelled_diffusivity.tif
     --expect ll_modelled_cumulative_uplift.tif
     --expect ll_unit_legend.csv
-    --expect-file-contains "ll_unit_legend.csv:layer,code,name,bottom_level,top_level,K"
+    --expect-file-contains "ll_unit_legend.csv:layer,code,name,bottom_level,top_level,K,D"
     --expect-file-contains "ll_modelled_unit_code.qml:label=\"upper sandstone\""
     --stdout-contains "Units exposed at the final surface"
     --expect-raster-size ll_modelled_topography.tif:50x40
     --expect-sha256 ll_initial_topography.tif:d9e4784b61dd93005bea0f05ef2bff35c6e2638c5a8ccb789d97d68595795ddf
-    --expect-sha256 ll_modelled_topography.tif:33cf475b1e4325219152bf3c05168f4bf5a84bef8758b6160a1e710b69d8b07a
-    --expect-sha256 ll_modelled_unit_code.tif:ce28bd40828323a926b98c5a6623c4b0cc0cb0bd47ee95a3399340d004361cb6
+    --expect-sha256 ll_modelled_topography.tif:be3215b66d8904eb4dc2267f12c96afb93697efbd2aa50dbc0da325901b3ecbf
+    --expect-sha256 ll_modelled_unit_code.tif:2f98fc1f5fe0b432c4bc7e4bd8d3bd5260b91a334e5e4f037ceb780f6813f4d3
     --expect-sha256 ll_modelled_cumulative_uplift.tif:dbf6b9c6d0405c79ef55b8a894ef4f6f71eb9d6e116c91317bfeeb336b12c4e4
 )
 lsdtt_set_tests_properties(smoke_litho_lem PROPERTIES
@@ -2732,14 +2734,15 @@ add_lsdtt_cli_smoke_test(
     --read-path "${LSDTT_LITHO_LEM_RUN_DIR}"
     --stdout-contains "Resuming from intermediate output at iteration 20"
     --stdout-contains "Resuming cumulative uplift"
-    --expect-sha256 ../../smoke_litho_lem/out/ll_model_iteration_30.tif:62f9ebf9f46486adfd3c73f8bbaf8303486687325e48d38ba4d463ba29a62de7
+    --expect-sha256 ../../smoke_litho_lem/out/ll_model_iteration_30.tif:b213e84ba637d69f97d36e455d104391e5972a4db7ff49490ade34deff54d8b1
 )
 lsdtt_set_tests_properties(smoke_litho_lem_resume PROPERTIES
     FIXTURES_REQUIRED litho_lem_run)
 
 foreach(_ll_bad
-        "periodic|phi is not periodic across the west-east boundaries"
-        "units|units_csv is required")
+        "periodic|FATAL: phi is not periodic across the west-east boundaries"
+        "units|FATAL: units_csv is required"
+        "unit_diffusivity|units_no_D.csv: the column 'D' is required")
     string(REPLACE "|" ";" _ll_bad "${_ll_bad}")
     list(GET _ll_bad 0 _ll_case)
     list(GET _ll_bad 1 _ll_message)
@@ -2749,7 +2752,7 @@ foreach(_ll_bad
         litho_lem_bad_${_ll_case}.param.in
         ll_modelled_topography.tif
         --expect-failure
-        --stderr-contains "FATAL: ${_ll_message}"
+        --stderr-contains "${_ll_message}"
     )
 endforeach()
 
@@ -8572,6 +8575,16 @@ add_test(NAME unit_lem_potential_lithology
          COMMAND lsdtt-test-potential-lithology
                  "${CMAKE_CURRENT_BINARY_DIR}/lem_potential_lithology_work")
 lsdtt_set_tests_properties(unit_lem_potential_lithology PROPERTIES LABELS "lem")
+
+# Spatially variable diffusivity in the ADI hillslope solver (faces take the
+# harmonic mean of the two cells): a uniform field is bit-identical to the
+# scalar, the two-cell closed form, volume conservation, the slope jump at a
+# contact, mirror/transpose symmetry, stability in the proof's norm, refusals.
+add_executable(lsdtt-test-adi-variable-diffusivity cpp/test_adi_variable_diffusivity.cpp)
+target_link_libraries(lsdtt-test-adi-variable-diffusivity PRIVATE lsdtt3_cpu)
+add_test(NAME unit_hillslope_adi_variable_diffusivity
+         COMMAND lsdtt-test-adi-variable-diffusivity)
+lsdtt_set_tests_properties(unit_hillslope_adi_variable_diffusivity PROPERTIES LABELS "lem")
 
 # k_sn by lithologic unit: contact distance, node -> segment, bookkeeping, and
 # the known-answer steady states (two units, n = 1 and n = 2).

@@ -774,6 +774,7 @@ lsdtt_evidence(rigorous_lem_stream_power_tvd_network unit exact_solution metamor
 lsdtt_evidence(unit_hillslope_explicit_fv_rkl2 unit exact_solution)
 lsdtt_evidence(unit_lem_lithology_erodibility unit exact_solution negative)
 lsdtt_evidence(unit_lem_potential_lithology unit exact_solution metamorphic negative)  # closed forms; round trips, composition
+lsdtt_evidence(unit_hillslope_adi_variable_diffusivity unit exact_solution property metamorphic negative)  # two-cell closed form; volume; mirror, transpose, uniform field == scalar; bad fields refused
 lsdtt_evidence(unit_thread_count_invariance unit metamorphic property)
 lsdtt_evidence(unit_hillslope_implicit unit exact_solution metamorphic property)        # locked
 lsdtt_evidence(unit_hillslope_newton unit metamorphic exact_solution property)          # locked

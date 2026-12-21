@@ -123,15 +123,14 @@ lsdtt_strat_sequence load_strat_sequence_csv(const std::string& path)
         if (h.empty()) continue;
         if (!known.count(h))
             throw std::runtime_error(path + ": unknown column '" + h +
-                                     "'. Columns are: name, top_level, K and (optionally) D.");
+                                     "'. Columns are: name, top_level, K and D.");
     }
-    for (const char* key : {"name", "top_level", "K"})
+    for (const char* key : {"name", "top_level", "K", "D"})
         if (!csv_has_column(table, key))
             throw std::runtime_error(path + ": the column '" + std::string(key) +
                                      "' is required.");
     if (table.rows.empty()) throw std::runtime_error(path + ": no units.");
 
-    const bool has_D = csv_has_column(table, "D");
     std::vector<std::string> names;
     std::vector<double> levels, K, D;
     const std::size_t n = table.rows.size();
@@ -149,7 +148,7 @@ lsdtt_strat_sequence load_strat_sequence_csv(const std::string& path)
                                      "') is unbounded above; leave its top_level blank.");
         if (!last) levels.push_back(csv_row_double_required(row, "top_level", path, row_no));
         K.push_back(csv_row_double_required(row, "K", path, row_no));
-        if (has_D) D.push_back(csv_row_double_required(row, "D", path, row_no));
+        D.push_back(csv_row_double_required(row, "D", path, row_no));
     }
     try
     {

@@ -1,5 +1,5 @@
 # Smoke test for lsdtt-litho-lem: a 40 x 50 red-noise surface run for 20 steps
-# with D-infinity incision, ADI hillslope diffusion and uplift, over upright
+# with D-infinity incision, ADI hillslope diffusion (D per unit) and uplift, over upright
 # north-south folds tilted 10 degrees to the north
 # (tests/data/potential_lithology). Every geology raster is written.
 #
@@ -29,7 +29,6 @@ structure_coordinates: relative
 
 fluvial_incision_model: dinf
 hillslope_model: adi
-D: 0.025
 uplift_rate: 0.005
 m_exponent: 0.5
 n_exponent: 1
@@ -41,4 +40,5 @@ progress_reporting_interval: 10
 
 write_unit_maps: true
 write_erodibility_rasters: true
+write_diffusivity_rasters: true
 write_phi_rasters: true

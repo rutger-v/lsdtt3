@@ -355,6 +355,18 @@ run_lem_step(
             throw std::invalid_argument(std::string("run_lem_step: ") + e.what());
         }
     }
+    if (!opts.hillslope_diffusivity_field.empty())
+    {
+        if (opts.enable_hillslope_transport && opts.hillslope_transport_model != "adi")
+            throw std::invalid_argument(
+                "run_lem_step: a per-pixel hillslope diffusivity field needs the hillslope "
+                "model adi (got " + opts.hillslope_transport_model + ")");
+        if (opts.hillslope_diffusivity_field.size() != n_cells)
+            throw std::invalid_argument(
+                "run_lem_step: hillslope_diffusivity_field has " +
+                std::to_string(opts.hillslope_diffusivity_field.size()) +
+                " cells for a grid of " + std::to_string(n_cells));
+    }
     if (opts.enable_hillslope_transport && opts.hillslope_transport_model == "auto")
         throw std::invalid_argument(
             "run_lem_step: hillslope_transport_model 'auto' must be resolved first "
@@ -643,7 +655,8 @@ run_lem_step(
                     opts.hillslope_diffusivity,
                     opts.timestep,
                     opts.boundary_conditions,
-                    is_channel
+                    is_channel,
+                    opts.hillslope_diffusivity_field
                 );
             }
             else if (is_explicit_fv)

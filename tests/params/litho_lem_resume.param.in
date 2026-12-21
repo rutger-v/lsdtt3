@@ -26,7 +26,6 @@ structure_coordinates: relative
 
 fluvial_incision_model: dinf
 hillslope_model: adi
-D: 0.025
 uplift_rate: 0.005
 m_exponent: 0.5
 n_exponent: 1

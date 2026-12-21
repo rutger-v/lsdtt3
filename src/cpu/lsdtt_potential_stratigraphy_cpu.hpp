@@ -95,8 +95,7 @@ private:
 //               but the last; the youngest unit is unbounded above, so its
 //               cell must be blank)
 //   K           erodibility                                       (required)
-//   D           hillslope diffusivity, m^2/yr (optional column; if present,
-//               every row needs a value)
+//   D           hillslope diffusivity, m^2/yr, finite and >= 0     (required)
 //
 // Unknown columns are an error. Throws std::runtime_error naming the file, the
 // data row and the problem.
