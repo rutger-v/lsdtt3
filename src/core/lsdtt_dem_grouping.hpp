@@ -47,6 +47,17 @@ std::vector<lsdtt_dem_group>
 group_outlet_bounds(const std::vector<lsdtt_outlet_bounds_record>& records,
                     const lsdtt_dem_grouping_options& options);
 
+// Grouping for boxes that already fit their basins (lsdtt_outlet_dem_sizing).
+// Largest box first; each record joins the group whose box grows least to take
+// it, if that costs no more area than a DEM of its own and the group stays
+// within max_final_dem_area_km2 and max_basins_per_dem. A box inside a group's
+// box always joins, whatever the area limit, so a nested basin shares the DEM of
+// the basin around it. A single box above the limit is a group by itself. The
+// other options are not used; no overlap is added.
+std::vector<lsdtt_dem_group>
+group_basin_boxes(const std::vector<lsdtt_outlet_bounds_record>& records,
+                  const lsdtt_dem_grouping_options& options);
+
 double approximate_bbox_area_km2(double west, double south,
                                  double east, double north);
 

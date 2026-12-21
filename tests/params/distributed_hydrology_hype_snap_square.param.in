@@ -35,3 +35,6 @@ write_discharge_csv: true
 write_water_balance_csv: true
 write_hype_subbasin_raster: true
 write_hype_geodata: true
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

@@ -507,7 +507,9 @@ model and recovered by the inversion.
 | `sample_points_fname` | string | `NULL` | CSV of `latitude,longitude` at which to sample the accumulated raster. Needs `calculate_accumulated_crn_concentration: true`. |
 | `sample_column_name` | string | `sample_name` | Optional sample-identifier column copied through from the points CSV. Omitted from the output if absent. |
 | `threshold_contributing_pixels` | int | `1000` | Minimum contributing pixels for a node to count as a channel when snapping. Matches `lsdtt-cosmo-tool`. |
-| `sample_snap_max_search_radius_pixels` | int | `8` | Maximum search radius when snapping a point to the channel network. Matches `lsdtt-cosmo-tool`. |
+| `sample_basin_snapping_method` | string | `reported_area` | How a sample is snapped. These samples have no reported area, so the default is the same as `expanding_square`: the nearest channel pixel. Also `downstream`, `largest_area`, `none`. |
+| `sample_basin_snap_max_search_radius_metres` | float | `300` | Search radius (m), rounded up to whole pixels. Replaces `sample_snap_max_search_radius_pixels`, which still works, with a warning. |
+| `sample_basin_keep_incomplete` | bool | `false` | Keep a sample whose basin touches the DEM edge or nodata. By default it is left out. |
 
 Output is `<write_fname>_sampled_crn_conc.csv`.
 
@@ -528,10 +530,12 @@ Each contains one concentration column (`Be10_CONC`, `Al26_CONC`, `C14_CONC`
 respectively) plus coordinates/snapping, so the tool can invert each isotope
 without editing columns or re-running the forward model.
 
-Snapping mirrors `lsdtt-cosmo-tool` so both tools resolve the same node.
+Snapping is the same as in `lsdtt-cosmo-tool`, so both tools use the same outlet for a
+sample. See [From points to basins](../design_and_algorithms/points_to_basins.md).
 
-`threshold_contributing_pixels` is also used to snap
-`step_change_basin_outlet_fname` when generating a step change.
+`threshold_contributing_pixels`, `sample_basin_snapping_method` and the search radius
+are also used to snap `step_change_basin_outlet_fname` when generating a step change.
+That basin is not checked for completeness.
 
 ---
 
@@ -856,13 +860,21 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `sample_points_fname` | `string` | `NULL` | `param` | - | CSV of latitude,longitude points at which to sample the accumulated CRN raster. | When set (not NULL), each point is snapped to the channel network and the accumulated (basin-averaged) result at the snapped node is written to &lt;write_fname&gt;_sampled_crn_conc.csv. Single-isotope mode writes &lt;nuclide&gt;_CONC; multi-isotope mode writes Be10_CONC, Al26_CONC, C14_CONC and the accumulated ratios R2610_ACC and R1410_ACC, plus one per-nuclide bridge CSV (&lt;write_fname&gt;_sampled_crn_conc_Be10.csv etc.) for direct inversion with lsdtt-cosmo-tool. The CSV is directly usable by lsdtt-cosmo-tool via concentration_column_name (for example Be10_CONC). Requires calculate_accumulated_crn_concentration: true. |
 | `sample_points_stride` | `int` | `1` | `param` | - | Keep every Nth point from sample_points_fname (1 = keep all). | For thinning a dense channel-node CSV to a manageable sample set. Points are thinned BEFORE snapping, in input order. Values &lt; 1 are treated as 1. |
 | `sample_column_name` | `string` | `sample_name` | `param` | - | Optional sample identifier column copied through from the points CSV. | If absent from the points CSV, the column is omitted from the output. |
-| `sample_snap_max_search_radius_pixels` | `int` | `8` | `param` | - | Maximum search radius (pixels) when snapping sample points to the channel network. | Matches lsdtt-cosmo-tool. Used only when sample_points_fname is set. |
 
 ### Channel network
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `threshold_contributing_pixels` | `int` | `1000` | `param` | - | Contributing-pixel threshold defining a channel head. | The total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Reduce this value to extract a denser network. This is a PIXEL COUNT and therefore depends on the grid resolution: the equivalent drainage area is threshold_contributing_pixels x cell area. Where a genuine area is wanted instead, the convention is &lt;what&gt;_area_threshold_m2. |
+
+### Sample basins
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `sample_basin_keep_incomplete` | `bool` | `false` | `param` | - | Keep (and invert) a sample whose basin reaches an open DEM edge or nodata. | By default such a basin is incomplete: part of its catchment is outside the DEM, so its concentration cannot be compared with the basin the DEM gives, and the sample is reported as incomplete_basin and not used. Set true only when the DEM is the whole world of the problem, as for a synthetic landscape whose samples sit at the DEM outlet on the edge. |
+| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). Choosing a method, the sample statuses, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `sample_basin_snap_max_search_radius_metres` | `float` | `300` | `param` | - | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres (still accepted, with a warning). |
+| `sample_snap_max_search_radius_pixels` | `int` | `-1` | `param` | - | Deprecated: use sample_basin_snap_max_search_radius_metres. The sample snap radius in pixels; -1 = not set. | When set (&gt;= 0) it is used as it is in place of the radius in metres, with a warning. Kept so existing parameter files give the same snaps. |
 
 ### Output write toggles
 

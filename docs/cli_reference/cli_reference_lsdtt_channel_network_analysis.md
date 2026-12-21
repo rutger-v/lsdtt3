@@ -27,8 +27,8 @@ key: value
 
 | Step | Description |
 |---|---|
-| 1 | Pit filling (skipped when `raster_is_filled: true`) |
-| 2 | D8 flow routing |
+| 1 | Pit filling (skipped when `raster_is_filled: true` or `arcmap_d8_flowdirection_fname` is set) |
+| 2 | D8 flow routing: steepest descent on the DEM, or the directions in `arcmap_d8_flowdirection_fname` |
 | 3 | Source pixel extraction from contributing-area threshold |
 | 4 | Junction / channel network construction |
 | 5 | Junction selection for bearing / angle analyses |
@@ -91,6 +91,8 @@ Exactly one selection mode must be active. If none is specified, `analyse_all_ju
 | `analyse_upstream_of_outlet_csv` | bool | `false` | Analyse all junctions upstream of outlet points supplied in a file. Requires `basin_outlet_fname`. |
 
 ### Outlet file and snapping (used with `analyse_upstream_of_outlet_csv`)
+
+The snapping methods are compared in [From points to basins](../design_and_algorithms/points_to_basins.md).
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -494,6 +496,8 @@ A **continuous, high-sample-count complement to order-binned Tokunaga analysis**
 
 These analyses operate on the **full extracted network**, not the outlet-selected subset. A *Strahler channel* is a maximal downstream chain of compact links of the same Strahler order. For a Strahler channel of order `i` flowing into a receiving channel of order `j`, the **Tokunaga offset** is `k = j − i`.
 
+A channel of order `i` that ends on a channel of order `j > i` is a **side tributary** of it, unless it is one of the order `j − 1` channels that meet at that channel's upstream junction and create it. A lower-order channel entering at that junction is a side tributary (Tokunaga, 1978, as formalised by Peckham, 1995).
+
 ### Strahler channels
 
 | Parameter | Type | Default | Output file |
@@ -504,32 +508,40 @@ These analyses operate on the **full extracted network**, not the outlet-selecte
 
 | Parameter | Type | Default | Output file |
 |---|---|---|---|
-| `write_tokunaga_channels` | bool | `false` | `<write_fname>_tokunaga_channels.<ext>` — same geometry as Strahler channels with additional Tokunaga attributes: donor order, receiver order, Tokunaga offset. |
+| `write_tokunaga_channels` | bool | `false` | `<write_fname>_tokunaga_channels.<ext>` — same geometry as Strahler channels with additional Tokunaga attributes: donor order, receiver order, Tokunaga offset, `side_tributary` and `basin_complete`. |
 | `write_tokunaga_channel_data` | bool | `false` | `<write_fname>_tokunaga_channel_data.csv` — table-only export of Tokunaga channel attributes with no geometry. |
-| `write_tokunaga_summary_data` | bool | `false` | Tokunaga pair counts, offset statistics, and self-similarity fits (see below). |
+| `write_tokunaga_summary_data` | bool | `false` | Tokunaga order counts, pair counts, offset statistics, and self-similarity fits (see below). |
+| `tokunaga_reject_nodata_edge_channels` | bool | `true` | Leave channels whose basin touches an open edge or nodata out of the counts (see below). |
 
 ### Tokunaga self-similarity fits
 
-The classical Tokunaga law models the mean count of side-tributary channels per offset:
+With N<sub>j</sub> the number of order-`j` channels and N<sub>ij</sub> the number of order-`i` side tributaries of order-`j` channels, T<sub>ij</sub> = N<sub>ij</sub> / N<sub>j</sub> is the mean number of order-`i` side tributaries per order-`j` channel. For each offset `k`, `mean_t` is the mean of T<sub>j−k,j</sub> over the receiving orders `j` (zeros included), and `pooled_t` is Σ N<sub>j−k,j</sub> / Σ N<sub>j</sub>. The Tokunaga law is
 
 ```
 T_k = a · c^(k − 1)
 ```
 
-so that `a` is the count of channels one order lower joining a channel (offset `k = 1`) and `c` is the geometric ratio by which side-branching abundance grows per additional offset. When `write_tokunaga_summary_data` is true the CLI writes three tables (using the prefix `<write_fname>_tokunaga_summary`):
+so that `a` is the number of side tributaries one order lower per channel and `c` is the factor by which that number grows per additional offset. Tokunaga `c` is unrelated to the discharge-area exponent of hydrology (Q ∝ A^c).
+
+When `write_tokunaga_summary_data` is true the CLI writes four tables (prefix `<write_fname>_tokunaga_summary`):
 
 | File | Contents | Columns |
 |---|---|---|
-| `<write_fname>_tokunaga_summary_pair_counts.csv` | Counts of observed order pairs | `donor_order`, `receiver_order`, `offset`, `count` |
-| `<write_fname>_tokunaga_summary_offset_stats.csv` | Counts / mean `T_k` grouped by offset `k` | `offset`, `count`, `mean_t` |
-| `<write_fname>_tokunaga_summary_fit.csv` | Fitted Tokunaga-law parameters, **two rows** | `method`, `valid`, `a`, `c`, `intercept`, `exponent`, `r_squared`, `n_offsets_used`, `rmse_log_space` |
+| `_order_counts.csv` | Channels per Strahler order | `order`, `n_channels`, `n_incomplete`, `n_used` (N<sub>j</sub>), `rejected_incomplete_channels` |
+| `_pair_counts.csv` | Every (i, j) with i < j and N<sub>j</sub> > 0, zeros included | `donor_order`, `receiver_order`, `offset`, `n_side_tributaries` (N<sub>ij</sub>), `n_receiving_channels` (N<sub>j</sub>), `t_ij` |
+| `_offset_stats.csv` | T<sub>k</sub> by offset | `offset`, `n_receiver_orders`, `n_side_tributaries`, `n_receiving_channels`, `mean_t`, `pooled_t` |
+| `_fit.csv` | Fitted Tokunaga-law parameters, **two rows** | `method`, `valid`, `a`, `c`, `intercept`, `exponent`, `r_squared`, `n_offsets_used`, `rmse_log_space`, `exponent_se`, `n_pairs_used`, `n_creator_channels` |
 
-The `_fit.csv` table now contains **two fits**, distinguished by the `method` column:
+The two fits, distinguished by the `method` column:
 
-- **`ols`** — the original ordinary log-linear least squares: regress `log(T_k)` against `(k − 1)`. The slope is `log(c)` and the intercept is `log(a)`. Every offset bin is weighted equally in log space.
-- **`poisson`** — a count-weighted Poisson GLM fit (log link, solved by iteratively reweighted least squares). Each offset `k` contributes its observed mean `T_k` with a prior weight equal to its pair count.
+- **`ols`** — ordinary least squares of `log(mean_t)` on `(k − 1)`. The slope is `log(c)` and the intercept is `log(a)`. Every offset is weighted equally in log space.
+- **`poisson`** — a maximum-likelihood Poisson GLM on the (i, j) cells, N<sub>ij</sub> ~ Poisson(N<sub>j</sub> · a · c<sup>j−i−1</sup>), with log N<sub>j</sub> as the offset, solved by iteratively reweighted least squares. `exponent_se` is the standard error of `log(c)`.
 
-**Why count-weighting matters.** `T_k` is a count rate, and high-offset bins are sparsely populated (few channel pairs separated by several Strahler orders). In ordinary log-linear least squares these noisy, low-count high offsets carry the same weight as the well-populated low offsets and can dominate the fitted slope `c`. The Poisson GLM weights each offset by its count, so it is the statistically appropriate model and gives a more stable `(a, c)` for networks where the high-offset tail is thin. Both rows expose the same `(a, c)` interpretation; compare them to judge how sensitive the fit is to the sparse tail. (`rmse_log_space` is reported on the `ols` row only; it is nan for `poisson`.)
+**Why count-weighting matters.** High offsets rest on few receiving channels. Ordinary least squares in log space gives these noisy offsets the same weight as the well-populated low offsets, so they can dominate the fitted `c`. The Poisson fit weights each (i, j) cell by how much data it holds. With only three to five offsets the two fits can differ a lot on one network; compare them to judge how sensitive the result is to the sparse tail. (`rmse_log_space` is reported on the `ols` row only; it is nan for `poisson`.)
+
+**Truncated channels.** A channel is complete when no cell of the basin draining to its last pixel touches an open (`o` or `b`) boundary or nodata. An incomplete channel may have the wrong order or be missing side tributaries, so by default (`tokunaga_reject_nodata_edge_channels: true`) it is counted neither as a receiving channel nor as a side tributary; `_order_counts.csv` lists what was left out. On a DEM tile the highest orders are usually lost.
+
+**Analysing a generated network.** To measure the Tokunaga statistics of an OCN from `lsdtt-synthetic-networks` on the graph the generator built, rather than on its DEM re-routed by steepest descent, pass its `_ocn_d8_flow_direction.tif` as `arcmap_d8_flowdirection_fname` with `boundary_conditions: nnnn`. See [Synthetic river networks](../design_and_algorithms/synthetic_networks.md).
 
 ---
 
@@ -653,15 +665,16 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `analyse_upstream_of_all_outlets` | `bool` | `false` | `param` | - | Analyse all junctions upstream of all outlet junctions. | This expands the selected outlet junctions to their full upstream junction subnetworks using the junction-network s_vector. |
 | `analyse_upstream_of_outlet_csv` | `bool` | `false` | `param` | - | Analyse all junctions upstream of outlet points supplied in a file. | The file (CSV, FlatGeobuf, or GeoPackage) is loaded, optionally snapped to the channel network, converted to junctions, and expanded to their full upstream junction subnetworks. Set basin_outlet_fname to the path of the file. |
 
-### Basin outlet input / snapping
+### Basin outlets
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of requested outlet points (CSV, FlatGeobuf, or GeoPackage). | Required when analyse_upstream_of_outlet_csv is true. Format is auto-detected from the file extension: *.csv is read as latitude and longitude columns (EPSG:4326); *.fgb or *.gpkg is read as a point vector layer. For CSV inputs columns must be named 'latitude' and 'longitude'. For vector inputs all features must be point geometry. |
-| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | Optional snapping of supplied outlet CSV points to channel pixels. | Allowed values: none, expanding_square, downstream, largest_area. largest_area takes the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold. |
-| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold used for optional outlet snapping. | This is total upslope contributing pixels from the flow-routing object. |
-| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. |
-| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area (the half-width of the square searched). |
+| `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of requested basin outlet points (CSV, FlatGeobuf or GeoPackage). | Format is auto-detected from the file extension: *.csv is read as a text file with latitude and longitude columns (WGS84 / EPSG:4326 decimal degrees); *.fgb or *.gpkg is read as a point vector layer in its own CRS, which is then transformed to the raster CRS. For CSV inputs the file must contain columns named exactly 'latitude' and 'longitude'. For vector inputs all features must be point geometry. |
+| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | How outlet points are snapped onto the channel network. | Allowed values: none, expanding_square, downstream, largest_area. none: use the mapped raster pixel directly. expanding_square: search outward ring-by-ring until a pixel reaching basin_outlet_contributing_pixels_threshold is found. downstream: follow the D8 receiver chain until a qualifying pixel is found. largest_area: take the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold (a large radius can jump onto a bigger neighbouring river). Choosing a method, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold a pixel must reach (&gt;=) to accept an outlet. | This is the total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Used only when basin_outlet_snapping_method is not none. It is a separate quantity from threshold_contributing_pixels, which sets where the channel network begins. |
+| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. 0 means the mapped input pixel is tested first. |
+| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area. For expanding_square the search stops at the first radius containing one or more qualifying pixels; for largest_area it is the half-width of the square searched. |
+| `write_basin_outlet_snap_csv` | `bool` | `false` | `param` | `basin_outlet_fname` | Write a per-point report of the basin outlet snapping (&lt;write_fname&gt;_basin_outlet_snap.csv). | One row per point read from basin_outlet_fname, in file order: the point as read, whether it mapped onto the grid, the snapping method and its result (snapped row/col/x/y, distance moved, search radius or downstream steps, contributing pixels). outcome is snapped, not_on_grid, snap_failed or not_snapped (method none, mapped pixel used as it is). It reports snapping only; a snapped outlet the analysis later leaves out (for example one that is off the channel network) is reported in the log. |
 
 ### Output general
 
@@ -720,7 +733,8 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 |---|---|---|---|---|---|---|
 | `write_tokunaga_channels` | `bool` | `false` | `switch` | - | Write Tokunaga-channel output. | Writes the same Strahler-channel geometry but with Tokunaga-focused attributes such as donor order, receiver order, and Tokunaga offset. |
 | `write_tokunaga_channel_data` | `bool` | `false` | `switch` | - | Write Tokunaga channel attributes to CSV. | This is a table-only export with no geometry. |
-| `write_tokunaga_summary_data` | `bool` | `false` | `switch` | - | Write Tokunaga pair counts, offset statistics, and fit summary to CSV. | This is a summary-of-network export, not a geometry export. |
+| `write_tokunaga_summary_data` | `bool` | `false` | `switch` | - | Write Tokunaga order counts, pair counts, offset statistics, and fits to CSV. | Definitions (Tokunaga 1978; Peckham 1995): a channel of order i ending on a channel of order j &gt; i is a side tributary unless it is one of the order j - 1 channels that meet at that channel's upstream junction to create it (a lower order entering at that junction is a side tributary). N_j = order-j channels; N_ij = order-i side tributaries of order-j channels; T_ij = N_ij / N_j; for offset k = j - i, mean_t = mean over j of T_{j-k,j} (zeros included) and pooled_t = sum N_{j-k,j} / sum N_j. Fits of T_k = a c^(k-1): ols = least squares of log mean_t on k - 1; poisson = maximum-likelihood Poisson GLM on the (i, j) cells, N_ij ~ Poisson(N_j a c^(j-i-1)), with the standard error of log c (exponent_se). Files: &lt;write_fname&gt;_tokunaga_summary_order_counts.csv, _pair_counts.csv, _offset_stats.csv, _fit.csv. Channels with truncated basins are left out unless tokunaga_reject_nodata_edge_channels is false. |
+| `tokunaga_reject_nodata_edge_channels` | `bool` | `true` | `param` | - | Leave channels whose basin touches the DEM edge or nodata out of the Tokunaga statistics. | A channel is complete when no cell of the basin draining to its last pixel (the one just above its downstream junction) touches an open ('o' or 'b') boundary or a nodata cell; 'n' boundaries are closed and 'p' boundaries wrap. An incomplete channel may have the wrong order or be missing side tributaries, so it is counted neither as a receiving channel nor as a side tributary. Channels that leave the DEM are always incomplete, so on a tile the highest orders are usually lost; the order-counts table lists what was left out. Set false only for a network known to be whole (for example a synthetic domain whose edges are true boundaries). The per-channel outputs carry basin_complete and side_tributary columns either way. |
 
 ### Junction area-ratio outputs (complement to Tokunaga)
 
@@ -819,5 +833,11 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `bearings_relative_to_true_north` | `bool` | `false` | `param` | - | Write bearings, aspects and orientations clockwise from true north. | Off (default): they are clockwise from grid north (grid up), so in an oblique frame with the feature along +x, 90 degrees means along the feature. On: each value is converted with the grid convergence at its own location (each cell of a raster, each row of a table), which also removes the up to about 3 degree difference between UTM grid north and true north. Angles between two directions (junction angles, deflections, contrasts) are unchanged, and hillshade illumination always stays relative to grid up. Needs a raster with a CRS. |
+
+### Flow routing
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `arcmap_d8_flowdirection_fname` | `string` | - | `param` | - | Route on this D8 flow-direction raster instead of steepest descent on the DEM. | ArcMap D8 codes: E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128, and 0 for an outlet (what lsdtt-channel-extraction's write_arcmap_d8_flowdirection_raster and lsdtt-synthetic-networks' write_arcmap_d8_flowdirection_raster write). Relative to read_path. It must be on the DEM's grid, and every DEM cell with data needs a code. The DEM then supplies only the valid cells and the elevations; it is not filled, because routing no longer depends on it. A step off the grid through an 'o' or 'b' boundary, or into nodata, ends at an outlet; through an 'n' boundary it is an error; through a 'p' boundary it wraps. A cycle is an error. Empty (default): steepest-descent routing on the DEM. |
 
 <!-- END GENERATED CLI PARAMETERS -->

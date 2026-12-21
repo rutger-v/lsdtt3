@@ -1,0 +1,16 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: cstore
+
+analysis_mode: detectability
+run_production_comparison: true
+erosion_rates_mm_kyr: 100,1000
+storage_depths_metres: 0.5,10
+storage_times_yr: 100,10000
+stored_fractions: 0.25,1
+store_elevation_drops_metres: 0,500
+store_topographic_shielding_values: 1
+step_change_factors: 0.5,2
+step_change_times_yr: 1000
+landslide_depths_metres: 5
+landslide_fractions: 1

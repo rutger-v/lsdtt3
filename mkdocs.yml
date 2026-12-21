@@ -68,6 +68,7 @@ nav:
     - Data:
       - Vector data: what_is_lsdtt3/vector_data.md
       - Raster data: what_is_lsdtt3/raster_data.md
+      - Datums and PROJ grids: what_is_lsdtt3/note_on_grids.md
     - Running benchmarks: what_is_lsdtt3/running_benchmarks.md
     - Workflows:
       - Running workflows: what_is_lsdtt3/workflows.md
@@ -77,21 +78,29 @@ nav:
   - Design and algorithms:
     - About these pages: design_and_algorithms/index.md
     - Downloading data: design_and_algorithms/downloading_data.md
+    - Filling holes in a DEM: design_and_algorithms/void_filling.md
     - Flow routing: design_and_algorithms/flow_routing.md
     - Choosing a synthetic landscape tool: design_and_algorithms/synthetic_cli_cluster.md
+    - Synthetic river networks (OCNs): design_and_algorithms/synthetic_networks.md
     - Surface metrics: design_and_algorithms/surface_metrics.md
     - Floodplains, terraces and valleys: design_and_algorithms/fluvial_surfaces_and_valleys.md
     - Hydrological modelling: design_and_algorithms/hydrological_modelling.md
     - Cosmogenic nuclides: design_and_algorithms/cosmogenic_nuclides.md
+    - Cosmogenic tracing through fluvial storage: design_and_algorithms/cosmo_fluvial_tracing.md
     - Landscape evolution modelling: design_and_algorithms/landscape_evolution_modelling.md
     - Chi analysis: design_and_algorithms/chi_analysis.md
     - Lithology and channel steepness statistics: design_and_algorithms/lithology_channel_statistics.md
     - Channel-link bearing statistics: design_and_algorithms/channel_bearing_statistics.md
     - Spectral analysis: design_and_algorithms/spectral_analysis.md
     - Analysing along a feature (oblique frames): design_and_algorithms/oblique_frames.md
+    - From points to basins: design_and_algorithms/points_to_basins.md
     - Field points on the channel network: design_and_algorithms/channel_points.md
+    - Slope-area and low-concavity reaches: design_and_algorithms/slope_area_and_low_concavity.md
+    - Slope stability: design_and_algorithms/slope_stability.md
+    - Hillslope-channel tagging: design_and_algorithms/hillslope_channel_tagging.md
     - Burning mapped rivers into a DEM: design_and_algorithms/burning_river_lines.md
   - Command-line reference:
+    - Using the command-line tools: cli_reference/index.md
     - DEM preparation:
       - Fetch a DEM: cli_reference/cli_reference_lsdtt_fetch_raster.md
       - Fetch erosion rates (OCTOPUS): cli_reference/cli_reference_lsdtt_fetch_erosion_rates.md
@@ -126,6 +135,8 @@ nav:
     - Channel network analysis:
       - Channel network analysis: cli_reference/cli_reference_lsdtt_channel_network_analysis.md
       - Slope-area analysis: cli_reference/cli_reference_lsdtt_slope_area.md
+      - Slope stability: cli_reference/cli_reference_lsdtt_slope_stability.md
+      - Hillslope-channel tagging: cli_reference/cli_reference_lsdtt_hillslope_channel_tagging.md
       - Chi analysis: cli_reference/cli_reference_lsdtt_chi_analysis.md
       - Cross sections: cli_reference/cli_reference_lsdtt_cross_sections.md
       - Bankfull width: cli_reference/cli_reference_lsdtt_bankfull_width.md
@@ -137,6 +148,7 @@ nav:
       - Cosmo tool: cli_reference/cli_reference_lsdtt_cosmo_tool.md
       - Cosmo prediction: cli_reference/cli_reference_lsdtt_cosmo_prediction.md
       - Cosmo column tool: cli_reference/cli_reference_lsdtt_cosmo_column_tool.md
+      - Cosmo storage (experimental): cli_reference/cli_reference_lsdtt_cosmo_storage.md
     - Landscape evolution:
       - Landscape evolution model: cli_reference/cli_reference_lsdtt_lem.md
       - Advection-diffusion model: cli_reference/cli_reference_lsdtt_advection_diffusion.md
@@ -159,6 +171,9 @@ nav:
       - Channel-head extraction: python/channel_extraction.md
       - Floodplains, terraces, and valleys: python/fluvial_surfaces.md
       - Ridgeline profiles: python/ridgelines.md
+      - Slope-area and low concavity: python/slope_area.md
+      - Slope stability: python/slope_stability.md
+      - Hillslope-channel tagging: python/hillslope_channel_tagging.md
       - Cosmogenic erosion: python/cosmogenic.md
       - GraphFlood: python/graphflood.md
     - API reference:
@@ -196,6 +211,7 @@ nav:
       - Python bindings architecture: developer_notes/python_bindings_architecture.md
     - Testing:
       - Testing and benchmarking: developer_notes/testing_and_benchmarking.md
+      - Benchmarking the LEM algorithms: developer_notes/benchmarking_lem_algorithms.md
       - Test inventory: developer_notes/test_inventory.md
     - Packaging and release:
       - Making release packages: developer_notes/making_release_packages.md

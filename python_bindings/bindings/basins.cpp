@@ -26,9 +26,17 @@
 
 #include <core/lsdtt_true_north.hpp>
 
+#include <cpu/lsdtt_holder_hypsometry_cpu.hpp>
+
 #include "binding_common.hpp"
 
 namespace lsdtt3_python {
+// raster_holder.cpp
+lsdtt::lsdtt_holder_hypsometry_options holder_hypsometry_options(
+    const std::string& normalisation, double min_percentile, double max_percentile,
+    int n_bands, bool compute_profiles, bool compute_joint_histogram, int n_threads);
+nb::dict holder_hypsometry_summary(const lsdtt::lsdtt_holder_hypsometry_result& hy);
+
 namespace {
 
 std::vector<std::int64_t> outlet_flats(const FlowInfo& flow, nb::object outlets,
@@ -265,6 +273,87 @@ nb::object basin_statistics(const BasinCollection& collection, const Raster& dem
             double sum_x = 0.0, sum_y = 0.0; for (const auto flat : basin.get_slice()) { const auto rr = flow.row_from_flat_unchecked(flat); const auto cc = flow.col_from_flat_unchecked(flat); sum_x += flow.meta().x_min + (cc + 0.5) * flow.cell_size(); sum_y += flow.meta().y_max() - (rr + 0.5) * flow.cell_size(); }
             const double n = static_cast<double>(basin.pixel_count()); row["centroid_x"] = sum_x / n; row["centroid_y"] = sum_y / n; row["basin_length_metres"] = shape.basin_length; row["elongation_ratio"] = shape.elongation_ratio; row["form_factor"] = shape.form_factor; row["circularity_ratio"] = shape.circularity_ratio; row["gravelius_compactness"] = shape.gravelius_compactness; row["solidity"] = shape.solidity; row["eccentricity"] = shape.eccentricity; row["orientation_degrees"] = true_north ? true_north->to_true_north(shape.orientation_deg, lsdtt::lsdtt_angle_kind::axial_degrees, sum_x / n, sum_y / n) : shape.orientation_deg; row["hypsometric_integral"] = shape.hypsometric_integral;
         }
+        rows.append(std::move(row));
+    }
+    return nb::module_::import_("pandas").attr("DataFrame")(rows);
+}
+
+// Per-basin Hölder-conditioned hypsometry: the cell-list form of
+// compute_holder_hypsometry on each basin's upslope cells, as
+// lsdtt_basin_stats_cpu runs it for lsdtt-basin-stats (run_holder_hypsometry).
+// Columns are the CLI's holder_ columns.
+nb::object basin_holder_hypsometry(const BasinCollection& collection, const Raster& dem,
+                                   const Raster& alpha, nb::object planar_mask,
+                                   const std::string& normalisation, double min_percentile,
+                                   double max_percentile, int n_bands, int n_threads)
+{
+    const auto& flow = collection.flow();
+    const auto same = [&](const lsdtt::lsdtt_raster_meta& m) {
+        return m.n_rows == flow.n_rows() && m.n_cols == flow.n_cols(); };
+    if (!same(dem.native().get_meta()) || !same(alpha.native().get_meta()))
+        throw std::invalid_argument("dem and alpha must have the same grid shape as the basin flow topology");
+    const Raster* floor_mask = nullptr;
+    if (!planar_mask.is_none())
+    {
+        floor_mask = &nb::cast<const Raster&>(planar_mask);
+        if (!same(floor_mask->native().get_meta()))
+            throw std::invalid_argument("planar_mask must have the same grid shape as the basin flow topology");
+    }
+    const auto o = holder_hypsometry_options(normalisation, min_percentile, max_percentile,
+                                             n_bands, false, false, n_threads);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    nb::list rows;
+    for (std::size_t id = 0; id < collection.size(); ++id)
+    {
+        const auto& slice = collection.basin(id).get_slice();
+        lsdtt::lsdtt_holder_hypsometry_result hy;
+        bool threw = false;
+        try
+        {
+            hy = lsdtt::compute_holder_hypsometry(dem.native(), alpha.native(),
+                                                  slice.begin(), slice.end(), o);
+        }
+        catch (const std::exception& e)
+        {
+            hy.valid = false;
+            hy.message = e.what();
+            threw = true;
+        }
+        // Planar (below-floor) cells have an elevation and a nodata alpha:
+        // counted with the DEM validity rule of the hypsometry.
+        std::int64_t n_bf = 0;
+        if (floor_mask != nullptr && !threw)
+        {
+            const auto& zd = dem.native().get_data(); const auto& zm = dem.native().get_mask();
+            const auto& bd = floor_mask->native().get_data(); const auto& bm = floor_mask->native().get_mask();
+            for (const std::int64_t f : slice)
+            {
+                if (f < 0) continue;
+                const std::size_t i = static_cast<std::size_t>(f);
+                if (i >= zd.size() || i >= bd.size()) continue;
+                if ((!zm.empty() && zm[i] == 0) || !std::isfinite(zd[i]) ||
+                    dem.native().get_meta().is_nodata(zd[i]))
+                    continue;
+                if ((bm.empty() || bm[i] != 0) && bd[i] == 1.0f) ++n_bf;
+            }
+        }
+        nb::dict s = holder_hypsometry_summary(hy);
+        nb::dict row;
+        row["basin_id"] = id;
+        row["holder_valid"] = static_cast<int>(hy.valid ? 1 : 0);
+        row["holder_message"] = s["message"];
+        row["holder_n_cells"] = hy.n_cells;
+        row["holder_n_excluded_dem_nodata"] = hy.n_excluded_z_invalid;
+        row["holder_n_excluded_alpha_below_floor"] = floor_mask ? nb::cast(n_bf) : nb::cast(nan);
+        row["holder_n_excluded_alpha_other"] = floor_mask ? nb::cast(hy.n_excluded_alpha_invalid - n_bf)
+                                                          : nb::cast(hy.n_excluded_alpha_invalid);
+        row["holder_n_bands"] = hy.n_bands;
+        for (const char* k : {"z_lower_bound", "z_upper_bound", "alpha_lower_bound", "alpha_upper_bound",
+                              "I_hyp", "I_alpha", "hyp_residual_sd", "hyp_residual_skewness",
+                              "hyp_residual_excess_kurtosis", "hyp_theta", "alpha_residual_sd",
+                              "alpha_residual_skewness", "alpha_residual_excess_kurtosis", "alpha_theta",
+                              "n_single_value_alpha_bands", "n_single_value_z_bands"})
+            row[(std::string("holder_") + k).c_str()] = s[k];
         rows.append(std::move(row));
     }
     return nb::module_::import_("pandas").attr("DataFrame")(rows);
@@ -717,6 +806,46 @@ pandas.DataFrame
     ``elevation_min``, ``elevation_max``, ``elevation_mean``,
     ``elevation_median``, ``elevation_stddev`` (m), plus the optional
     columns above.
+)doc")
+        .def("holder_hypsometry", &basin_holder_hypsometry, nb::arg("dem"), nb::arg("alpha"),
+             nb::arg("planar_mask") = nb::none(), nb::arg("normalisation") = "percentile",
+             nb::arg("min_percentile") = 1.0, nb::arg("max_percentile") = 99.0,
+             nb::arg("n_bands") = 0, nb::arg("n_threads") = 0,
+             R"doc(
+Return Hölder-conditioned hypsometry for each basin.
+
+The routine ``lsdtt-basin-stats`` runs with ``run_holder_hypsometry``: alpha
+is computed once on the whole DEM (``holder_exponent``), so windows near a
+basin edge see the neighbouring terrain; then, for each basin, z and alpha
+over its cells are normalised to [0, 1] within the basin and split into
+equal-count bands (see ``holder_hypsometry``). A basin with too few cells for
+its bands is not an error: ``holder_valid`` is 0, the reason is in
+``holder_message`` and the statistics are NaN.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m) on the flow grid.
+alpha : Raster
+    ``holder_exponent(dem)["holder_exponent"]`` on the same grid.
+planar_mask : Raster or None, default=None
+    ``holder_exponent(..., compute_planar_mask=True)["planar_mask"]``; when
+    given, alpha nodata cells are split into planar and other exclusions.
+normalisation : {"percentile", "min_max"}, default="percentile"
+min_percentile, max_percentile : float, default=1.0, 99.0
+n_bands : int, default=0
+    0 = automatic (N / 8000 clamped to 20..500).
+n_threads : int, default=0
+
+Returns
+-------
+pandas.DataFrame
+    ``basin_id`` and the ``holder_`` columns of the ``lsdtt-basin-stats``
+    table: ``holder_valid``, ``holder_message``, ``holder_n_cells``,
+    exclusion counts, ``holder_n_bands``, normalisation bounds,
+    ``holder_I_hyp``, ``holder_I_alpha``, and the residual statistics and
+    theta of both profiles. ``holder_n_excluded_alpha_below_floor`` is NaN
+    without ``planar_mask``.
 )doc");
     nb::class_<JunctionBasinCollection>(module, "JunctionBasinCollection", R"doc(
 Junction-aware D8 basins selected from a ``ChannelNetwork``.

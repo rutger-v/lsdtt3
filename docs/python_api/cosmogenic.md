@@ -487,10 +487,12 @@ def crn_burial_pair(nuclide_fast: str, nuclide_slow: str, concentration_fast_ato
 
 Invert basin-mean erosion rates from a point GeoDataFrame.
 
-Points are projected to the flow-grid CRS, snapped to the nearest D8 channel
-meeting ``channel_threshold_pixels``, then inverted with the native CAIRN
-solver over each snapped outlet's exact upslope pixel set. Failed rows remain
-in the returned GeoDataFrame and are identified by ``crn_status``.
+Points are projected to the flow-grid CRS, snapped to the channel network
+meeting ``channel_threshold_pixels`` exactly as ``lsdtt-cosmo-tool`` snaps them
+(the same routine and defaults), checked for basin completeness, then inverted
+with the native CAIRN solver over each snapped outlet's exact upslope pixel
+set. Failed rows remain in the returned GeoDataFrame and are identified by
+``crn_status`` and ``crn_status_detail``.
 
 Parameters
 ----------
@@ -512,8 +514,24 @@ muon_scheme : str, default="BraucherBorchers"
 channel_threshold_pixels : int, default=1000
     Samples snap to the nearest pixel with at least this many contributing
     pixels (positive).
-snap_radius_pixels : int, default=25
-    Largest snapping search radius (pixels, non-negative).
+snapping_method : str, default="reported_area"
+    As ``sample_basin_snapping_method`` in ``lsdtt-cosmo-tool``:
+    ``"reported_area"``, ``"expanding_square"``, ``"downstream"``,
+    ``"largest_area"`` or ``"none"``. The search starts at the sample's own
+    pixel. Samples have no reported area here, so ``"reported_area"`` is
+    ``"expanding_square"`` (the nearest channel pixel).
+snap_max_search_radius_metres : float, default=300.0
+    Snapping search radius in metres (``sample_basin_snap_max_search_radius_metres``),
+    converted to pixels with the cell size and rounded up.
+snap_radius_pixels : int or None, default=None
+    Deprecated: use ``snap_max_search_radius_metres``. When given, the radius
+    in pixels is used as it is, with a ``DeprecationWarning``.
+keep_incomplete : bool, default=False
+    As ``sample_basin_keep_incomplete``: invert a sample whose basin reaches
+    the grid edge or nodata. By default such a sample gets ``crn_status``
+    ``"incomplete_basin"`` and is not inverted, since part of its catchment
+    is outside the grid. Set True only when the grid is the whole problem,
+    as for a synthetic landscape sampled at its outlet.
 topographic_shielding : Raster or None, default=None
     Topographic shielding factor (dimensionless, 0-1; 1 = unshielded) on the
     same grid; None means 1 everywhere.
@@ -529,8 +547,10 @@ Returns
 -------
 geopandas.GeoDataFrame
     Copy of ``samples`` with columns ``crn_status`` (``"ok"``,
-    ``"invalid_geometry"``, ``"invalid_concentration"``,
-    ``"outside_flow_grid"`` or ``"channel_not_found"``), ``input_x``,
+    ``"invalid_geometry"``, ``"invalid_concentration"``, ``"outside_dem"``,
+    ``"snap_failed"`` or ``"incomplete_basin"``; ``"outside_dem"`` and
+    ``"snap_failed"`` were ``"outside_flow_grid"`` and ``"channel_not_found"``),
+    ``crn_status_detail`` (why, empty for ``"ok"``), ``input_x``,
     ``input_y``, ``input_row``, ``input_col``, ``snapped_row``,
     ``snapped_col``, ``snapped_x``, ``snapped_y``, ``outlet_flat``,
     ``channel_contributing_pixels``, ``snap_radius_pixels``,
@@ -542,7 +562,7 @@ Authors
 B. Gailleton
 
 ```python
-def crn_invert_basin_erosion(flow: lsdtt3.FlowInfo, samples: object, production_scaling: lsdtt3.Raster, concentration_column: str = 'concentration', nuclide: str = 'Be10', muon_scheme: str = 'BraucherBorchers', channel_threshold_pixels: int = 1000, snap_radius_pixels: int = 25, topographic_shielding: lsdtt3.Raster | None = None, snow_shielding: lsdtt3.Raster | None = None, self_shielding: lsdtt3.Raster | None = None, rock_density_kg_m3: float = 2650.0) -> object
+def crn_invert_basin_erosion(flow: lsdtt3.FlowInfo, samples: object, production_scaling: lsdtt3.Raster, concentration_column: str = 'concentration', nuclide: str = 'Be10', muon_scheme: str = 'BraucherBorchers', channel_threshold_pixels: int = 1000, snapping_method: str = 'reported_area', snap_max_search_radius_metres: float = 300.0, snap_radius_pixels: int | None = None, keep_incomplete: bool = False, topographic_shielding: lsdtt3.Raster | None = None, snow_shielding: lsdtt3.Raster | None = None, self_shielding: lsdtt3.Raster | None = None, rock_density_kg_m3: float = 2650.0) -> object
 ```
 
 ---

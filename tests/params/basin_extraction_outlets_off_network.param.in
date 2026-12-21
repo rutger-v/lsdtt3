@@ -13,3 +13,6 @@ basin_outlet_snapping_method: downstream
 basin_outlet_contributing_pixels_threshold: 100
 select_basins_from_outlets: true
 write_basins_raster: true
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

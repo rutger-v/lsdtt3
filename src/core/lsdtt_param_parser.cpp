@@ -19,6 +19,7 @@
 #include "../utils/lsdtt_output_file.hpp"
 
 #include "lsdtt_gdal_init.hpp"
+#include "lsdtt_proj_grid_check.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -1493,8 +1494,8 @@ void write_overview_help(std::ostream& os,
         // Everything else in the group that the trees did not already write.
         // Also via write_tree, so a dependency chain nests whatever the roles
         // along it are: a parameter may depend on an algorithm choice rather
-        // than on a switch (cellular_nonlocal_max_hops on
-        // cellular_nonlocal_fraction), and that dependency is worth showing.
+        // than on a switch (explicit_fv_nonlocal_max_hops on
+        // explicit_fv_nonlocal_fraction), and that dependency is worth showing.
         for (const auto& key : order)
         {
             const auto& e = entries.at(key);
@@ -1707,7 +1708,9 @@ lsdtt_cli_args lsdtt_param_parser::parse_args_deferred(
                 std::cout << ", PROJ " << proj_ver;
             std::cout << "\n"
                       << "  proj data: " << proj_data_description() << "\n"
-                      << "  GDAL data: " << gdal_data_description() << "\n";
+                      << "  GDAL data: " << gdal_data_description() << "\n"
+                      << "  proj grids: " << proj_grids_description() << "; grid check "
+                      << proj_grid_check_status() << "\n";
             std::exit(0);
         }
         if (is_flag(a, {"-c", "--cite", "citation", "-citation", "--citation"}))

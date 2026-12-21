@@ -13,8 +13,8 @@
 //
 // The pipeline (lsdtt-chi-analysis with erosion_rate_fname):
 //   1. read_erosion_rate_samples: the samples, in stated units (below).
-//   2. delineate_erosion_rate_basins (m/n independent): snap each sample to
-//      the channel network, check its basin is complete and its DEM area
+//   2. delineate_erosion_rate_basins (m/n independent; the shared machinery
+//      of lsdtt_sample_basins_cpu): snap each sample to the channel network, check its basin is complete and its DEM area
 //      against the reported one, find nested and duplicate samples, group
 //      them into nesting groups, and measure the lithologic composition.
 //   3. compute_erosion_rate_basin_ksn (per m/n): the basin k_sn of every
@@ -111,8 +111,8 @@
 // row that disagrees; this is how a file written by lsdtt-fetch-erosion-rates
 // protects itself against a wrong parameter.
 //
-// The reader (read_erosion_rate_samples) goes through
-// load_point_layer_with_attributes, so a sample file is either a CSV with
+// The reader (read_erosion_rate_samples) goes through read_sample_point_layer
+// (lsdtt_sample_basins_cpu, over load_point_layer_with_attributes), so a sample file is either a CSV with
 // latitude / longitude (EPSG:4326) or any OGR point layer in any CRS, and
 // every input row comes back in input order with its point status (a point
 // outside the DEM is kept, with status outside_raster_extent).
@@ -141,6 +141,7 @@
 #include "lsdtt_chi_network_analysis_cpu.hpp"
 #include "lsdtt_lithology_channel_stats_cpu.hpp"
 #include "lsdtt_lithology_map_cpu.hpp"
+#include "lsdtt_sample_basins_cpu.hpp"
 
 namespace lsdtt
 {
@@ -170,19 +171,16 @@ struct lsdtt_erosion_rate_input_options
     std::string reported_area_column = "reported_area_km2"; // "" = none
 };
 
-struct lsdtt_erosion_rate_sample
+// A sample with an erosion rate: the shared sample record (sample_id is the
+// value of the id column; id_values and passthrough_values stay empty) plus
+// the rate.
+struct lsdtt_erosion_rate_sample : lsdtt_basin_sample
 {
-    static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    int input_row = 0;                    // 1-based data row (feature) number
-    std::string sample_id;
-    lsdtt_input_point point;              // in the raster CRS, with its status
     double rate_input = nan;              // as in the file
     double uncertainty_input = nan;       // as in the file
     double E_m_per_yr = nan;
     double sigma_E_m_per_yr = nan;
-    double reported_area_m2 = nan;        // NaN = none
-    std::string status;                   // "" | bad_rate | missing_uncertainty
-    std::string status_detail;
+    // status: "" | bad_rate | missing_uncertainty from the reader
 };
 
 struct lsdtt_erosion_rate_read_result
@@ -208,64 +206,20 @@ struct lsdtt_erosion_rate_read_result
 // ---------------------------------------------------------------------------
 // Basins (m/n independent)
 // ---------------------------------------------------------------------------
-struct lsdtt_erosion_rate_basin_options
-{
-    std::string snapping_method = "reported_area";   // reported_area | expanding_square | downstream | largest_area | none
-    double snap_max_distance_m = 300.0;               // converted to pixels, rounded up
-    std::uint64_t channel_threshold_pixels = 1000;    // snapping candidates
-    double area_ratio_tolerance = 1.25;               // > 1
-    bool area_mismatch_excludes = true;               // false = flag only
-    std::string nested_policy = "keep";               // keep | outermost | innermost
-};
+// The basin machinery lives in lsdtt_sample_basins_cpu; these are its types
+// under the names this module has always used.
+using lsdtt_erosion_rate_basin_options = lsdtt_sample_basin_options;
+using lsdtt_erosion_rate_basin_unit = lsdtt_sample_basin_unit;
+using lsdtt_erosion_rate_basin = lsdtt_sample_basin;
+using lsdtt_erosion_rate_basins_result = lsdtt_sample_basins_result;
 
-struct lsdtt_erosion_rate_basin_unit
-{
-    std::int32_t code = -1;            // -1 unmapped
-    double area_m2 = 0.0;
-    double channel_length_m = 0.0;     // D8 steps of the channel pixels in the unit
-};
-
-struct lsdtt_erosion_rate_basin              // one per sample, in input order
-{
-    static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    std::string snapping_method;               // the method used for this sample ("" when none ran)
-    std::int64_t outlet_flat = -1;
-    int outlet_row = -1, outlet_col = -1;
-    double snapped_x = nan, snapped_y = nan;   // outlet pixel centre, raster CRS
-    double snapped_latitude = nan, snapped_longitude = nan;   // filled by the caller
-    double input_latitude = nan, input_longitude = nan;       // filled by the caller
-    double snap_distance_m = nan;
-    double dem_area_m2 = nan, area_ratio = nan;
-    std::string area_check;                    // ok | mismatch | no_reported_area | "" (no basin)
-    bool complete = false;
-    int nesting_group = -1;
-    std::vector<int> nested_in;                // samples whose basin holds this outlet
-    std::vector<int> duplicates;               // other samples on this outlet
-    int n_samples_inside = 0;                  // samples (other outlets) inside this basin
-    std::vector<lsdtt_erosion_rate_basin_unit> units;   // with a map; codes ascending, unmapped first
-    double channel_length_m = 0.0;
-    std::int32_t dominant_code = -1;
-    double dominant_area_fraction = nan, dominant_channel_length_fraction = nan;
-    double unmapped_area_fraction = nan;
-};
-
-struct lsdtt_erosion_rate_basins_result
-{
-    lsdtt_erosion_rate_basin_options options;
-    int search_radius_pixels = 0;
-    bool has_lithology = false;
-    std::vector<lsdtt_erosion_rate_basin> basins;      // one per sample
-    std::vector<std::int64_t> outlets;                 // distinct outlets of the samples kept, first appearance
-    std::size_t n_outside = 0, n_snap_failed = 0, n_incomplete = 0, n_bad_rate = 0;
-    std::size_t n_area_mismatch = 0, n_area_flagged = 0, n_no_reported_area = 0;
-    std::size_t n_nested = 0, n_duplicates = 0, n_nested_excluded = 0, n_groups = 0;
-};
-
-// Snap, delineate and group the samples, and set the geometric statuses on
-// `samples` (outside_dem, snap_failed, incomplete_basin, area_mismatch,
-// nested_excluded; bad_rate and missing_uncertainty from the reader stay).
-// `units` may be null (no composition). Throws std::invalid_argument for a
-// bad method, policy or tolerance.
+// Snap, delineate and group the samples (delineate_sample_basin_pointers),
+// and set the geometric statuses on `samples` (outside_dem, snap_failed,
+// incomplete_basin, area_mismatch, nested_excluded; bad_rate and
+// missing_uncertainty from the reader stay, and a bad_rate sample is
+// delineated but kept out of the nesting). No too_small_for_dem; kept samples
+// keep an empty status. `units` may be null (no composition). Throws
+// std::invalid_argument for a bad method, policy, tolerance or radius.
 [[nodiscard]] lsdtt_erosion_rate_basins_result delineate_erosion_rate_basins(
     const lsdtt_flow_base& flow, std::vector<lsdtt_erosion_rate_sample>& samples,
     const lsdtt_erosion_rate_basin_options& opts, const lsdtt_lithology_units_on_grid* units);
@@ -289,17 +243,7 @@ struct lsdtt_erodibility_calibration_options
     int bootstrap_replicates = 1000;
 };
 
-struct lsdtt_erosion_rate_basin_ksn            // one per fitted outlet
-{
-    static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    std::int64_t outlet_flat = -1;
-    double k_sn = nan, ci_low = nan, ci_high = nan, sigma_ln_k = nan;   // the chosen statistic
-    double reach_median = nan, iqr_over_median = nan;
-    std::size_t n_reaches = 0, n_reaches_qualifying = 0;
-    double chi_z_slope = nan, chi_z_r_squared = nan;
-    double segment_median = nan, chi_weighted_mean = nan;
-    std::vector<double> replicate_k;           // bootstrap replicates of the chosen statistic
-};
+using lsdtt_erosion_rate_basin_ksn = lsdtt_sample_basin_ksn;   // one per fitted outlet
 
 // The basin k_sn of every fit (in fit order). `fits` holds one network per
 // outlet; A0 and m/n are those the chi was computed with.

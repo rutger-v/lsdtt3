@@ -95,6 +95,7 @@ def forward(pred_exe, workdir, data_dir, erate, knobs, tag):
         "sample_points_fname: cosmo_tiny_points.csv",
         "threshold_contributing_pixels: 2",
         "sample_snap_max_search_radius_pixels: 3",
+        "sample_basin_keep_incomplete: true",
     ]
     lines += [f"{k}: {q(v)}" for k, v in knobs.items()]
     param = workdir / f"{base}.param"
@@ -122,6 +123,7 @@ def inverse(tool_exe, workdir, data_dir, points_csv, knobs, tag):
         f"sample_points_fname: {points_csv}",
         "threshold_contributing_pixels: 2",
         "sample_snap_max_search_radius_pixels: 3",
+        "sample_basin_keep_incomplete: true",
     ]
     lines += [f"{k}: {q(v)}" for k, v in knobs.items()]
     param = workdir / f"{base}.param"

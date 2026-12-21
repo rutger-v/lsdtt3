@@ -265,6 +265,14 @@ int main(int argc, char* argv[])
     lsdtt::declare_vector_output_format_parameter(string_default_map, help_map, "");
     lsdtt::declare_spatial_index_parameter(bool_default_map, help_map, "");
 
+    lsdtt::declare_source_link_check_parameter(bool_default_map, help_map,
+        "Checks the OS Downloads API (the Open Rivers product document).");
+    lsdtt::declare_max_download_megabytes_parameter(float_default_map, help_map,
+        "Only river_line_source: gb_os_open_rivers downloads anything: OS publishes Open Rivers "
+        "only as one national file (about 52 MB), downloaded once into river_cache_dir. Its size "
+        "is read from the OS Downloads API listing and checked before the download; a cached "
+        "file is never checked.",
+        "Network");
     if (cli_args.help_requested)
     {
         lsdtt::lsdtt_param_parser::print_terminal_help(
@@ -291,6 +299,14 @@ int main(int argc, char* argv[])
     auto ifs = pp.get_int_parameters();
     auto sf  = pp.get_string_parameters();
 
+    // run_source_link_check: probe each download link and stop (no area needed).
+    if (bf["run_source_link_check"])
+    {
+        const int n_not_fine = lsdtt::print_link_check({{"gb_os_open_rivers", lsdtt::os_open_rivers_api_link_probe()}}, std::cout);
+        if (n_not_fine > 0) return 1;
+        return run_record.succeed();
+    }
+
     try
     {
         // Option building and validation are shared with the Python binding.
@@ -304,6 +320,7 @@ int main(int argc, char* argv[])
         lsdtt::lsdtt_river_line_fetch_options o = lsdtt::build_river_line_fetch_options(
             prm, [&](const std::string& f) { return pp.add_read_path_if_needed(f); }, option_warnings, &area_note);
         if (!area_note.empty()) std::cout << area_note << "\n";
+        o.diagnose_link_failures = true;
         for (const auto& w : option_warnings) std::cerr << "WARNING: " << w << "\n";
 
         const lsdtt::vector_output_format vfmt =

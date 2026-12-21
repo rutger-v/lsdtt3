@@ -4843,7 +4843,8 @@ LDLT and ~1.2–2× (noisier) for CG+IC, at **identical results**: the whole sui
 passed unchanged, with sentinel values matching (test 2 strong 4.103e-4, ratio
 0.8157, 51 rejects; conservation drift 2.27e-8; SOR agreement at the float32
 floor; TR-BDF2 observed order 2.00; column spread 0), and the in-LEM strip run
-reproducing its recorded steady peak (4.943 vs 4.94).
+reproducing its recorded steady peak (4.943 vs 4.94; those values include the
+`U Δt` = 0.1 m of the uplift-last step order then in use, see §8.4).
 
 ### 8.4 Cautionary findings
 
@@ -4864,11 +4865,14 @@ That end-to-end test is now registered and runs in the default suite:
 `smoke_lem_strip_fixture` generates the strip through
 `lsdtt-synthetic-surfaces`, and `smoke_lem_roering_implicit_strip` runs
 `lsdtt-lem` on it (`tests/params/lem_roering_implicit_strip.param.in`) and pins
-the converged steady state two-sided — peak **4.9429 m** and mean **3.2719 m**,
-the recorded in-LEM strip values. `U·L/D = 0.2` is a quarter of `Sc`, so the run
+the converged steady state two-sided around the exact Roering hill — peak
+**4.8554 m** exact, 4.8522 m in the run; row mean **3.1861 m** exact, 3.1841 m in
+the run. (Until uplift was moved ahead of the other processes the run stood
+`U Δt` = 0.1 m too high, 4.9429 m, and the bands were set around that value, so
+they excluded the exact answer.) `U·L/D = 0.2` is a quarter of `Sc`, so the run
 spends essentially every step inside the semi-implicit fast path. Reinstating the
 omega bug moves the peak to **6.862 m (+38.8 %)** and the mean to 4.516 m, both
-far outside the bands; and because the strip starts **flat**, a solver that does
+measured with the earlier step order and far outside the bands; and because the strip starts **flat**, a solver that does
 nothing leaves it at 0 m rather than somewhere plausible. Both tests together
 take ~1.5 s.
 
@@ -6848,7 +6852,9 @@ exponent in `N` stays near 1.5 up to a few hundred thousand unknowns, then climb
 | Newton | 4.3 s | 9.5 s | 38.2 s |
 
 so `solver_choice` now defaults to AUTO: direct `SparseLU` below
-`direct_solve_max_unknowns` (250,000), BiCGSTAB + IncompleteLUT above it.
+`direct_solve_max_unknowns` (250,000), BiCGSTAB + IncompleteLUT above it. Nonlinear
+transient steps use `direct_solve_max_unknowns_transient` (40,000) instead, and if the
+iterative solve fails the direct one is tried.
 
 **On the OCN landscape** (250x250, Roering nonlinear), Newton converges in **22 iterations to
 9.6e-16 m/yr in 23 s with no `hillslope_sor_omega` set at all** -- against SOR's 4,649 sweeps which
@@ -7269,17 +7275,17 @@ one that leaves no runtime trace, which makes "the environment must be active to
 wrong inference. The runtime dependencies are GDAL, PROJ, FFTW and the C++/OpenMP runtimes.
 
 
-## 10m. Cellular soft-critical hillslopes and sparse tracing
+## 10m. Explicit finite-volume soft-critical hillslopes and sparse tracing
 
 Validated 2026-08-29 against Newton-Roering. On the `7 x 257` near-critical strip, where both
-methods use the identical Roering branch, cellular differs from a Newton `dt=0.25 yr` reference by
+methods use the identical Roering branch, explicit finite-volume differs from a Newton `dt=0.25 yr` reference by
 `4.58e-5 m` Linf and `2.28e-5 m` RMS and is 12.6x faster. Closed volume mismatch is
 `7.1e-11 m3`; ridgetop curvature recovers `-U/D` within 2%.
 
-Generated near-critical one-step timings (cellular/Newton) are 0.0626/3.285 s at 250x250,
-0.2649/36.133 s at 500x500, and 1.3466/25.825 s at 1000x1000. Four-core cellular speedup is
+Generated near-critical one-step timings (explicit finite-volume/Newton) are 0.0626/3.285 s at 250x250,
+0.2649/36.133 s at 500x500, and 1.3466/25.825 s at 1000x1000. Four-core explicit finite-volume speedup is
 2.50x, 2.33x and 2.03x. These are thermally limited WSL2 laptop timings, not a native-server ceiling.
-A coupled ten-step 250-grid run takes 1.91 s cellular versus 32.08 s Newton.
+A coupled ten-step 250-grid run takes 1.91 s explicit finite-volume versus 32.08 s Newton.
 
 With 50% nonlocal excess flux, four-hop and eight-hop coupled runs take 2.06 and 2.24 s. Sparse
 tracking leaves topography bit-identical. One particle per 100 active cells adds no measurable cost;

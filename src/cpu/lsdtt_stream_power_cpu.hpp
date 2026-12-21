@@ -71,6 +71,16 @@ namespace lsdtt
 //  Braun & Willett (2013) stack in the flowinfo, which is not easily
 //  parallelised, or at least parallelisation is not necessarily much faster
 //  due to tree branches can be of very different size, see Barnes (2019)
+// The drainage area (m^2, before any division by dx) that
+// compute_d8_stream_power_incision uses: D8 accumulation, then the optional
+// moving-average smoothing. For diagnostics and for schemes that must see the
+// same area as the implicit kernel.
+std::vector<double> compute_d8_stream_power_drainage_area(
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_flowinfo&   flow,
+    int                     drainage_area_moving_average_kernel_size_pixels = 1,
+    const std::string&      boundary_conditions = "");
+
 lsdtt_raster_cpu compute_d8_stream_power_incision(
     const lsdtt_raster_cpu&    dem,
     const lsdtt_flowinfo& flow,
@@ -85,7 +95,12 @@ lsdtt_raster_cpu compute_d8_stream_power_incision(
     const std::string& boundary_conditions = "",
     const std::vector<float>& erodibility_field = {},
     bool multiply_stream_power_term_by_w_over_dx = false,
-    float channel_width_w = 1.0f
+    float channel_width_w = 1.0f,
+    // Optional: the drainage area from compute_d8_stream_power_drainage_area for
+    // this flow, kernel size and boundary conditions, so a caller that needs it
+    // too builds it once. Null (default): the kernel builds its own. The result
+    // is the same either way.
+    const std::vector<double>* drainage_area = nullptr
 );
 
 // Returns a new elevation raster after one implicit stream-power timestep of

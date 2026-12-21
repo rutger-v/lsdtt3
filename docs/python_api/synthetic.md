@@ -10,6 +10,8 @@ Returned by ``synthetic_network()``; not constructible directly.
 
 Attributes
 ----------
+arcmap_d8_flow_direction : Raster
+    The network's own receivers as an ArcMap D8 flow-direction Raster (E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128; outlets 0), as lsdtt-synthetic-networks writes with write_arcmap_d8_flowdirection_raster. Pass it to FlowInfo.from_arcmap_d8 to analyse the optimised graph rather than the DEM re-routed by steepest descent.
 drainage_area_cells : Raster
     Drainage area in cells (Raster).
 elevation : Raster
@@ -26,6 +28,10 @@ Authors
 B. Gailleton
 
 ### Members
+
+#### `arcmap_d8_flow_direction`
+
+The network's own receivers as an ArcMap D8 flow-direction Raster (E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128; outlets 0), as lsdtt-synthetic-networks writes with write_arcmap_d8_flowdirection_raster. Pass it to FlowInfo.from_arcmap_d8 to analyse the optimised graph rather than the DEM re-routed by steepest descent.
 
 #### `drainage_area_cells`
 

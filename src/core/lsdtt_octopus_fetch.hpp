@@ -128,6 +128,12 @@ struct lsdtt_octopus_fetch_options
     // (the GeoJSON bodies of a previous fetch) instead of the WFS, and
     // <dir>/hits_basins.xml, when present, as the basin hits response.
     std::string response_dir;
+
+    // Link health (B3): when a WFS request fails or returns an OGC exception,
+    // probe the link to tell a stale link from being offline. The CLI sets it;
+    // the library default makes no extra request. link_prober: tests.
+    bool diagnose_link_failures = false;
+    lsdtt_link_prober link_prober;
 };
 
 struct lsdtt_octopus_value
@@ -240,5 +246,12 @@ void write_octopus_dem_bounds(const std::string& path, const lsdtt_octopus_dem_b
 // and database version, the citations, the calculator note for the scheme,
 // and one line per study.
 [[nodiscard]] std::string octopus_attribution_text(const lsdtt_octopus_fetch_result& r);
+
+// Link health (B3): the probe is the basins layer's WFS DescribeFeatureType
+// (about 10 kB; it must name crn_int_basinsType), keyless. The product names
+// what was being downloaded in the messages.
+[[nodiscard]] lsdtt_link_probe_spec octopus_link_probe();
+[[nodiscard]] lsdtt_link_product octopus_product(const std::string& rate_scheme,
+                                                 const std::string& nuclide);
 
 } // namespace lsdtt

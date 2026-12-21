@@ -319,4 +319,110 @@ void scale_lem_erodibility_field(const std::vector<float>& base, float reference
     }
 }
 
+// -----------------------------------------------------------------------------
+// Uplift field values
+// -----------------------------------------------------------------------------
+lsdtt_lem_uplift_field validate_lem_uplift_values(
+    const std::vector<float>&        values,
+    const std::vector<std::uint8_t>& values_valid,
+    const lsdtt_raster_cpu&          dem,
+    const std::string&               label)
+{
+    const lsdtt_raster_meta& meta = dem.get_meta();
+    const std::size_t n = static_cast<std::size_t>(meta.n_rows) * meta.n_cols;
+    if (values.size() != n)
+        throw std::invalid_argument(label + " has " + std::to_string(values.size()) +
+                                    " values but the DEM has " + std::to_string(n) + " pixels");
+    if (!values_valid.empty() && values_valid.size() != n)
+        throw std::invalid_argument(label + ": validity mask has " +
+                                    std::to_string(values_valid.size()) +
+                                    " entries but the DEM has " + std::to_string(n) + " pixels");
+
+    const std::vector<std::uint8_t>& dem_mask = dem.get_mask();
+    std::size_t n_missing = 0, first_missing = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        if (dem_mask[i] && !values_valid.empty() && !values_valid[i])
+        {
+            if (n_missing == 0) first_missing = i;
+            ++n_missing;
+        }
+    if (n_missing > 0)
+        throw std::invalid_argument(label + " has nodata on " + std::to_string(n_missing) +
+                                    " DEM-valid pixels; first at " +
+                                    pixel(first_missing, meta.n_cols));
+
+    lsdtt_lem_uplift_field out;
+    out.values.assign(n, 0.0f);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (!dem_mask[i]) continue;
+        if (!std::isfinite(values[i]))
+            throw std::invalid_argument(label + ": the uplift rate must be finite; pixel " +
+                                        pixel(i, meta.n_cols) + " is not");
+        out.values[i] = values[i];
+        if (values[i] < 0.0f) ++out.n_negative;
+    }
+    const lsdtt_lem_erodibility_summary sm = summarise_lem_erodibility_field(out.values, dem_mask);
+    out.n_valid = sm.n_valid;
+    out.min_value = sm.min_value;
+    out.max_value = sm.max_value;
+    out.mean_value = sm.mean_value;
+
+    if (out.n_negative > 0)
+        out.warnings.push_back(label + ": " + std::to_string(out.n_negative) +
+                               " pixels subside (negative uplift). The fluvial step only erodes: "
+                               "basins that subsidence makes are not filled with sediment by it.");
+    if (std::max(std::fabs(out.min_value), std::fabs(out.max_value)) > 0.1f)
+        out.warnings.push_back(label + ": rates reach " +
+                               num(std::max(std::fabs(out.min_value), std::fabs(out.max_value))) +
+                               " m/yr; the units must be m/yr, not mm/yr");
+    return out;
+}
+
+lsdtt_lem_uplift_field load_lem_uplift_field(
+    const std::string&                              path,
+    const lsdtt_raster_cpu&                         dem,
+    const lsdtt_lem_input_raster_placement_options& placement,
+    const std::string&                              label)
+{
+    const lsdtt_lem_prepared_input_raster prepared =
+        prepare_lem_input_raster(path, dem.get_meta(), placement, label);
+    const std::vector<std::string> grid_warnings =
+        check_lem_field_grid_alignment(prepared.raster.get_meta(), dem.get_meta(), label);
+    lsdtt_lem_uplift_field out = validate_lem_uplift_values(
+        prepared.raster.get_data(), prepared.raster.get_mask(), dem, label);
+    out.notes.insert(out.notes.begin(), prepared.notes.begin(), prepared.notes.end());
+    out.warnings.insert(out.warnings.begin(), grid_warnings.begin(), grid_warnings.end());
+    out.warnings.insert(out.warnings.begin(), prepared.warnings.begin(), prepared.warnings.end());
+    return out;
+}
+
+void check_lem_uplift_field(const std::vector<float>& field, const lsdtt_raster_cpu& dem)
+{
+    const lsdtt_raster_meta& meta = dem.get_meta();
+    const std::size_t n = static_cast<std::size_t>(meta.n_rows) * meta.n_cols;
+    if (field.size() != n)
+        throw std::invalid_argument("uplift_field has " + std::to_string(field.size()) +
+                                    " values but the DEM has " + std::to_string(n) + " pixels");
+    const std::vector<std::uint8_t>& mask = dem.get_mask();
+    for (std::size_t i = 0; i < n; ++i)
+        if (mask[i] && !std::isfinite(field[i]))
+            throw std::invalid_argument("uplift_field: the uplift rate must be finite; pixel " +
+                                        pixel(i, meta.n_cols) + " is not");
+}
+
+void scale_lem_uplift_field(const std::vector<float>& base, float reference_U,
+                            float applied_U, std::vector<float>& out)
+{
+    if (!(reference_U > 0.0f) || !std::isfinite(reference_U))
+        throw std::invalid_argument("scale_lem_uplift_field: the reference uplift rate must be "
+                                    "> 0 (got " + num(reference_U) + ")");
+    if (!std::isfinite(applied_U))
+        throw std::invalid_argument("scale_lem_uplift_field: the applied uplift rate must be finite");
+    out.resize(base.size());
+    const double a = static_cast<double>(applied_U), r = static_cast<double>(reference_U);
+    for (std::size_t i = 0; i < base.size(); ++i)
+        out[i] = static_cast<float>((static_cast<double>(base[i]) * a) / r);
+}
+
 } // namespace lsdtt

@@ -9,6 +9,7 @@
 
 #include "lsdtt_cosmo_site_cpu.hpp"
 
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -134,9 +135,29 @@ CosmoSite build_cosmo_site(const lsdtt_raster_cpu& dem,
 
         // Empty path -> the nc bundled beside the executable. Still empty after
         // that -> standard atmosphere, which is a supported configuration.
-        site.crn_nc_path_ = cfg.crn_nc_file.empty()
-                          ? default_crn_nc_path()
-                          : cfg.read_path + cfg.crn_nc_file;
+        // A named file is relative to read_path unless it is absolute. A file
+        // the user named but that does not exist is an error: falling back to
+        // the standard atmosphere would change every production rate without
+        // the user asking for it.
+        if (cfg.crn_nc_file.empty())
+        {
+            site.crn_nc_path_ = default_crn_nc_path();
+        }
+        else
+        {
+            site.crn_nc_path_ =
+                std::filesystem::path(cfg.crn_nc_file).is_absolute()
+                    ? cfg.crn_nc_file
+                    : cfg.read_path + cfg.crn_nc_file;
+            if (!std::filesystem::is_regular_file(site.crn_nc_path_))
+            {
+                throw std::runtime_error(
+                    "crn_nc_fname: \"" + site.crn_nc_path_ + "\" does not exist."
+                    "\nGive crn_nc_fname relative to read_path or as an "
+                    "absolute path, or leave it empty to use the "
+                    "crn_parameters.nc bundled with lsdtt3.");
+            }
+        }
         if (!site.crn_nc_path_.empty())
         {
             std::cout << "Loading CRN NC data: " << site.crn_nc_path_ << "\n";

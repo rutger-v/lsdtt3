@@ -37,6 +37,8 @@ Steps are gated by booleans and run in this order:
 | 4. Chi extraction + data map | `write_chi_data_maps: true` |
 | 5. Chi coordinate raster | `write_chi_coordinate_raster: true` |
 | 6. Chi network fitting + disorder sweep | `fit_chi_networks: true` |
+| 6a. Tributary, knickpoint, threshold and knickzone tables | `write_chi_tributary_table`, `write_chi_knickpoint_table` (both on by default, with `fit_chi_networks`) |
+| 6b. Step changes and the step-aware (stage 2) fit | `run_step_change_detection: true` |
 | 7. Disorder uncertainty | `run_subset_sensitivity`, `run_jackknife`, `run_bootstrap` |
 | 8. Spatial k_sn / u* inversion | `run_inversion: true` (requires Eigen3) |
 
@@ -75,6 +77,7 @@ Steps are gated by booleans and run in this order:
 ## Basin outlet input
 
 If `basin_outlet_fname` is `NULL` the largest basin in the DEM is used automatically.
+The snapping methods are compared in [From points to basins](../design_and_algorithms/points_to_basins.md).
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -146,6 +149,23 @@ Behaviour:
 | `mn_max` | float | `0.6` | Maximum m/n ratio for the disorder sweep. |
 | `mn_step` | float | `0.02` | Step size for the m/n disorder sweep. Must be > 0. |
 | `fit_critical_divergence_metres` | float | `5.0` | Critical elevation divergence (m) used to split chi-elevation branches. |
+
+## Tributaries, knickpoints and step changes
+
+How the candidates are ranked, how major knickpoints and knickzones are chosen,
+and how steps are found and fitted around are explained in
+[Tributaries and knickpoints](../design_and_algorithms/chi_analysis.md#tributaries-and-knickpoints).
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `write_chi_tributary_table` | bool | `true` | One row per tributary (branch of the fit), with its drainage area where it joins: `_chi_tributaries_mn_*.csv`. |
+| `write_chi_knickpoint_table` | bool | `true` | The knickpoint candidates with their split-hierarchy ranking and `is_major` (`_chi_knickpoints_mn_*.csv`), the suggested thresholds (`_chi_knickpoint_thresholds_mn_*.csv`) and the knickzones (`_chi_knickzones_mn_*.csv`). |
+| `knickpoint_threshold_algorithm_choice` | string | `p95` | Threshold on \|`split_delta_ksn_normalised`\| for `is_major` and knickzone lips: `p90`, `p95`, `median_plus_3mad` or `otsu`. |
+| `run_step_change_detection` | bool | `false` | Find steps (waterfalls, dams, steep gorge reaches) on the longitudinal profile (`_chi_steps_mn_*.csv`), and fit the profile again around them (the `_stepaware` fit tables). The knickpoint tables stay on the ordinary fit. |
+| `step_change_min_gradient` | float | `0.40` | Gradient (m/m) at or above which a window of pixel pairs is steep. Resolution dependent. |
+| `step_change_max_window_length_metres` | float | `90.0` | Longest window (flow length, m) over which the gradient is taken; also the distance from a branch's base within which a step is flagged as at the outlet or a tributary mouth. |
+| `step_change_min_drop_metres` | float | `5.0` | Smallest drop (m) of a reported step. |
+| `write_chi_step_lines` | bool | `false` | Write the steps as polylines: `_chi_step_lines_mn_*`. |
 
 ---
 
@@ -576,23 +596,27 @@ stops naming the first row that disagrees.
 
 ### Snapping, basins and nesting
 
+The `sample_basin_*` parameters control this step, here and for `sample_points_fname`.
+[From points to basins](../design_and_algorithms/points_to_basins.md) explains them, the sample
+statuses, and which older `erosion_rate_*` names they replace.
+
 Each sample is snapped to a channel cell (at least `threshold_contributing_pixels`)
-within `erosion_rate_snap_max_distance_metres` (rounded up to whole pixels). With a
+within `sample_basin_snap_max_search_radius_metres` (rounded up to whole pixels). With a
 reported area, `reported_area` snapping takes the nearest channel cell whose drainage
-area is within `erosion_rate_area_mismatch_tolerance` of it (a ratio, default 1.25),
+area is within `sample_basin_area_mismatch_tolerance` of it (a ratio, default 1.25),
 otherwise the cell closest in area. Without one it falls back to the nearest channel
 cell, and the run says that mis-snapping onto a neighbouring channel cannot then be
 detected. `expanding_square`, `downstream`, `largest_area` and `none` are also accepted.
 
 The basin of each snapped outlet must be complete (it may not reach the DEM edge or
 nodata). The DEM area is compared with the reported area; a ratio outside 1/tol..tol
-is `area_mismatch`, and the sample is excluded (`erosion_rate_area_mismatch_action:
+is `area_mismatch`, and the sample is excluded (`sample_basin_area_mismatch_action:
 exclude`) or kept and flagged (`flag`).
 
 A sample whose outlet lies upslope of another sample's outlet is nested in it;
 samples on one outlet are duplicates. Nesting groups are the connected components of
 these relations. They are the bootstrap clusters, and the number of groups is the
-effective number of independent basins. `erosion_rate_nested_basins` keeps all
+effective number of independent basins. `sample_basin_nesting_policy` keeps all
 samples (`keep`), only those nested in no other (`outermost`), or only those holding
 no other (`innermost`).
 
@@ -602,7 +626,7 @@ Each basin is extracted and fitted on its own chi network (the m/n and A0 of the
 `fit_critical_divergence_metres`), with no `n_largest_basins` or `min_channel_pixels`
 filter. Its k_sn is the median `k_sn_ols` of its qualifying reaches, where reaches end
 only at confluences, sources and the outlet: the value does not depend on a lithology
-map. A reach qualifies with at least `erosion_rate_min_reach_pixels` nodes. A basin
+map. A reach qualifies with at least `sample_basin_min_reach_pixels` nodes. A basin
 needs `erosion_rate_min_reaches_per_basin` qualifying reaches (default 5); fewer gives
 `too_few_reaches`. The 95 % interval is a percentile bootstrap of the reach median,
 and sigma_ln_k = (ln high - ln low) / 3.92. The chi-z slope through the origin (with
@@ -827,15 +851,15 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 |---|---|---|---|---|---|---|
 | `fill_min_slope` | `float` | `0.0001` | `param` | - | Minimum slope (m/m) imposed by pit filling or flat resolution. | inline_gradient (default): imposed during the Priority-Flood fill, so used only when raster_is_filled is false. barnes2014b_gradient: the minimum gradient across flats, also on a raster_is_filled input. barnes2014b_float_step: ignored. |
 
-### Basin outlet input
+### Basin outlets
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of basin outlet points (CSV, FlatGeobuf, or GeoPackage). | If NULL (default), the largest basin outlet in the DEM is used. CSV files must have 'latitude' and 'longitude' columns (EPSG:4326). |
-| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | Optional snapping of supplied outlet points to qualifying channel pixels. | Allowed values: none, expanding_square, downstream, largest_area. largest_area takes the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold. |
-| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold used for optional outlet snapping. | Total upslope contributing pixels required at the snapped cell. |
-| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. |
-| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area (the half-width of the square searched). |
+| `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of requested basin outlet points (CSV, FlatGeobuf or GeoPackage). | Format is auto-detected from the file extension: *.csv is read as a text file with latitude and longitude columns (WGS84 / EPSG:4326 decimal degrees); *.fgb or *.gpkg is read as a point vector layer in its own CRS, which is then transformed to the raster CRS. For CSV inputs the file must contain columns named exactly 'latitude' and 'longitude'. For vector inputs all features must be point geometry. If NULL (default), the largest basin outlet in the DEM is used. |
+| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | How outlet points are snapped onto the channel network. | Allowed values: none, expanding_square, downstream, largest_area. none: use the mapped raster pixel directly. expanding_square: search outward ring-by-ring until a pixel reaching basin_outlet_contributing_pixels_threshold is found. downstream: follow the D8 receiver chain until a qualifying pixel is found. largest_area: take the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold (a large radius can jump onto a bigger neighbouring river). Choosing a method, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold a pixel must reach (&gt;=) to accept an outlet. | This is the total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Used only when basin_outlet_snapping_method is not none. It is a separate quantity from threshold_contributing_pixels, which sets where the channel network begins. |
+| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. 0 means the mapped input pixel is tested first. |
+| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area. For expanding_square the search stops at the first radius containing one or more qualifying pixels; for largest_area it is the half-width of the square searched. |
 
 ### Diagnostic data maps
 
@@ -933,7 +957,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `lithology_fname` | `string` | - | `param` | - | Lithology map (in read_path) for k_sn by lithologic unit: a polygon vector file or a categorical code raster. Empty (default) = off. Needs fit_chi_networks: true. | Vectors: any OGR polygon layer (GeoPackage, FlatGeobuf, GeoJSON, Shapefile), e.g. lsdtt-fetch-lithology output; it is reprojected to the DEM's CRS. Rasters: integer lithology codes, warped onto the DEM grid with nearest neighbour if not on it already. |
+| `lithology_fname` | `string` | - | `param` | - | Lithology map (in read_path) for k_sn by lithologic unit: a polygon vector file or a categorical code raster. Empty (default) = off. Needs fit_chi_networks: true, or sample_points_fname: without the fits only the lithology columns of _sample_basins.csv are written, not the k_sn tables. | Vectors: any OGR polygon layer (GeoPackage, FlatGeobuf, GeoJSON, Shapefile), e.g. lsdtt-fetch-lithology output; it is reprojected to the DEM's CRS. Rasters: integer lithology codes, warped onto the DEM grid with nearest neighbour if not on it already. |
 | `lithology_source` | `string` | `auto` | `param` | - | auto, vector_map or code_raster. | auto decides from the file extension (.tif, .tiff, .asc, .bil, .img, .vrt, .flt, .nc are rasters). |
 | `lithology_layer_name` | `string` | - | `param` | `lithology_fname` | Vector layer to read. Empty (default) = the first layer. | - |
 | `lithology_field_name` | `string` | `lith_primary` | `param` | `lithology_fname` | Attribute of the vector layer that holds the lithology. | Each distinct value is a lithologic unit unless lithology_crosswalk_fname groups them. lith_primary is the first lithology of each unit in lsdtt-fetch-lithology output; name (the map unit) or lith_class group more finely or more coarsely. Units are numbered within a run; compare runs by unit name. |
@@ -974,7 +998,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `erosion_rate_fname` | `string` | - | `param` | - | Basin-averaged erosion-rate samples: a CSV with latitude/longitude (EPSG:4326) or an OGR point layer in any CRS. Empty = off. | One row per sample: the basin outlet, the erosion rate and its 1-sigma uncertainty, optionally the reported drainage area (lsdtt-fetch-erosion-rates writes this format from OCTOPUS). Needs fit_chi_networks: true. Each sample is snapped to the channel network (threshold_contributing_pixels), its basin delineated and its k_sn measured on its own fitted chi network; K is calibrated per basin, at each stream_power_n_values n across basins, as a fitted (n, K), and per lithologic unit with lithology_fname. Outputs per m/n: &lt;write_fname&gt;_erodibility_calibration_samples_mn_*.csv, _basin_K_mn_*.csv, _fit_mn_*.csv and, with a map, _by_lithology_mn_*.csv and _property_table_mn_*_n_*.txt; once: _erodibility_calibration_basins.&lt;fgb\|gpkg&gt; and, with a map, _erodibility_calibration_basin_lithology.csv. The main chi outputs do not change. |
+| `erosion_rate_fname` | `string` | - | `param` | - | Basin-averaged erosion-rate samples: a CSV with latitude/longitude (EPSG:4326) or an OGR point layer in any CRS. Empty = off. | One row per sample: the basin outlet, the erosion rate and its 1-sigma uncertainty, optionally the reported drainage area (lsdtt-fetch-erosion-rates writes this format from OCTOPUS). Needs fit_chi_networks: true. Each sample is snapped to the channel network (threshold_contributing_pixels), its basin delineated and its k_sn measured on its own fitted chi network; K is calibrated per basin, at each stream_power_n_values n across basins, as a fitted (n, K), and per lithologic unit with lithology_fname. Outputs per m/n: &lt;write_fname&gt;_erodibility_calibration_samples_mn_*.csv, _basin_K_mn_*.csv, _fit_mn_*.csv and, with a map, _by_lithology_mn_*.csv and _property_table_mn_*_n_*.txt; once: _erodibility_calibration_basins.&lt;fgb\|gpkg&gt; and, with a map, _erodibility_calibration_basin_lithology.csv. The main chi outputs do not change. Snapping, the area check and nesting use the sample_basin_* parameters. |
 | `erosion_rate_layer_name` | `string` | - | `param` | `erosion_rate_fname` | Layer of a vector erosion-rate file. | Empty takes the only (or first) layer. Not used for CSV. |
 | `erosion_rate_sample_id_column` | `string` | `sample_id` | `param` | `erosion_rate_fname` | Column holding the sample identifier. | When the column is missing or a value is blank the sample is called row_&lt;n&gt; (n counts data rows from 1). |
 | `erosion_rate_latitude_column` | `string` | `latitude` | `param` | `erosion_rate_fname` | CSV column holding the outlet latitude. | WGS84 decimal degrees. Not used for vector input. |
@@ -983,18 +1007,12 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `erosion_rate_uncertainty_column` | `string` | `erosion_rate_uncertainty` | `param` | `erosion_rate_fname` | Column holding the 1-sigma uncertainty of the erosion rate. | Same units as the rate. A missing column is an error; a blank or non-positive value marks that sample missing_uncertainty. |
 | `erosion_rate_units` | `string` | - | `param` | `erosion_rate_fname` | Units of the erosion rate and its uncertainty (required, no default): mm_per_kyr, m_per_myr, cm_per_kyr, mm_per_yr or m_per_yr. | mm_per_kyr equals m_per_myr (1e-6 m/yr). Mass fluxes (g cm^-2 yr^-1) are refused: divide by the rock density first. When the file has an erosion_rate_units column every row must agree with this parameter. |
 | `erosion_rate_reported_area_column` | `string` | `reported_area_km2` | `param` | `erosion_rate_fname` | Column holding each sample's reported drainage area in km^2. | Used for area-matched snapping and the DEM-vs-reported area check. Empty, or a column not in the file, skips both. |
-| `erosion_rate_snapping_method` | `string` | `reported_area` | `param` | `erosion_rate_fname` | How a sample is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | reported_area takes the nearest channel cell whose drainage area is within erosion_rate_area_mismatch_tolerance of the reported area, else the cell closest in area. Without a reported area it falls back to expanding_square (nearest channel cell). largest_area takes the cell with the most contributing pixels within erosion_rate_snap_max_distance_metres. |
-| `erosion_rate_snap_max_distance_metres` | `float` | `300` | `param` | `erosion_rate_fname` | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. |
-| `erosion_rate_area_mismatch_tolerance` | `float` | `1.25` | `param` | `erosion_rate_fname` | Ratio tolerance (&gt; 1) between the DEM drainage area and the reported area. | A basin with A_dem / A_reported outside [1/tol, tol] is area_mismatch. Also the matching tolerance of reported_area snapping. |
-| `erosion_rate_area_mismatch_action` | `string` | `exclude` | `param` | `erosion_rate_fname` | What an area_mismatch basin does: exclude (written, kept out of every fit) or flag (kept in the fits and flagged). | - |
-| `erosion_rate_nested_basins` | `string` | `keep` | `param` | `erosion_rate_fname` | Nested sample basins: keep, outermost or innermost. | keep uses all basins and resamples nesting groups in the bootstrap; outermost keeps only basins nested in no other sample; innermost only basins containing no other sample. |
 
 ### Erodibility calibration
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `erosion_rate_ksn_statistic` | `string` | `reach_median` | `param` | `erosion_rate_fname` | Basin k_sn that drives the calibration: reach_median, chi_z_slope or segment_median. | reach_median is the median k_sn of the basin's qualifying reaches (split at confluences only), with a bootstrap interval. The others are written as diagnostics either way. |
-| `erosion_rate_min_reach_pixels` | `int` | `10` | `param` | `erosion_rate_fname` | Minimum channel nodes for a basin reach to qualify. | Reaches run between confluences, sources and the outlet. |
 | `erosion_rate_min_reaches_per_basin` | `int` | `5` | `param` | `erosion_rate_fname` | Minimum qualifying reaches for a basin to enter the calibration. | Basins with fewer are written with status too_few_reaches and enter no fit. |
 | `erosion_rate_fit_n` | `bool` | `true` | `param` | `erosion_rate_fname` | Fit n and K together (York regression of ln E on ln k_sn). | Attempted only with enough independent basin groups and a wide enough k_sn range; K at each fixed n is always written. |
 | `erosion_rate_min_groups_for_n_fit` | `int` | `8` | `param` | `erosion_rate_fname` | Minimum independent basin groups for fitting n. | Nested basins form one group. Below this only K at fixed n is reported. |
@@ -1008,6 +1026,53 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `erosion_rate_bootstrap_random_seed` | `int` | `5489` | `param` | `erosion_rate_fname` | Seed of the calibration bootstrap. | One stream per m/n, separate from the k_sn summary and relative-erodibility streams. |
 | `write_erodibility_calibration_basin_polygons` | `bool` | `true` | `param` | `erosion_rate_fname` | Write the sample basins as polygons (write_vector_format). | For checking the snapping against the published basins in a GIS. |
 | `write_erodibility_calibration_property_table` | `bool` | `true` | `param` | `erosion_rate_fname` | Write a draft lithology property table from the per-unit K. | Needs lithology_fname. |
+
+### Sample basins
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). Choosing a method, the sample statuses, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `sample_basin_snap_max_search_radius_metres` | `float` | `300` | `param` | - | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres (still accepted, with a warning). |
+| `sample_basin_area_mismatch_tolerance` | `float` | `1.25` | `param` | - | Ratio tolerance (&gt; 1) between the DEM drainage area and the reported area. | A basin with A_dem / A_reported outside [1/tol, tol] has area_check mismatch. Also the matching tolerance of reported_area snapping. Replaces erosion_rate_area_mismatch_tolerance (still accepted, with a warning). |
+| `sample_basin_area_mismatch_action` | `string` | `exclude` | `param` | - | What a basin with an area mismatch does: exclude (status area_mismatch, kept out of the nesting and of every fit) or flag (kept, area_check mismatch). | Replaces erosion_rate_area_mismatch_action (still accepted, with a warning). |
+| `sample_basin_nesting_policy` | `string` | `keep` | `param` | - | Nested sample basins: keep, outermost or innermost. | keep uses all basins (nesting groups are recorded, and are the bootstrap clusters of the erodibility calibration); outermost keeps only basins nested in no other sample; innermost only basins containing no other sample. Replaces erosion_rate_nested_basins (still accepted, with a warning). |
+| `sample_basin_coarse_coordinate_decimals` | `int` | `-1` | `param` | - | Snap samples with coarse coordinates within a wider radius: a sample whose latitude or longitude, as written in a CSV, has at most this many decimal places. -1 = off. | Such a sample is snapped within sample_basin_coarse_coordinate_snap_max_search_radius_metres, every other one within sample_basin_snap_max_search_radius_metres; area matching applies either way. The precision of a vector layer's coordinates is unknown, so its samples always use the normal radius. |
+| `sample_basin_coarse_coordinate_snap_max_search_radius_metres` | `float` | `2000` | `param` | - | Search radius in metres for samples with coarse coordinates. | Used only when sample_basin_coarse_coordinate_decimals &gt;= 0. Converted to pixels with the cell size and rounded up. |
+| `sample_basin_min_reach_pixels` | `int` | `10` | `param` | - | Minimum channel nodes for a basin reach to qualify for the basin k_sn. | Reaches run between confluences, sources and the outlet. Replaces erosion_rate_min_reach_pixels (still accepted, with a warning). |
+
+### Sample points
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `sample_points_fname` | `string` | - | `param` | - | Sample points (e.g. gauges) for the sample-basin table: a CSV with latitude/longitude (EPSG:4326) or an OGR point layer in any CRS. Empty = off. | One row per sample: an outlet (e.g. a gauge) and optionally its reported drainage area in km^2; no erosion rate. Each sample is snapped to the channel network (threshold_contributing_pixels), its basin delineated, checked for completeness and against the reported area, and the samples are nested (sample_basin_* parameters). Status, first that applies: outside_dem, too_small_for_dem (reported area below threshold_contributing_pixels pixels; not snapped), snap_failed, incomplete_basin, area_mismatch (sample_basin_area_mismatch_action: exclude), nested_excluded, ok. Outputs once: &lt;write_fname&gt;_sample_basins.csv (one row per input sample: the id and passthrough columns, input_row, input_latitude, input_longitude, coordinate_decimals, snap_max_search_radius_m, snapped_latitude, snapped_longitude, snapping_method, snap_distance_m, outlet_flat, status, status_detail, reported_area_km2, dem_area_km2, area_ratio, area_check, nesting_group, nested_in, n_samples_inside, duplicate_outlet_of and, with lithology_fname, dominant_lith_code, dominant_lith_name, dominant_area_fraction, dominant_channel_length_fraction, unmapped_area_fraction), _sample_basins_nesting.csv (one row per snapped sample: its id columns, downstream_&lt;id column&gt; of the enclosing sample with the smallest DEM area, relation, duplicate_of, dem_area_km2, reported_area_km2, downstream_dem_area_km2, downstream_reported_area_km2, nesting_group) and _sample_basins.&lt;fgb\|gpkg&gt;; per m/n _sample_basins_ksn_mn_*.csv. May be set together with erosion_rate_fname. fit_chi_networks is not needed. The main chi outputs do not change. |
+| `sample_points_layer_name` | `string` | - | `param` | `sample_points_fname` | Layer of a vector sample-points file. | Empty takes the only (or first) layer. Not used for CSV. |
+| `sample_points_id_columns` | `string` | `sample_id` | `param` | `sample_points_fname` | Comma list of the columns that identify a sample (e.g. dataset,gauge_id). | Each is read as text and written verbatim as its own output column, so leading zeros survive. A column not in the file is an error. |
+| `sample_points_latitude_column` | `string` | `latitude` | `param` | `sample_points_fname` | CSV column holding the sample latitude. | WGS84 decimal degrees. Not used for vector input. |
+| `sample_points_longitude_column` | `string` | `longitude` | `param` | `sample_points_fname` | CSV column holding the sample longitude. | WGS84 decimal degrees. Not used for vector input. |
+| `sample_points_reported_area_column` | `string` | `reported_area_km2` | `param` | `sample_points_fname` | Column holding each sample's reported drainage area in km^2. | Used for area-matched snapping, the DEM-vs-reported area check and too_small_for_dem (a reported area below threshold_contributing_pixels pixels is not snapped). Empty, or a column not in the file, skips all three. |
+| `sample_points_passthrough_columns` | `string` | - | `param` | `sample_points_fname` | Comma list of columns copied verbatim to &lt;write_fname&gt;_sample_basins.csv. | A column not in the file is an error. |
+| `write_sample_basin_ksn_tables` | `bool` | `true` | `param` | `sample_points_fname` | Write the basin k_sn of every ok sample per m/n (&lt;write_fname&gt;_sample_basins_ksn_mn_*.csv). | Each sample outlet gets its own chi network and fit, as in the erodibility calibration; fit_chi_networks is not needed. Reaches qualify with sample_basin_min_reach_pixels. |
+| `write_sample_basin_polygons` | `bool` | `true` | `param` | `sample_points_fname` | Write the complete sample basins as polygons (write_vector_format). | &lt;write_fname&gt;_sample_basins.&lt;fgb\|gpkg&gt;, for checking the snapping in a GIS. |
+| `write_sample_basin_chi_steady_state_tables` | `bool` | `true` | `param` | `sample_points_fname` | Score every ok sample basin for steady state: R^2 of ONE straight z-chi line over its whole channel network, at every m/n tested. | m/n from m_over_n, else mn_min/mn_max/mn_step; chi_A0 as for every chi output. Per basin: z - z_outlet = k_sn chi fitted through the outlet over every channel node (threshold_contributing_pixels); mn_best = the m/n of highest R^2 (ties to the lower). No segment fitting and no knickpoint detection: a knickpoint or a lithological contrast shows only as a low R^2. Outputs once: &lt;write_fname&gt;_sample_basins_chi_steady_state.csv (one row per ok sample: id columns, A_0, status, n_channel_nodes, n_sources, z_outlet, channel_relief, mn_best, r2_linear_best, ksn_best, rmse_linear_best, nrmse_linear_best, mn_near_best_min, mn_near_best_max, n_mn_near_best, mn_at_sweep_edge, reference_m_over_n, r2_linear_at_reference_mn, r2_free_intercept_at_mn_best, max_abs_residual_over_relief, mn_best_upper, r2_linear_best_upper, ksn_best_upper, mn_upper_at_sweep_edge, misfit_bins, durbin_watson, durbin_watson_trunk, bend_share; the last three describe the shape of the misfit, see chi_steady_state_misfit_bins) and _sample_basins_chi_steady_state_sweep.csv (one row per ok sample per m/n). fit_chi_networks is not needed. |
+| `chi_steady_state_upper_network_fraction` | `float` | `0.1` | `param` | `write_sample_basin_chi_steady_state_tables` | Fraction of the basin's chi range removed from the bottom for the upper-network score. | The upper network is the channel nodes with chi &gt; fraction * chi_max, fitted with a free intercept (its base is not at the outlet elevation): r2_linear_best_upper, mn_best_upper. Must be in [0, 1). |
+| `chi_steady_state_near_best_r2_tolerance` | `float` | `0.01` | `param` | `write_sample_basin_chi_steady_state_tables` | R^2 below the best within which an m/n counts as near-best. | mn_near_best_min / mn_near_best_max / n_mn_near_best are the m/n values with R^2 &gt;= r2_linear_best - tolerance: a wide range means m/n is poorly constrained. Must be &gt;= 0. |
+| `chi_steady_state_reference_m_over_n` | `float` | `0.45` | `param` | `write_sample_basin_chi_steady_state_tables` | m/n at which r2_linear_at_reference_mn is also reported. | Computed with one extra chi extraction when it is not among the m/n tested. Must be &gt; 0. |
+| `chi_steady_state_misfit_bins` | `int` | `20` | `param` | `write_sample_basin_chi_steady_state_tables` | Equal chi bins over which the misfit from the straight line is averaged, to tell a bent profile from a lumpy one. | At mn_best. durbin_watson is the Durbin-Watson statistic of the bin averages in order of chi: low when the misfit changes smoothly (a bend), higher when it goes up and down (lumps); durbin_watson_trunk is the same for the trunk alone. bend_share (0 to 1) is the fraction of the misfit variance that the whole network shares at the same chi. The statistics depend on the number of bins, so compare basins at one value. No threshold is applied. Must be &gt;= 3. |
+| `write_sample_basin_chi_steady_state_points` | `bool` | `false` | `param` | `write_sample_basin_chi_steady_state_tables` | Write the chi-elevation points behind the steady-state score, for plotting. | Outputs at each sample's mn_best: &lt;write_fname&gt;_sample_basins_chi_steady_state_points.csv (one row per channel node: id columns, A_0, m_over_n, flat, chi, elevation, fitted_elevation, residual, is_trunk) and _sample_basins_chi_steady_state_misfit_bins.csv (one row per occupied chi bin: id columns, A_0, m_over_n, bin, chi_centre, n_nodes, mean_residual, n_trunk_nodes, mean_residual_trunk). The points file has one row per channel pixel of every basin, so it is large for many basins. The lsdviz3-chi-linearity command of lsdviztools3 draws both. |
+
+### Dams
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `dams_fname` | `string` | - | `param` | `sample_points_fname` | Dam points, to measure the dams upstream of each sample (sample_points_fname). Empty = off. | Built for the barriers layer of the Global Dam Watch database v1.0 (doi:10.6084/m9.figshare.25988293), whose column names are the defaults; any point layer or CSV (EPSG:4326) with a catchment area and a capacity will do. Dams marked planned, under construction, removed, destroyed, replaced or subsumed (TIMELINE) are left out. Adds to &lt;write_fname&gt;_sample_basins.csv the number of dams, their storage as a depth over the basin, the largest dam and the part of the basin that drains through a dam, and writes &lt;write_fname&gt;_sample_basins_dams.csv, one row per dam per basin. No basin is excluded. |
+| `dams_layer_name` | `string` | - | `param` | `dams_fname` | Layer of a vector dams file. | Empty takes the only (or first) layer. Not used for CSV. |
+| `dams_id_column` | `string` | `GDW_ID` | `param` | `dams_fname` | Column that identifies a dam. | - |
+| `dams_catchment_area_column` | `string` | `CATCH_SKM` | `param` | `dams_fname` | Column holding the catchment area of each dam in km^2. | Used to move the dam onto the right channel. A value &lt;= 0 is missing. |
+| `dams_capacity_column` | `string` | `CAP_MCM` | `param` | `dams_fname` | Column holding the storage capacity of each dam in million m^3. | A value &lt;= 0 is missing: the dam is counted in n_dams_unknown_capacity and adds no storage. |
+| `dams_latitude_column` | `string` | `latitude` | `param` | `dams_fname` | CSV column holding the dam latitude. | WGS84 decimal degrees. Not used for vector input. |
+| `dams_longitude_column` | `string` | `longitude` | `param` | `dams_fname` | CSV column holding the dam longitude. | WGS84 decimal degrees. Not used for vector input. |
+| `dams_snap_max_search_radius_metres` | `float` | `1000.0` | `param` | `dams_fname` | How far (m) a dam may be moved to the channel with its catchment area. | Global Dam Watch points are on a grid of about 460 m. A dam with no such channel in reach stays where its point is and is counted in n_dams_unmatched. |
+| `dams_area_mismatch_tolerance` | `float` | `1.5` | `param` | `dams_fname` | Largest ratio between a dam's catchment area and the DEM drainage area of its channel pixel. | Must be &gt; 1. |
 
 ### Interior nodata
 

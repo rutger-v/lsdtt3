@@ -66,6 +66,62 @@ without it. The same data are available from OpenTopography with an API
 key. `fetch_dem_for_outlets` accepts only the global sources, as
 `lsdtt-fetch-raster` does in outlets mode.
 
+## Filling holes
+
+Some DEMs have holes: Google's GEM-15 (`source="gem15"`, 15 m, a terrain model
+by default) has none over water bodies, salt pans, snow and ice and some dense
+forest. `fetch_dem` fills them in the same call, from a second DEM fetched over
+the same area, as `lsdtt-fetch-raster` does:
+
+```python
+dem = lsdtt3.fetch_dem(
+    west=-0.12, south=47.24, east=-0.02, north=47.30,
+    source="gem15",
+    run_fetched_nodata_fill=True,       # from cop30_aws, by delta_surface
+    # on a coast: sea_mask_fname="coastline.gpkg",
+)
+```
+
+`delta_surface` keeps the second DEM's shape (a river's gradient), shifted to
+meet your DEM at each hole's edge. The sea is never filled, and no valid cell
+is removed for its elevation, so land below sea level is kept. A
+`UserWarning` says when the sea was found by the about-0 m rule; give a
+coastline as `sea_mask_fname` to decide it yourself.
+
+To fill a DEM you already have, or to see what was done to each cell, use
+`fill_raster_voids`, the fill stage of `lsdtt-raster-preprocessing`. The second
+DEM can be a `Raster` or a file:
+
+```python
+glo30 = lsdtt3.fetch_dem(-0.13, 47.23, -0.01, 47.31, source="cop30_aws")
+result = lsdtt3.fill_raster_voids(
+    dem, glo30,
+    nodata_fill_method_choice="delta_surface",
+    nodata_fill_scope_choice="all",
+)
+filled = result.filled
+codes = result.code        # 0 valid, 2 filled from the second DEM, 6 sea, ...
+print(result.summary, result.sea_percent)
+```
+
+Give the second DEM a margin beyond your DEM: its cells near its own edge are
+not used. The methods, the sea rules and measurements on real DEMs are in
+[Filling holes in a DEM](../design_and_algorithms/void_filling.md).
+
+## When a download link stops working
+
+When a fetch fails, the link is checked as in the CLIs. If it fails while other
+hosts answer, `RuntimeError` says "the download link for this data product
+does not appear to be working, please check with the provider" and names what
+you were trying to download. `run_source_link_check` checks every link a tool
+uses without downloading anything:
+
+```python
+import pandas as pd
+pd.DataFrame(lsdtt3.run_source_link_check("fetch_raster"))
+lsdtt3.run_source_link_check("fetch_lithology")   # also fetch_erosion_rates, fetch_river_lines
+```
+
 The [lsdtt-fetch-raster reference](../cli_reference/cli_reference_lsdtt_fetch_raster.md)
 describes each source: DSM or DTM, vertical datums (ArcticDEM and REMA
 heights are ellipsoidal), and the attribution each provider asks for.

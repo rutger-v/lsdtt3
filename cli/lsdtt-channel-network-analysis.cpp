@@ -66,12 +66,14 @@
 #include "../src/cpu/lsdtt_channel_bearing_statistics_cpu.hpp"
 #include "../src/cpu/lsdtt_channel_network_grouping_cpu.hpp"
 #include "../src/cpu/lsdtt_junction_network_cpu.hpp"
+#include "../src/cpu/lsdtt_arcmap_d8_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_channel_stats_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_map_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "../src/cpu/lsdtt_fill_flat_resolution_reporting_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_strahler_tokunaga_analysis_cpu.hpp"
 #include "../src/utils/lsdtt_string_utils.hpp"
 
@@ -182,46 +184,15 @@ int main(int argc, char* argv[])
         "Selection mode for bearing / junction-angle analyses", "param", ""};
 
     // --- Basin outlet input / snapping ---
-    string_default_map["basin_outlet_fname"] = "NULL";
-    help_map["basin_outlet_fname"] = {"string","NULL",
-        "File of requested outlet points (CSV, FlatGeobuf, or GeoPackage).",
-        "Required when analyse_upstream_of_outlet_csv is true. "
-        "Format is auto-detected from the file extension: "
-        "*.csv is read as latitude and longitude columns (EPSG:4326); "
-        "*.fgb or *.gpkg is read as a point vector layer. "
-        "For CSV inputs columns must be named 'latitude' and 'longitude'. "
-        "For vector inputs all features must be point geometry.",
-        "Basin outlet input / snapping", "param", ""};
+    // basin_outlet_* (file, snapping method, snap threshold, search radii):
+    // one declaration for every CLI that reads outlet points.
+    lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
+                                           float_default_map, string_default_map, help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
 
-    string_default_map["basin_outlet_snapping_method"] = "downstream";
-    help_map["basin_outlet_snapping_method"] = {"string","downstream",
-        "Optional snapping of supplied outlet CSV points to channel pixels.",
-        "Allowed values: none, expanding_square, downstream, largest_area. "
-        "largest_area takes the pixel with the most contributing pixels in the "
-        "square of half-width basin_outlet_snap_max_search_radius_pixels, if it "
-        "reaches basin_outlet_contributing_pixels_threshold.",
-        "Basin outlet input / snapping", "param", ""};
 
-    int_default_map["basin_outlet_contributing_pixels_threshold"] =
-        lsdtt::default_basin_outlet_contributing_pixels_threshold;
-    help_map["basin_outlet_contributing_pixels_threshold"] = {"int",
-        std::to_string(lsdtt::default_basin_outlet_contributing_pixels_threshold),
-        "Contributing-pixel threshold used for optional outlet snapping.",
-        "This is total upslope contributing pixels from the flow-routing object.",
-        "Basin outlet input / snapping", "param", ""};
 
-    int_default_map["basin_outlet_snap_min_search_radius_pixels"] = 0;
-    help_map["basin_outlet_snap_min_search_radius_pixels"] = {"int","0",
-        "Minimum expanding-square snapping radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square.",
-        "Basin outlet input / snapping", "param", ""};
 
-    int_default_map["basin_outlet_snap_max_search_radius_pixels"] = 25;
-    help_map["basin_outlet_snap_max_search_radius_pixels"] = {"int","25",
-        "Maximum expanding-square snapping radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square or "
-        "largest_area (the half-width of the square searched).",
-        "Basin outlet input / snapping", "param", ""};
 
     // --- Output general ---
     bool_default_map["calculate_spatial_index"] = true;
@@ -368,9 +339,35 @@ int main(int argc, char* argv[])
 
     bool_default_map["write_tokunaga_summary_data"] = false;
     help_map["write_tokunaga_summary_data"] = {"bool","false",
-        "Write Tokunaga pair counts, offset statistics, and fit summary to CSV.",
-        "This is a summary-of-network export, not a geometry export.",
+        "Write Tokunaga order counts, pair counts, offset statistics, and fits to CSV.",
+        "Definitions (Tokunaga 1978; Peckham 1995): a channel of order i ending on a "
+        "channel of order j > i is a side tributary unless it is one of the order j - 1 "
+        "channels that meet at that channel's upstream junction to create it (a lower "
+        "order entering at that junction is a side tributary). N_j = order-j channels; "
+        "N_ij = order-i side tributaries of order-j channels; T_ij = N_ij / N_j; for "
+        "offset k = j - i, mean_t = mean over j of T_{j-k,j} (zeros included) and "
+        "pooled_t = sum N_{j-k,j} / sum N_j. Fits of T_k = a c^(k-1): ols = least "
+        "squares of log mean_t on k - 1; poisson = maximum-likelihood Poisson GLM on "
+        "the (i, j) cells, N_ij ~ Poisson(N_j a c^(j-i-1)), with the standard error of "
+        "log c (exponent_se). Files: <write_fname>_tokunaga_summary_order_counts.csv, "
+        "_pair_counts.csv, _offset_stats.csv, _fit.csv. Channels with truncated basins "
+        "are left out unless tokunaga_reject_nodata_edge_channels is false.",
         "Tokunaga outputs", "switch", ""};
+
+    bool_default_map["tokunaga_reject_nodata_edge_channels"] = true;
+    help_map["tokunaga_reject_nodata_edge_channels"] = {"bool","true",
+        "Leave channels whose basin touches the DEM edge or nodata out of the Tokunaga statistics.",
+        "A channel is complete when no cell of the basin draining to its last pixel "
+        "(the one just above its downstream junction) touches an open ('o' or 'b') "
+        "boundary or a nodata cell; 'n' boundaries are closed and 'p' boundaries wrap. "
+        "An incomplete channel may have the wrong order or be missing side tributaries, "
+        "so it is counted neither as a receiving channel nor as a side tributary. "
+        "Channels that leave the DEM are always incomplete, so on a tile the highest "
+        "orders are usually lost; the order-counts table lists what was left out. Set "
+        "false only for a network known to be whole (for example a synthetic domain "
+        "whose edges are true boundaries). The per-channel outputs carry basin_complete "
+        "and side_tributary columns either way.",
+        "Tokunaga outputs", "param", ""};
 
     // --- Junction area-ratio outputs (complement to Tokunaga) ---
     bool_default_map["write_junction_area_ratio_data"] = false;
@@ -696,6 +693,8 @@ int main(int argc, char* argv[])
     // interior_nodata_method, nodata_fill_method_choice, nodata_fill_max_iter
     lsdtt::declare_interior_nodata_parameters(int_default_map, string_default_map, help_map);
     lsdtt::declare_true_north_bearing_parameters(bool_default_map, help_map);
+    // arcmap_d8_flowdirection_fname: route on a supplied D8 direction raster
+    lsdtt::declare_arcmap_d8_flowdirection_input_parameter(string_default_map, help_map);
 
     if (cli_args.help_requested)
     {
@@ -1456,9 +1455,42 @@ int main(int argc, char* argv[])
     }
 
     // -------------------------------------------------------------------------
+    // Imposed routing (arcmap_d8_flowdirection_fname): read and check the codes
+    // against the DEM's grid and valid cells before any routing work.
+    // -------------------------------------------------------------------------
+    const bool imposed_routing = !sf["arcmap_d8_flowdirection_fname"].empty();
+    lsdtt::lsdtt_imposed_d8_directions imposed;
+    if (imposed_routing)
+    {
+        const std::string dir_path =
+            pp.add_read_path_if_needed(sf["arcmap_d8_flowdirection_fname"]);
+        std::cout << "\n--- Imposed D8 routing ---\n";
+        std::cout << "Flow directions: " << dir_path << " (ArcMap D8 codes)\n";
+        try
+        {
+            lsdtt::lsdtt_data_loader dir_loader;
+            dir_loader.open_raster(dir_path);
+            const lsdtt::lsdtt_raster_cpu dir_raster(dir_loader.read_full());
+            imposed = lsdtt::imposed_d8_directions_from_arcmap_raster(dir_raster, dem);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: arcmap_d8_flowdirection_fname: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << "Cells with a direction : " << imposed.n_direction_cells << "\n";
+        std::cout << "Cells coded as outlets : " << imposed.n_outlet_cells << "\n";
+        std::cout << "The DEM is not filled: routing follows the imposed directions.\n";
+    }
+
+    // -------------------------------------------------------------------------
     // Step 1 - Ensure DEM is ready for routing
     // -------------------------------------------------------------------------
-    if (!bf["raster_is_filled"])
+    if (imposed_routing)
+    {
+        // Nothing to do: routed_dem is the DEM as read.
+    }
+    else if (!bf["raster_is_filled"])
     {
         std::cout << "\n--- Pit filling ---\n";
         std::cout << "Running fill_pits() with minimum slope "
@@ -1529,6 +1561,8 @@ int main(int argc, char* argv[])
     fi_opts.build_topological_order   = true;
     fi_opts.build_s_vector            = true;
     fi_opts.n_threads                 = ifs["n_threads"];
+    if (imposed_routing)
+        fi_opts.imposed_d8_directions = std::move(imposed.codes);
 
     std::unique_ptr<lsdtt::lsdtt_flow_base> flow;
     try
@@ -1848,41 +1882,62 @@ int main(int argc, char* argv[])
                                  "and will be skipped.\n";
             }
 
-            lsdtt::lsdtt_square_snap_options square_snap_options;
-            square_snap_options.contributing_pixels_threshold =
+            lsdtt::outlet_resolution_options snap_opts;
+            snap_opts.snapping_method = basin_outlet_snapping_method;
+            snap_opts.square_snap.contributing_pixels_threshold =
                 static_cast<std::uint64_t>(
                     ifs["basin_outlet_contributing_pixels_threshold"]
                 );
-            square_snap_options.min_search_radius_pixels =
+            snap_opts.square_snap.min_search_radius_pixels =
                 ifs["basin_outlet_snap_min_search_radius_pixels"];
-            square_snap_options.max_search_radius_pixels =
+            snap_opts.square_snap.max_search_radius_pixels =
                 ifs["basin_outlet_snap_max_search_radius_pixels"];
+            snap_opts.downstream_snap.contributing_pixels_threshold =
+                snap_opts.square_snap.contributing_pixels_threshold;
 
-            lsdtt::lsdtt_downstream_snap_options downstream_snap_options;
-            downstream_snap_options.contributing_pixels_threshold =
-                static_cast<std::uint64_t>(
-                    ifs["basin_outlet_contributing_pixels_threshold"]
-                );
+            // Bad snap options fail every outlet on the grid inside the
+            // per-outlet handling below, as they did when each outlet was
+            // snapped on its own.
+            std::vector<lsdtt::lsdtt_snap_result> snaps;
+            std::string snap_error;
+            try
+            {
+                snaps = lsdtt::snap_outlet_points(*flow, requested_outlets, snap_opts);
+            }
+            catch (const std::exception& e)
+            {
+                snap_error = e.what();
+            }
+            if (bf["write_basin_outlet_snap_csv"] && snap_error.empty())
+            {
+                const std::string snap_csv = pp.make_output_path("_basin_outlet_snap.csv");
+                try
+                {
+                    lsdtt::write_outlet_snap_csv(snap_csv, *flow, requested_outlets, snaps, basin_outlet_snapping_method);
+                    std::cout << "Writing: " << snap_csv << "\n";
+                }
+                catch (const std::exception& e)
+                {
+                    std::cerr << "Warning: " << e.what() << "\n";
+                }
+            }
 
             std::vector<std::int32_t> outlet_junctions;
 
-            for (const auto& outlet : requested_outlets)
+            for (std::size_t i_outlet = 0; i_outlet < requested_outlets.size(); ++i_outlet)
             {
+                const lsdtt::lsdtt_input_point& outlet = requested_outlets[i_outlet];
                 if (outlet.status != lsdtt::lsdtt_point_input_status::success)
                 {
                     continue;
                 }
 
-                int row = outlet.row;
-                int col = outlet.col;
                 std::int64_t flat = outlet.flat;
 
                 try
                 {
-                    const lsdtt::lsdtt_snap_result snapped =
-                        lsdtt::snap_pixel_by_method(
-                            *flow, row, col, basin_outlet_snapping_method,
-                            square_snap_options, downstream_snap_options);
+                    if (!snap_error.empty()) throw std::runtime_error(snap_error);
+                    const lsdtt::lsdtt_snap_result& snapped = snaps[i_outlet];
                     if (snapped.status != lsdtt::lsdtt_snap_status::success)
                     {
                         continue;
@@ -2792,6 +2847,8 @@ int main(int argc, char* argv[])
             lsdtt::assign_tokunaga_receiver_channels(
                 strahler_network
             );
+            lsdtt::flag_strahler_channel_basin_completeness(
+                strahler_network, *flow);
         }
         catch (const std::exception& e)
         {
@@ -2888,9 +2945,12 @@ int main(int argc, char* argv[])
             lsdtt::lsdtt_tokunaga_self_similarity_test tokunaga_result;
             try
             {
+                lsdtt::lsdtt_tokunaga_options tok_opts;
+                tok_opts.reject_incomplete_channels =
+                    bf["tokunaga_reject_nodata_edge_channels"];
                 tokunaga_result =
                     lsdtt::analyse_tokunaga_self_similarity(
-                        strahler_network
+                        strahler_network, tok_opts
                     );
             }
             catch (const std::exception& e)
@@ -2898,6 +2958,30 @@ int main(int argc, char* argv[])
                 std::cerr << "FATAL: Tokunaga self-similarity analysis failed: "
                           << e.what() << "\n";
                 return 1;
+            }
+
+            std::cout << "Tokunaga statistics (channels with truncated basins "
+                      << (tokunaga_result.rejected_incomplete_channels ? "left out" : "kept")
+                      << "):\n";
+            std::cout << "  order  channels  incomplete  counted (N_j)\n";
+            for (const auto& oc : tokunaga_result.order_counts)
+            {
+                std::cout << "  " << std::setw(5) << oc.order << std::setw(10) << oc.n_channels
+                          << std::setw(12) << oc.n_incomplete << std::setw(15) << oc.n_used
+                          << "\n";
+            }
+            std::cout << "  creator channels (not side tributaries): "
+                      << tokunaga_result.n_creator_channels << "\n";
+            for (const auto* f : {&tokunaga_result.fit, &tokunaga_result.fit_poisson})
+            {
+                const bool ols = (f == &tokunaga_result.fit);
+                std::cout << "  " << (ols ? "ols    " : "poisson") << " fit: ";
+                if (f->valid)
+                    std::cout << "a = " << f->a << ", c = " << f->c << " (log c "
+                              << f->exponent << " +/- " << f->exponent_se << ", "
+                              << f->n_offsets_used << " offsets)\n";
+                else
+                    std::cout << "not valid (too few offsets with side tributaries)\n";
             }
 
             const std::string output_file =

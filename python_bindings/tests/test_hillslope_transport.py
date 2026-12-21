@@ -66,11 +66,11 @@ class HillslopeTransportTest(unittest.TestCase):
             lsdtt3.hillslope_transport_explicit(self.dem, bad, 0.05, 1.0)
 
     @pytest.mark.smoke
-    def test_cellular_transport_returns_conservative_diagnostics(self):
-        """Cellular hillslope transport completes, reports at least one substep and returns
+    def test_explicit_fv_transport_returns_conservative_diagnostics(self):
+        """Explicit finite-volume hillslope transport completes, reports at least one substep and returns
         elevation at the DEM's shape.
         """
-        result = lsdtt3.hillslope_transport_cellular(
+        result = lsdtt3.hillslope_transport_explicit_fv(
             self.dem, self.channels, 10.0, diffusivity=0.05,
             boundary_conditions="nnnn", n_threads=1,
         )

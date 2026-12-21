@@ -93,7 +93,10 @@ cosmo_landslides_series:
   sample_points_count: 5
   n_realisations: 40
   ensemble_seed_stride: 7919
-  sample_snap_max_search_radius_pixels: 120
+  sample_basin_snap_max_search_radius_metres: 3600
+  # The synthetic DEM is the whole landscape, so a basin that drains to its
+  # edge is complete. Set false for a DEM clipped from a larger landscape.
+  sample_basin_keep_incomplete: true
 
 cosmo_landslides_diagnostics:
   larsen_alpha: 0.2344
@@ -239,7 +242,11 @@ cosmo_transient_landslides:
     min_slope_for_fill: 0.0001
     boundary_conditions: "oooo"
     threshold_contributing_pixels: 1000
-    sample_snap_max_search_radius_pixels: 8
+    sample_basin_snap_max_search_radius_metres: 400
+    # The inversion runs on the generated step-change DEM, which is clipped to
+    # the basin: every basin that reaches the divide touches nodata, although
+    # none of its area is missing.
+    sample_basin_keep_incomplete: true
   sampling:
     threshold_contributing_pixels: 2000
     sample_points_stride: 20

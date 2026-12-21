@@ -658,12 +658,12 @@ int main(int argc, char* argv[])
     // Step 4 - Fixed-timestep loop
     //
     // run_lem_step performs, in order:
-    //   a. flow routing and fluvial incision
-    //   b. ADI hillslope diffusion
-    //   c. uniform uplift and boundary restoration
+    //   a. uniform uplift and base level
+    //   b. flow routing (on the start-of-step surface) and fluvial incision
+    //   c. ADI hillslope diffusion and boundary restoration
     // -------------------------------------------------------------------------
     lsdtt::lsdtt_hillslope_newton_workspace hillslope_workspace;
-    lsdtt::lsdtt_hillslope_cellular_workspace cellular_workspace;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace explicit_fv_workspace;
     for (int iteration = starting_iteration + 1;
          iteration <= ifs.at("number_of_iterations"); ++iteration)
     {
@@ -673,7 +673,7 @@ int main(int argc, char* argv[])
             stdout_silencer silence_core_output;
             result = lsdtt::run_lem_step(
                 current, options, boundary_flats, &hillslope_workspace,
-                &cellular_workspace, nullptr);
+                &explicit_fv_workspace, nullptr);
         }
         current = std::move(result.first);
         const int progress_interval = ifs.at("progress_reporting_interval");

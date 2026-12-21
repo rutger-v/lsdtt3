@@ -1,5 +1,5 @@
 // P6: fixed-domain spatial refinement and axisymmetric anisotropy.
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_perron_qimp_cpu.hpp"
 #include "../../src/cpu/lsdtt_ren_modular_implicit_cpu.hpp"
@@ -75,10 +75,10 @@ result newton(const fixture& f)
     return {std::vector<double>(r.elevation.get_data().begin(), r.elevation.get_data().end()), r.converged, false, elapsed(start), 0, 0};
 }
 
-result cellular(const fixture& f, double match)
+result explicit_fv(const fixture& f, double match)
 {
-    lsdtt::lsdtt_hillslope_cellular_options o; o.D = K; o.U = f.source; o.Sc = SC; o.r_match = match; o.cfl_safety = 0.8; o.boundary_conditions = f.nr == 5 ? "popo" : "nnnn"; o.max_substeps = 1000000; o.n_threads = 1;
-    lsdtt::lsdtt_hillslope_cellular_workspace workspace; const auto start = clock_type::now(); const auto r = lsdtt::compute_hillslope_cellular_transport(raster(f), f.fixed, T_END, o, &workspace);
+    lsdtt::lsdtt_hillslope_explicit_fv_options o; o.D = K; o.U = f.source; o.Sc = SC; o.r_match = match; o.cfl_safety = 0.8; o.boundary_conditions = f.nr == 5 ? "popo" : "nnnn"; o.max_substeps = 1000000; o.n_threads = 1;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace workspace; const auto start = clock_type::now(); const auto r = lsdtt::compute_hillslope_explicit_fv_transport(raster(f), f.fixed, T_END, o, &workspace);
     return {std::vector<double>(r.elevation.get_data().begin(), r.elevation.get_data().end()), r.completed, r.final_max_slope_ratio > match, elapsed(start), r.n_substeps, r.n_face_evaluations};
 }
 
@@ -101,8 +101,8 @@ int main(int argc, char** argv)
     const std::filesystem::path path = argv[1]; if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
     std::ofstream out(path); out << std::setprecision(17) << "test,model,nrows,ncols,dx_m,source_m_per_yr,completed,regularization_active,rmse_m,rmse_over_relief,maximum_absolute_error_m,radial_azimuthal_rmse_m,substeps,face_evaluations,elapsed_s\n";
     for (int n : {25, 50, 100, 200})
-    { std::cout << "P1 n=" << n << "\n"; const fixture f = one(n); emit(out, "P1", "perron_qimp", f, qimp(f)); emit(out, "P1", "newton", f, newton(f)); if (n <= 100) { emit(out, "P1", "cellular_c99", f, cellular(f, .99)); emit(out, "P1", "cellular_c85", f, cellular(f, .85)); } out.flush(); }
+    { std::cout << "P1 n=" << n << "\n"; const fixture f = one(n); emit(out, "P1", "perron_qimp", f, qimp(f)); emit(out, "P1", "newton", f, newton(f)); if (n <= 100) { emit(out, "P1", "explicit_fv_c99", f, explicit_fv(f, .99)); emit(out, "P1", "explicit_fv_c85", f, explicit_fv(f, .85)); } out.flush(); }
     for (int n : {25, 50, 100, 200})
-    { std::cout << "P2 n=" << n << "\n"; const fixture p = two(n, 2e-4); emit(out, "P2", "perron_qimp", p, qimp(p)); emit(out, "P2", "newton", p, newton(p)); if (n <= 100) { emit(out, "P2", "cellular_c99", p, cellular(p, .99)); emit(out, "P2", "cellular_c85", p, cellular(p, .85)); } const fixture r = two(n, 1e-4); emit(out, "P2-ren-archive", "ren_modular", r, ren(r)); out.flush(); }
+    { std::cout << "P2 n=" << n << "\n"; const fixture p = two(n, 2e-4); emit(out, "P2", "perron_qimp", p, qimp(p)); emit(out, "P2", "newton", p, newton(p)); if (n <= 100) { emit(out, "P2", "explicit_fv_c99", p, explicit_fv(p, .99)); emit(out, "P2", "explicit_fv_c85", p, explicit_fv(p, .85)); } const fixture r = two(n, 1e-4); emit(out, "P2-ren-archive", "ren_modular", r, ren(r)); out.flush(); }
     return 0;
 }

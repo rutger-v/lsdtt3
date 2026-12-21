@@ -1,0 +1,13 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_vf_off
+
+# run_fetched_nodata_fill is false by default: the fill options are ignored with a
+# warning and the fetch is the unchanged one (here refused offline by the
+# pre-flight coverage check: GEM-15 has no data south of 60 S).
+west: 10.00
+south: -70.03
+east: 10.05
+north: -70.00
+dem_source: gem15
+nodata_fill_method_choice: secondary_direct

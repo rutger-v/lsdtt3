@@ -11,7 +11,7 @@
 
 #include <string>
 
-#include "lsdtt_hillslope_cellular_cpu.hpp"
+#include "lsdtt_hillslope_explicit_fv_cpu.hpp"
 
 namespace lsdtt
 {

@@ -1,0 +1,25 @@
+# Dams upstream of the V-valley sample basins: one made-up dam on the floor at
+# column 40 (4.2 km^2, 0.42 million m^3) and one planned dam, which is left out.
+read_path: __READ_PATH__
+read_fname: sb_valley_dem.tif
+write_path: __WRITE_PATH__
+write_fname: sbdams
+
+raster_is_filled: true
+boundary_conditions: nnno
+threshold_contributing_pixels: 100
+m_over_n: 0.45
+chi_A0: 1
+fit_chi_networks: false
+
+sample_points_fname: sb_valley_samples.csv
+sample_points_id_columns: dataset,gauge_id
+sample_points_passthrough_columns: river
+sample_basin_snap_max_search_radius_metres: 500
+sample_basin_coarse_coordinate_decimals: 2
+sample_basin_coarse_coordinate_snap_max_search_radius_metres: 2000
+sample_basin_area_mismatch_action: flag
+
+write_sample_basin_chi_steady_state_points: true
+
+dams_fname: sb_valley_dams.csv

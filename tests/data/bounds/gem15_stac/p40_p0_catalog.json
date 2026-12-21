@@ -1,0 +1,49 @@
+{
+  "type": "Catalog",
+  "stac_version": "1.0.0",
+  "id": "gem-15_p40_p0",
+  "title": "gem-15 p40_p0",
+  "description": "Cells in the 10x10 degree group p40_p0 (bbox [0.0,40.0,10.0,50.0]). [lsdtt3 test fixture: trimmed copy of the live file, 2026-12-05; item links kept: w0s40, w6s45, w6s46, w7s45, w9s49; the others, including w5s45, were removed so the tests have an unlisted cell]",
+  "links": [
+    {
+      "rel": "root",
+      "href": "../../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "parent",
+      "href": "../collection.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "item",
+      "href": "./w0s40/w0s40.json",
+      "type": "application/json",
+      "title": "w0s40"
+    },
+    {
+      "rel": "item",
+      "href": "./w6s45/w6s45.json",
+      "type": "application/json",
+      "title": "w6s45"
+    },
+    {
+      "rel": "item",
+      "href": "./w6s46/w6s46.json",
+      "type": "application/json",
+      "title": "w6s46"
+    },
+    {
+      "rel": "item",
+      "href": "./w7s45/w7s45.json",
+      "type": "application/json",
+      "title": "w7s45"
+    },
+    {
+      "rel": "item",
+      "href": "./w9s49/w9s49.json",
+      "type": "application/json",
+      "title": "w9s49"
+    }
+  ]
+}

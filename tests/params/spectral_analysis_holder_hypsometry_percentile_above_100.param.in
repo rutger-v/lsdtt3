@@ -1,0 +1,12 @@
+# holder_hypsometry_normalisation_max_percentile above 100.
+# Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: holderhybad
+
+write_output_format: gtiff
+run_holder_exponent: true
+run_holder_hypsometry: true
+holder_hypsometry_normalisation_min_percentile: 1
+holder_hypsometry_normalisation_max_percentile: 101

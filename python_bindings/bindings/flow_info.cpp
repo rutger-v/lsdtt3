@@ -14,6 +14,8 @@
 #include <core/lsdtt_common_parameters.hpp>
 #include <cpu/lsdtt_flow_snapping_cpu.hpp>
 
+#include <cpu/lsdtt_arcmap_d8_cpu.hpp>
+
 #include "binding_common.hpp"
 #include "flow_products.hpp"
 
@@ -77,6 +79,25 @@ lsdtt::lsdtt_flowinfo make_native_flow_info(const Raster& dem, const std::string
     return lsdtt::lsdtt_flowinfo(
         dem.native().get_data_array(), dem.native().get_mask_array(),
         dem.native().get_meta(), options);
+}
+
+// Routing on a supplied ArcMap D8 raster, with the flow options
+// lsdtt-channel-network-analysis uses for arcmap_d8_flowdirection_fname.
+FlowInfo flow_info_from_arcmap_d8(const Raster& dem, const Raster& directions,
+                                  const std::string& boundary_conditions, int n_threads)
+{
+    auto imposed = lsdtt::imposed_d8_directions_from_arcmap_raster(directions.native(), dem.native());
+    lsdtt::lsdtt_flowinfo_options options;
+    options.boundary_conditions = validated_boundaries(boundary_conditions);
+    options.interior_nodata_is_outlet = true;
+    options.require_acyclic_graph = true;
+    options.build_topological_order = true;
+    options.build_s_vector = true;
+    options.n_threads = n_threads;
+    options.imposed_d8_directions = std::move(imposed.codes);
+    return FlowInfo(lsdtt::lsdtt_flowinfo(
+        dem.native().get_data_array(), dem.native().get_mask_array(),
+        dem.native().get_meta(), options));
 }
 
 template <class T>
@@ -368,6 +389,44 @@ n_threads : int, default=0
 ``boundary_conditions`` is a north/east/south/west string using open (``o``),
 no-flux (``n``), periodic (``p``), or base-level (``b``) edges. Forced outlets
 are an N by 2 array of ``(row, col)`` surface-flow terminations.)doc")
+        .def_static("from_arcmap_d8", &flow_info_from_arcmap_d8, nb::arg("dem"), nb::arg("directions"),
+            nb::arg("boundary_conditions") = "oooo", nb::arg("n_threads") = 0,
+            R"doc(Build flow topology from an ArcMap D8 flow-direction raster.
+
+Each cell drains to the neighbour its code names instead of by steepest
+descent, as ``lsdtt-channel-network-analysis`` does with
+``arcmap_d8_flowdirection_fname``. The DEM supplies only which cells are
+valid and the elevations; it is not filled or checked against the
+directions.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m); its valid cells are the cells routed.
+directions : Raster
+    ArcMap D8 codes on the DEM's grid: E=1, SE=2, S=4, SW=8, W=16, NW=32,
+    N=64, NE=128, and 0 for an outlet (``lsdtt-channel-extraction`` and
+    ``lsdtt-synthetic-networks`` write these, and
+    ``SyntheticNetworkResult.arcmap_d8_flow_direction`` holds one). Every DEM
+    cell with data needs a code.
+boundary_conditions : str, default='oooo'
+    North/east/south/west. A step off the grid through ``o`` or ``b`` (or
+    into nodata) ends at an outlet, through ``n`` is an error, and through
+    ``p`` wraps. Use ``'nnnn'`` for a generated network whose only exits are
+    its coded outlets.
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+FlowInfo
+
+Raises
+------
+ValueError
+    A code that is not an ArcMap D8 code, a cell with data but no code, a
+    raster on another grid, a step through an ``n`` edge, or a cycle.
+)doc")
         .def_prop_ro("metadata", [](const FlowInfo& self) -> const lsdtt::lsdtt_raster_meta& { return self.native().meta(); }, nb::rv_policy::reference_internal,
             "Grid metadata (RasterMeta) of the DEM the topology was built from.")
         .def_prop_ro("shape", [](const FlowInfo& self) { return nb::make_tuple(self.native().n_rows(), self.native().n_cols()); },
@@ -581,5 +640,8 @@ Examples
     bind_flow_network(module, flow);
     bind_basins(module, flow);
     bind_channel_heads(module, flow);
+    bind_slope_area(module, flow);
+    bind_slope_stability(module, flow);
+    bind_hillslope_channel_tagging(module, flow);
 }
 } // namespace lsdtt3_python

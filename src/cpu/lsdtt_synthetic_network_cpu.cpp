@@ -611,6 +611,50 @@ lsdtt_raster_result lsdtt_synthetic_network_cpu::get_drainage_area_cells_raster(
 }
 
 // -----------------------------------------------------------------------------
+// The OCN receiver graph as ArcMap D8 codes (E=1 ... NE=128; outlets 0; sea
+// nodata). A step across the periodic column seam (periodic_columns) is
+// written as the one-cell step it is; reading it back needs periodic east/west
+// boundary conditions in the analysing CLI.
+// -----------------------------------------------------------------------------
+lsdtt_raster_result lsdtt_synthetic_network_cpu::get_arcmap_d8_flowdirection_raster() const
+{
+    lsdtt_raster_result out;
+    out.meta = build_meta_();
+    out.data.assign(static_cast<std::size_t>(n_), static_cast<float>(out.meta.no_data_value));
+    out.mask.assign(static_cast<std::size_t>(n_), 0);
+    for (std::int64_t f = 0; f < n_; ++f)
+    {
+        const std::size_t i = static_cast<std::size_t>(f);
+        if (!land_[i]) continue;
+        out.mask[i] = 1;
+        const std::int64_t r = receiver_[i];
+        if (is_outlet_[i] || r == f)
+        {
+            out.data[i] = 0.0f;
+            continue;
+        }
+        if (r < 0 || r >= n_)
+            throw std::runtime_error(
+                "get_arcmap_d8_flowdirection_raster: land cell without a receiver");
+        const int dr = static_cast<int>(r / ncols_) - static_cast<int>(f / ncols_);
+        int dc = static_cast<int>(r % ncols_) - static_cast<int>(f % ncols_);
+        if (opts_.periodic_columns && ncols_ > 2)
+        {
+            if (dc == ncols_ - 1)  dc = -1;
+            if (dc == -(ncols_ - 1)) dc = 1;
+        }
+        int dir = -1;
+        for (int d = 0; d < 8; ++d)
+            if (grid::d8_clockwise_row[d] == dr && grid::d8_clockwise_col[d] == dc) dir = d;
+        if (dir < 0)
+            throw std::runtime_error(
+                "get_arcmap_d8_flowdirection_raster: receiver is not a D8 neighbour");
+        out.data[i] = static_cast<float>(grid::d8_clockwise_arcmap_code[dir]);
+    }
+    return out;
+}
+
+// -----------------------------------------------------------------------------
 // -----------------------------------------------------------------------------
 // Elevation: chi-based fluvial steady state on the OCN tree, computed by the
 // SAME shared core that lsdtt-lem's steady-state solver uses, so an OCN and a

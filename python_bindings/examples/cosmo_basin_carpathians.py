@@ -45,9 +45,9 @@ samples = gpd.GeoDataFrame(
 result = lsdtt3.crn_invert_basin_erosion(
     flow, samples, production,
     channel_threshold_pixels=1_000,
-    snap_radius_pixels=10,
+    snap_max_search_radius_metres=300.0,  # as sample_basin_snap_max_search_radius_metres
 )
-print(result[["sample", "crn_status", "erosion_rate_g_cm2_yr", "erosion_rate_mm_kyr"]])
+print(result[["sample", "crn_status", "crn_status_detail", "erosion_rate_g_cm2_yr", "erosion_rate_mm_kyr"]])
 
 extent = (meta.x_min, meta.x_max, meta.y_min, meta.y_max)
 fig, axes = plt.subplots(1, 2, figsize=(13, 6), constrained_layout=True)

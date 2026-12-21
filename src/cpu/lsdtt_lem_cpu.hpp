@@ -13,11 +13,14 @@
 // Thin wrapper around stream-power incision and Cidre hillslope transport.
 // Each call to run_lem_step() executes one timestep:
 //
-//   1. Build D-infinity flow graph from current DEM
-//   2. Fluvial incision (stream power, implicit solver)
-//   3. Hillslope transport (Cidre / linear / roering / roering_implicit / adi)
-//   4. Uniform uplift
-//   5. Restore boundary-pixel elevations to their pre-step values
+//   1. Build the flow graph from the start-of-step DEM
+//   2. Uplift (uniform or per pixel) and base-level fall
+//   3. Fluvial incision (stream power, implicit solver)
+//   4. Hillslope transport (Cidre / linear / roering / roering_implicit / adi)
+//   5. Put fixed pixels at their pre-step elevation less any base-level fall
+//
+// Uplift comes before the implicit incision so that the incision solve is
+// (z_new - z_old)/dt = U - K A^m S^n, with uplift acting during the erosion.
 //
 // All algorithms are in lsdtt_stream_power_cpu, lsdtt_hillslope_transport_cpu and
 // lsdtt_hillslope_implicit_cpu.  This module only handles the step sequence and
@@ -35,8 +38,9 @@
 #include "lsdtt_raster_cpu.hpp"
 #include "lsdtt_hillslope_implicit_cpu.hpp"
 #include "lsdtt_hillslope_newton_cpu.hpp"
-#include "lsdtt_hillslope_cellular_cpu.hpp"
+#include "lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "lsdtt_flowgraph_cpu.hpp"
+#include "lsdtt_stream_power_tvd_cpu.hpp"
 #include "lsdtt_flowinfo_cpu.hpp"
 #include "lsdtt_steady_state_cpu.hpp"
 
@@ -77,6 +81,47 @@ enum class hillslope_coupling_regime
     // Drainage density is imposed by the channel threshold.
     channels_as_boundaries
 };
+
+// =============================================================================
+// How the hillslope step receives the step's uplift and river incision.
+//
+//   split   the rivers cut first, all at once; the hillslopes then respond to the
+//           incised surface (and channels) held for the whole step.
+//   source  the hillslopes start from the surface BEFORE the step, and uplift and
+//           incision reach them as a steady rate per cell through the step.
+//           Fixed pixels (channels as boundaries, base level) move at their rate.
+//
+// Splitting removes K A^m S^n dt from the channels in one go, which can leave
+// their banks beyond Sc, where the nonlinear flux law has no solution (Perron
+// 2011). `source` needs a model that accepts a rate: `roering_explicit_fv` (without
+// nonlocal transport or particle tracking), or `roering_implicit` with Newton.
+//
+// `automatic` (the default) is source for a configuration that can take a rate and
+// split for one that cannot; see resolve_hillslope_coupling_scheme.
+// =============================================================================
+enum class hillslope_coupling_scheme { automatic, split, source };
+
+[[nodiscard]] const char* name_of(hillslope_coupling_scheme s) noexcept;
+[[nodiscard]] hillslope_coupling_scheme parse_hillslope_coupling_scheme(const std::string& name);
+
+struct lsdtt_lem_options;
+
+// What opts.coupling_scheme resolves to: split or source, never automatic. An
+// explicit request is returned unchanged, even where run_lem_step will refuse it.
+// The hillslope model `auto` names: linear_implicit for the linear flux law, and
+// roering_explicit_fv (whose integrator defaults to rkl2 where it is available) for
+// the nonlinear one. Any other name is returned unchanged.
+std::string resolve_hillslope_transport_model(const std::string& model,
+                                              bool enable_nonlinear_hillslopes);
+
+// True for the models that run the backward-Euler (Newton, Picard fallback) solver.
+inline bool is_backward_euler_hillslope_model(const std::string& model)
+{
+    return model == "roering_implicit" || model == "linear_implicit";
+}
+
+[[nodiscard]] hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
+    const lsdtt_lem_options& opts, bool has_particle_tracker = false);
 
 [[nodiscard]] const char* name_of(hillslope_coupling_regime r) noexcept;
 
@@ -122,14 +167,28 @@ struct lsdtt_lem_options
     float slope_clamp                     = 1e-5f;
 
     // Hillslope
+    // run_lem_step throws std::invalid_argument if `source` is asked of a model
+    // that cannot take a rate. A Newton failure under an explicit `source` throws
+    // std::runtime_error: there is no Picard fallback, which would be split. Under
+    // `automatic` that one step is taken split, with Picard, and a message on stderr.
+    hillslope_coupling_scheme coupling_scheme = hillslope_coupling_scheme::automatic;
     float hillslope_diffusivity           = 1e-3f;
     bool  enable_nonlinear_hillslopes     = false;
     float critical_hillslope_slope        = 0.6f;
     bool  deposit_on_hillslope_baselevels = true;
-    // "linear" = explicit FD D*grad^2z,  "roering" = explicit FD Roering 1999,  "cidre" = Carretier 2016
+    // "linear_implicit" = backward-Euler LINEAR diffusion, D*grad^2z (the default)
+    // "roering_implicit" = backward-Euler Roering (1999) NONLINEAR law; always
+    //            nonlinear, whatever enable_nonlinear_hillslopes says
+    // "roering_explicit_fv" = Roering law by conservative soft-critical face
+    //            transfers (see explicit_fv_integrator for its time integration);
+    //            always nonlinear
     // "adi" = alternating directions implicit for linear hillslope diffusion only
-    // "roering_implicit" = unconditionally-stable backward-Euler Roering solver
-    std::string hillslope_transport_model = "cidre";
+    // "cidre" = Carretier 2016 finite-volume forward sweep on D-infinity routing;
+    //            linear or nonlinear by enable_nonlinear_hillslopes
+    // "linear" = explicit FD D*grad^2z,  "roering" = explicit FD Roering 1999 (both
+    //            retained for testing; not in the lsdtt-lem hillslope_model help list)
+    // "auto" is NOT accepted here: resolve it with resolve_hillslope_transport_model.
+    std::string hillslope_transport_model = "linear_implicit";
 
     // Knobs for the "roering_implicit" model (Picard / adaptive / linear-solver
     // settings).  D, U (forced to 0 - uplift is applied separately below), Sc,
@@ -142,13 +201,16 @@ struct lsdtt_lem_options
     // Picard remains the automatic fallback when Newton fails or Eigen is absent.
     bool hillslope_force_picard = false;
 
-    // Internal experimental cellular path. Ignored by every other model.
-    double cellular_r_match = 0.85;
-    double cellular_cfl_safety = 0.8;
-    double cellular_nonlocal_fraction = 0.0;
-    double cellular_nonlocal_activation_ratio = 0.8;
-    double cellular_nonlocal_deposition_probability = 0.5;
-    int cellular_nonlocal_max_hops = 4;
+    // Explicit finite-volume path (hillslope_model roering_explicit_fv). Ignored by every other model.
+    double explicit_fv_r_match = 0.99;
+    double explicit_fv_cfl_safety = 0.9;
+    double explicit_fv_nonlocal_fraction = 0.0;
+    double explicit_fv_nonlocal_activation_ratio = 0.8;
+    double explicit_fv_nonlocal_deposition_probability = 0.5;
+    int explicit_fv_nonlocal_max_hops = 4;
+    explicit_fv_integrator explicit_fv_time_integrator = explicit_fv_integrator::automatic;
+    int explicit_fv_rkl2_max_stages = 81;
+    double explicit_fv_rkl2_error_tolerance_metres = 1e-3;
 
     // Optional explicit channel (Dirichlet) mask for the hillslope step: cell != 0
     // marks a fixed-elevation channel pixel.  Empty (default) = derive is_channel
@@ -158,6 +220,12 @@ struct lsdtt_lem_options
 
     // Uplift
     float uplift_rate                     = 1e-4f;
+    // Optional per-pixel uplift rate (m/yr), flat raster order on the model grid.
+    // Empty (default) = the scalar uplift_rate everywhere. ABSOLUTE rates, finite
+    // on every valid pixel; zero and negative (subsidence) are allowed. Checked
+    // and read on every call, never cached. Never applied to the fixed pixels in
+    // boundary_flats; values at DEM-nodata pixels are never read.
+    std::vector<float> uplift_field;
 
     // Rate (m/yr, positive = down) at which the fixed-elevation pixels supplied in
     // boundary_flats are lowered over the step, instead of being restored to their
@@ -171,6 +239,11 @@ struct lsdtt_lem_options
 
     // Process switches
     bool  enable_d8_fluvial_erosion       = true;
+    // D8 fluvial scheme: implicit (Braun & Willett) or tvd (explicit, flux-limited,
+    // substepped; lsdtt_stream_power_tvd_cpu.hpp). tvd needs D8 routing.
+    fluvial_incision_algorithm fluvial_incision_algorithm_choice = fluvial_incision_algorithm::implicit;
+    double       fluvial_cfl_safety      = 0.9;
+    flux_limiter fluvial_flux_limiter    = flux_limiter::van_leer;
     bool  enable_dinf_fluvial_erosion     = false;
     bool  enable_hillslope_transport      = false;
     bool  enable_uplift                   = true;
@@ -208,13 +281,24 @@ struct lsdtt_lem_step_stats
     // transient pulse of incision is visible: knickpoints show up as a band of high
     // erosion rate migrating up the channel network.
     std::vector<float> erosion_rate;
+
+    // Courant number of the D8 fluvial step, C = c dt / L with c = n K w a^m S^(n-1)
+    // (see lsdtt_stream_power_tvd_cpu.hpp), on the surface the fluvial step saw.
+    // It measures how much the implicit step smears knickpoints: a slope break
+    // spreads to sqrt(dx (1 + C) X) after travelling X. Zero when no D8 fluvial
+    // step ran (D-infinity is not reported yet).
+    double       fluvial_max_courant_number  = 0.0;
+    std::int64_t fluvial_incising_cells      = 0;
+    std::int64_t fluvial_courant_above_one   = 0;
+    // Substeps the tvd fluvial scheme took (0 for the implicit scheme).
+    int          fluvial_n_substeps          = 0;
 };
 
 // Run one LEM timestep.
 //
 // boundary_flats: flat indices of pixels held at fixed elevation throughout
 //   the step.  Typically the outer-edge pixels on open boundaries.
-//   Their elevations are restored to pre-step values after uplift.
+//   They are never uplifted: their elevations stay at the pre-step values.
 //
 // Returns the updated DEM and step statistics.
 std::pair<lsdtt_raster_cpu, lsdtt_lem_step_stats>
@@ -227,7 +311,7 @@ run_lem_step(
     // passing one turns per-step assemble/analyse/factorise/solve into a solve.
     // Passing nullptr disables caching and changes nothing else.
     lsdtt_hillslope_newton_workspace* hillslope_ws = nullptr,
-    lsdtt_hillslope_cellular_workspace* cellular_ws = nullptr,
+    lsdtt_hillslope_explicit_fv_workspace* explicit_fv_ws = nullptr,
     lsdtt_hillslope_particle_tracker* particle_tracker = nullptr
 );
 

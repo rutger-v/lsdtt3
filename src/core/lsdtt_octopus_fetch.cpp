@@ -250,9 +250,23 @@ struct http_session
         ++r.n_requests;
         if (o.request_delay_milliseconds > 0) CPLSleep(o.request_delay_milliseconds / 1000.0);
         if (!ok)
-            throw std::runtime_error("OCTOPUS WFS unreachable (" + mask_url_query(url) + "): " + error);
+            throw std::runtime_error(diagnosed(
+                "OCTOPUS WFS unreachable (" + mask_url_query(url) + "): " + error));
         r.n_bytes += body.size();
         return body;
+    }
+    // The original error, or the stale / offline message with it underneath.
+    std::string diagnosed(const std::string& original) const
+    {
+        if (!o.diagnose_link_failures) return original;
+        const lsdtt_link_diagnosis d = diagnose_link(octopus_link_probe(), o.link_prober);
+        const std::string text = link_failure_text(octopus_product(o.rate_scheme, o.nuclide), d,
+                                                   {"Original error: " + original});
+        if (!text.empty()) return text;
+        if (d.outcome == lsdtt_link_outcome::not_judged)
+            return original + " (link check: HTTP " + std::to_string(d.http_status) +
+                   ", not judged: a key, a proxy or throttling)";
+        return original;
     }
 };
 
@@ -260,7 +274,7 @@ std::int64_t hits(http_session& http, const std::string& layer, const std::strin
 {
     const std::string body = http.get(octopus_wfs_hits_url(layer, bbox));
     const std::string ex = octopus_wfs_exception_text(body);
-    if (!ex.empty()) throw std::runtime_error("OCTOPUS WFS error: " + ex);
+    if (!ex.empty()) throw std::runtime_error(http.diagnosed("OCTOPUS WFS error: " + ex));
     const std::int64_t n = parse_octopus_wfs_number_matched(body);
     if (n < 0)
         throw std::runtime_error("OCTOPUS WFS: the hits response has no numberMatched; it starts: " +
@@ -927,6 +941,24 @@ std::string octopus_attribution_text(const lsdtt_octopus_fetch_result& r)
           << st.n_basins << "\n";
     s << "\nCite the original studies above and OCTOPUS when using these rates.\n";
     return s.str();
+}
+
+lsdtt_link_probe_spec octopus_link_probe()
+{
+    lsdtt_link_probe_spec p;
+    p.url = std::string(k_endpoint) + "?service=WFS&version=2.0.0&request=DescribeFeatureType"
+            "&typeNames=" + k_basins_layer;
+    p.kind     = lsdtt_link_probe_kind::sentinel_object;
+    p.expected = "crn_int_basinsType";
+    return p;
+}
+
+lsdtt_link_product octopus_product(const std::string& rate_scheme, const std::string& nuclide)
+{
+    return {"OCTOPUS basin-averaged cosmogenic erosion rates", "octopus",
+            "OCTOPUS (University of Wollongong) WFS at geoserver.octopusdata.org",
+            "layers " + std::string(k_basins_layer) + " and " + k_outlets_layer + ", " +
+                nuclide + " rates (" + rate_scheme + ")"};
 }
 
 } // namespace lsdtt

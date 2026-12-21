@@ -1,17 +1,21 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
 #include <cpu/lsdtt_cosmo_raster_cpu.hpp>
 #include <cpu/lsdtt_crn_diagnostics.hpp>
 #include <cpu/lsdtt_flow_snapping_cpu.hpp>
+#include <cpu/lsdtt_outlet_resolution_cpu.hpp>
+#include <cpu/lsdtt_sample_basins_cpu.hpp>
 
 #include "binding_common.hpp"
 
@@ -51,12 +55,24 @@ double y_from_row(const lsdtt::lsdtt_raster_meta& meta, int row)
 nb::object crn_invert_basin_erosion(
     const FlowInfo& flow_owner, nb::object samples, const Raster& production_scaling,
     const std::string& concentration_column, const std::string& nuclide,
-    const std::string& muon_scheme, int channel_threshold_pixels, int snap_radius_pixels,
+    const std::string& muon_scheme, int channel_threshold_pixels,
+    const std::string& snapping_method, double snap_max_search_radius_metres,
+    std::optional<int> snap_radius_pixels, bool keep_incomplete,
     const Raster* topographic_shielding, const Raster* snow_shielding,
     const Raster* self_shielding, double rock_density_kg_m3)
 {
-    if (channel_threshold_pixels < 1 || snap_radius_pixels < 0 || rock_density_kg_m3 <= 0.0)
+    if (channel_threshold_pixels < 1 || (snap_radius_pixels && *snap_radius_pixels < 0) || rock_density_kg_m3 <= 0.0)
         throw std::invalid_argument("channel_threshold_pixels must be positive, snap_radius_pixels non-negative, and rock_density_kg_m3 positive");
+    // The snap options of lsdtt-cosmo-tool's sample_basin_snapping_method,
+    // sample_basin_snap_max_search_radius_metres and the deprecated
+    // sample_snap_max_search_radius_pixels: the same routine and defaults.
+    const lsdtt::outlet_resolution_options snap_options = lsdtt::sample_basin_point_snap_options(
+        snapping_method, snap_max_search_radius_metres, snap_radius_pixels ? *snap_radius_pixels : -1,
+        flow_owner.native().cell_size(), static_cast<std::uint64_t>(channel_threshold_pixels));
+    if (snap_radius_pixels)
+        nb::module_::import_("warnings").attr("warn")(
+            "snap_radius_pixels is deprecated; use snap_max_search_radius_metres (the radius in pixels is used as given)",
+            nb::handle(PyExc_DeprecationWarning), 2);
     require_flow_grid(flow_owner, production_scaling, "production_scaling");
 
     nb::object geopandas = nb::module_::import_("geopandas");
@@ -77,13 +93,11 @@ nb::object crn_invert_basin_erosion(
     const auto& topo_raster = optional_or_uniform(flow_owner, topographic_shielding, 1.0f, topo, "topographic_shielding");
     const auto& snow_raster = optional_or_uniform(flow_owner, snow_shielding, 0.0f, snow, "snow_shielding");
     const auto& self_raster = optional_or_uniform(flow_owner, self_shielding, 0.0f, self, "self_shielding");
-    lsdtt::lsdtt_square_snap_options snap_options;
-    snap_options.contributing_pixels_threshold = static_cast<std::uint64_t>(channel_threshold_pixels);
-    snap_options.max_search_radius_pixels = snap_radius_pixels;
-    snap_options.min_search_radius_pixels = 0;
-
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    std::vector<std::string> status(n);
+    // The shared sample-status vocabulary (outside_dem, snap_failed,
+    // incomplete_basin, ok) after the binding's own input checks
+    // (invalid_geometry, invalid_concentration); crn_status_detail says why.
+    std::vector<std::string> status(n), detail(n);
     std::vector<int> input_row(n, -1), input_col(n, -1), snapped_row(n, -1), snapped_col(n, -1), search_radius(n, -1);
     std::vector<std::int64_t> outlet_flat(n, -1);
     std::vector<std::uint64_t> contributing_pixels(n, 0), basin_pixels(n, 0);
@@ -92,21 +106,44 @@ nb::object crn_invert_basin_erosion(
 
     const auto& flow = flow_owner.native();
     for (std::size_t i = 0; i < n; ++i) {
-        nb::object point = geometry[static_cast<int>(i)];
+        nb::object point = geometry.attr("iloc")[nb::int_(i)];  // by position, whatever the index
         if (point.is_none() || nb::cast<std::string>(point.attr("geom_type")) != "Point") { status[i] = "invalid_geometry"; continue; }
         input_x[i] = nb::cast<double>(point.attr("x")); input_y[i] = nb::cast<double>(point.attr("y"));
-        const double measured = nb::cast<double>(concentrations[static_cast<int>(i)]);
+        const double measured = nb::cast<double>(concentrations.attr("iloc")[nb::int_(i)]);
         if (!std::isfinite(measured) || measured <= 0.0) { status[i] = "invalid_concentration"; continue; }
-        input_row[i] = lsdtt::row_from_y(meta, input_y[i]); input_col[i] = lsdtt::col_from_x(meta, input_x[i]);
-        if (!flow.in_bounds(input_row[i], input_col[i]) || !flow.is_valid_cell(input_row[i], input_col[i])) { status[i] = "outside_flow_grid"; continue; }
-        const auto snapped = lsdtt::snap_pixel_to_contributing_pixels_threshold_expanding_square(flow, input_row[i], input_col[i], snap_options);
-        if (snapped.status != lsdtt::lsdtt_snap_status::success) { status[i] = "channel_not_found"; continue; }
+        // Off the grid is a status, not an exception (row_from_y throws there).
+        const bool on_grid = input_x[i] >= meta.x_min && input_x[i] < meta.x_min + meta.n_cols * meta.cell_size &&
+                             input_y[i] > meta.y_min && input_y[i] <= meta.y_max();
+        if (on_grid) { input_row[i] = lsdtt::row_from_y(meta, input_y[i]); input_col[i] = lsdtt::col_from_x(meta, input_x[i]); }
+        if (!on_grid || !flow.in_bounds(input_row[i], input_col[i]) || !flow.is_valid_cell(input_row[i], input_col[i])) {
+            status[i] = "outside_dem";
+            detail[i] = "the point is not on a valid cell of the flow grid (was outside_flow_grid)";
+            continue;
+        }
+        lsdtt::lsdtt_input_point input;
+        input.status = lsdtt::lsdtt_point_input_status::success;
+        input.row = input_row[i]; input.col = input_col[i];
+        const auto snapped = lsdtt::snap_outlet_points(flow, {input}, snap_options).front();
+        if (snapped.status != lsdtt::lsdtt_snap_status::success) {
+            status[i] = "snap_failed";
+            detail[i] = "no channel pixel of >= " + std::to_string(channel_threshold_pixels) + " contributing pixels within "
+                      + std::to_string(snap_options.square_snap.max_search_radius_pixels) + " pixels ("
+                      + snap_options.snapping_method + "; was channel_not_found)";
+            continue;
+        }
         snapped_row[i] = snapped.snapped_row; snapped_col[i] = snapped.snapped_col; outlet_flat[i] = snapped.snapped_flat;
         contributing_pixels[i] = snapped.snapped_contributing_pixels; search_radius[i] = snapped.search_radius_pixels;
         snapped_x[i] = x_from_col(meta, snapped.snapped_col); snapped_y[i] = y_from_row(meta, snapped.snapped_row);
         const auto upslope = flow.upslope_nodes(snapped.snapped_flat);
         basin_pixels[i] = static_cast<std::uint64_t>(upslope.size());
         basin_area_m2[i] = static_cast<double>(upslope.size()) * meta.cell_size * meta.cell_size;
+        // A basin cut by the grid edge or nodata is missing part of its
+        // catchment: reported, not inverted (as lsdtt-cosmo-tool).
+        if (!keep_incomplete && !lsdtt::sample_basin_is_complete(flow, snapped.snapped_flat)) {
+            status[i] = "incomplete_basin";
+            detail[i] = "the basin reaches the grid edge or nodata";
+            continue;
+        }
         erosion_rate[i] = lsdtt::calculate_eff_erate_from_conc(measured, nuclide, muon_scheme,
             production_scaling.native(), topo_raster, snow_raster, self_raster, flow,
             snapped.snapped_flat, predicted_concentration[i]);
@@ -115,7 +152,7 @@ nb::object crn_invert_basin_erosion(
     }
 
     const auto assign = [&result](const char* name, const auto& values) { result.attr("__setitem__")(name, nb::cast(values)); };
-    assign("crn_status", status); assign("input_x", input_x); assign("input_y", input_y); assign("input_row", input_row); assign("input_col", input_col);
+    assign("crn_status", status); assign("crn_status_detail", detail); assign("input_x", input_x); assign("input_y", input_y); assign("input_row", input_row); assign("input_col", input_col);
     assign("snapped_row", snapped_row); assign("snapped_col", snapped_col); assign("snapped_x", snapped_x); assign("snapped_y", snapped_y); assign("outlet_flat", outlet_flat);
     assign("channel_contributing_pixels", contributing_pixels); assign("snap_radius_pixels", search_radius); assign("basin_pixels", basin_pixels); assign("basin_area_m2", basin_area_m2);
     assign("erosion_rate_g_cm2_yr", erosion_rate); assign("erosion_rate_mm_kyr", erosion_rate_mm_kyr); assign("predicted_concentration_atoms_g", predicted_concentration);
@@ -153,8 +190,8 @@ nb::object crn_pair_diagnostics(
     std::vector<int> n_brackets(n, 0);
 
     for (std::size_t i = 0; i < n; ++i) {
-        fast[i] = nb::cast<double>(fast_values[static_cast<int>(i)]);
-        slow[i] = nb::cast<double>(slow_values[static_cast<int>(i)]);
+        fast[i] = nb::cast<double>(fast_values.attr("iloc")[nb::int_(i)]);  // by position, whatever the index
+        slow[i] = nb::cast<double>(slow_values.attr("iloc")[nb::int_(i)]);
         if (!std::isfinite(fast[i]) || !std::isfinite(slow[i]) || fast[i] <= 0.0 || slow[i] <= 0.0) {
             status[i] = "invalid_concentration";
             continue;
@@ -201,14 +238,18 @@ void bind_cosmo_basin(nb::module_& module)
     module.def("crn_invert_basin_erosion", &crn_invert_basin_erosion,
         nb::arg("flow"), nb::arg("samples"), nb::arg("production_scaling"), nb::arg("concentration_column") = "concentration",
         nb::arg("nuclide") = "Be10", nb::arg("muon_scheme") = "BraucherBorchers", nb::arg("channel_threshold_pixels") = 1000,
-        nb::arg("snap_radius_pixels") = 25, nb::arg("topographic_shielding") = nb::none(), nb::arg("snow_shielding") = nb::none(),
+        nb::arg("snapping_method") = "reported_area", nb::arg("snap_max_search_radius_metres") = 300.0,
+        nb::arg("snap_radius_pixels") = nb::none(), nb::arg("keep_incomplete") = false,
+        nb::arg("topographic_shielding") = nb::none(), nb::arg("snow_shielding") = nb::none(),
         nb::arg("self_shielding") = nb::none(), nb::arg("rock_density_kg_m3") = 2650.0,
         R"doc(Invert basin-mean erosion rates from a point GeoDataFrame.
 
-Points are projected to the flow-grid CRS, snapped to the nearest D8 channel
-meeting ``channel_threshold_pixels``, then inverted with the native CAIRN
-solver over each snapped outlet's exact upslope pixel set. Failed rows remain
-in the returned GeoDataFrame and are identified by ``crn_status``.
+Points are projected to the flow-grid CRS, snapped to the channel network
+meeting ``channel_threshold_pixels`` exactly as ``lsdtt-cosmo-tool`` snaps them
+(the same routine and defaults), checked for basin completeness, then inverted
+with the native CAIRN solver over each snapped outlet's exact upslope pixel
+set. Failed rows remain in the returned GeoDataFrame and are identified by
+``crn_status`` and ``crn_status_detail``.
 
 Parameters
 ----------
@@ -230,8 +271,24 @@ muon_scheme : str, default="BraucherBorchers"
 channel_threshold_pixels : int, default=1000
     Samples snap to the nearest pixel with at least this many contributing
     pixels (positive).
-snap_radius_pixels : int, default=25
-    Largest snapping search radius (pixels, non-negative).
+snapping_method : str, default="reported_area"
+    As ``sample_basin_snapping_method`` in ``lsdtt-cosmo-tool``:
+    ``"reported_area"``, ``"expanding_square"``, ``"downstream"``,
+    ``"largest_area"`` or ``"none"``. The search starts at the sample's own
+    pixel. Samples have no reported area here, so ``"reported_area"`` is
+    ``"expanding_square"`` (the nearest channel pixel).
+snap_max_search_radius_metres : float, default=300.0
+    Snapping search radius in metres (``sample_basin_snap_max_search_radius_metres``),
+    converted to pixels with the cell size and rounded up.
+snap_radius_pixels : int or None, default=None
+    Deprecated: use ``snap_max_search_radius_metres``. When given, the radius
+    in pixels is used as it is, with a ``DeprecationWarning``.
+keep_incomplete : bool, default=False
+    As ``sample_basin_keep_incomplete``: invert a sample whose basin reaches
+    the grid edge or nodata. By default such a sample gets ``crn_status``
+    ``"incomplete_basin"`` and is not inverted, since part of its catchment
+    is outside the grid. Set True only when the grid is the whole problem,
+    as for a synthetic landscape sampled at its outlet.
 topographic_shielding : Raster or None, default=None
     Topographic shielding factor (dimensionless, 0-1; 1 = unshielded) on the
     same grid; None means 1 everywhere.
@@ -247,8 +304,10 @@ Returns
 -------
 geopandas.GeoDataFrame
     Copy of ``samples`` with columns ``crn_status`` (``"ok"``,
-    ``"invalid_geometry"``, ``"invalid_concentration"``,
-    ``"outside_flow_grid"`` or ``"channel_not_found"``), ``input_x``,
+    ``"invalid_geometry"``, ``"invalid_concentration"``, ``"outside_dem"``,
+    ``"snap_failed"`` or ``"incomplete_basin"``; ``"outside_dem"`` and
+    ``"snap_failed"`` were ``"outside_flow_grid"`` and ``"channel_not_found"``),
+    ``crn_status_detail`` (why, empty for ``"ok"``), ``input_x``,
     ``input_y``, ``input_row``, ``input_col``, ``snapped_row``,
     ``snapped_col``, ``snapped_x``, ``snapped_y``, ``outlet_flat``,
     ``channel_contributing_pixels``, ``snap_radius_pixels``,

@@ -249,12 +249,14 @@ static CrnBasinPrecompEmu precompute_basin_crn_emulator(
     pre.gamma_mu_lambda.assign(static_cast<std::size_t>(n) * 3, 0.0);
 
     // Pass 2: independent per pixel, so it parallelises the way the
-    // non-emulator precompute does.
-    double a_sp_total = 0.0;
+    // non-emulator precompute does.  The spallation term is stored per pixel
+    // and summed serially in pixel order afterwards: an OpenMP reduction adds
+    // the thread partials in whatever order the threads finish, so repeated
+    // identical inversions differed in the last bit (2026-12-12).
+    std::vector<double> a_sp(static_cast<std::size_t>(n), 0.0);
 #pragma omp parallel for schedule(static) default(none) \
     shared(n, valid, nc, p_data, ts_data, snow_d, self_d, pr_data, pre, \
-           nuclide, lsdn, emu) \
-    reduction(+:a_sp_total)
+           nuclide, lsdn, emu, a_sp)
     for (int i = 0; i < n; ++i)
     {
         const std::int64_t flat = valid[i];
@@ -271,7 +273,7 @@ static CrnBasinPrecompEmu precompute_basin_crn_emulator(
                 nuclide, static_cast<double>(pr_data(row, col)), lsdn,
                 emu.lsdn_slhl_reference);
 
-        a_sp_total += e.p0_spallation * total_shielding
+        a_sp[static_cast<std::size_t>(i)] = e.p0_spallation * total_shielding
                     * emu_pathway_weight(e.gamma_sp, d_top, d_bot);
         for (int k = 0; k < 3; ++k)
         {
@@ -284,6 +286,8 @@ static CrnBasinPrecompEmu precompute_basin_crn_emulator(
         }
     }
 
+    double a_sp_total = 0.0;
+    for (const double v : a_sp) a_sp_total += v;
     pre.a_sp_total = a_sp_total;
     pre.a_sp_mean  = (n > 0) ? a_sp_total / static_cast<double>(n) : 0.0;
     return pre;
@@ -362,13 +366,22 @@ static CrnBasinPrecomp precompute_basin_crn(
     const auto& self_d  = self_shield.get_data_array();
     const auto& self_m  = self_shield.get_mask_array();
 
-    double bsum0 = 0.0, bsum1 = 0.0, bsum2 = 0.0, bsum3 = 0.0;
+    // The four sums are taken over fixed blocks of pixels, each block summed
+    // serially in pixel order, and the block sums are then added in block
+    // order.  An OpenMP reduction adds the thread partials in whatever order
+    // the threads finish, so repeated identical inversions differed in the
+    // last bit (2026-12-12); this order depends on neither the thread count
+    // nor the timing.  A basin of up to kBlock pixels is summed exactly as a
+    // serial loop would sum it.
+    constexpr int kBlock = 4096;
+    const int n_blocks = (n + kBlock - 1) / kBlock;
+    std::vector<double> block_sums(static_cast<std::size_t>(n_blocks) * 4, 0.0);
     int n_pixels = 0;
 
 #pragma omp parallel default(none) \
-    shared(n, upslope, nc, p_data, p_mask, ts_data, ts_mask, \
-           snow_d, snow_m, self_d, self_m, nuclide, muon_scheme, pre) \
-    reduction(+:bsum0, bsum1, bsum2, bsum3, n_pixels)
+    shared(n, n_blocks, upslope, nc, p_data, p_mask, ts_data, ts_mask, \
+           snow_d, snow_m, self_d, self_m, nuclide, muon_scheme, pre, block_sums) \
+    reduction(+:n_pixels)
     {
         lsdtt_crn_parameters pristine;
         // Guarded: reset_scaling() deliberately throws for the emulator
@@ -378,58 +391,66 @@ static CrnBasinPrecomp precompute_basin_crn(
         lsdtt_crn_parameters params;
 
 #pragma omp for schedule(static)
-        for (int k = 0; k < n; ++k)
+        for (int b = 0; b < n_blocks; ++b)
         {
-            std::int64_t flat = upslope[k];
-            int row = static_cast<int>(flat / nc);
-            int col = static_cast<int>(flat % nc);
-
-            if (!p_mask(row, col) || !ts_mask(row, col) ||
-                !snow_m(row, col) || !self_m(row, col))
-                continue;
-
-            double shielding = static_cast<double>(p_data(row, col)) *
-                               static_cast<double>(ts_data(row, col));
-            double d_snow = static_cast<double>(snow_d(row, col));
-            double d_self = static_cast<double>(self_d(row, col));
-            double d_top  = d_snow;
-            double d_bot  = d_snow + d_self;
-
-            params = pristine;
-            params.scale_F_values(shielding, nuclide);
-
-            double F[4];
-            for (int j = 0; j < 4; ++j)
-                F[j] = nuclide == "Al26" ? params.get_F_26Al(j) :
-                       nuclide == "C14"  ? params.get_F_14C(j)  : params.get_F_10Be(j);
-
-            // Per-pathway depth weights
-            double W[4];
-            if (d_top == d_bot)
+            double bsum0 = 0.0, bsum1 = 0.0, bsum2 = 0.0, bsum3 = 0.0;
+            const int k_end = std::min(n, (b + 1) * kBlock);
+            for (int k = b * kBlock; k < k_end; ++k)
             {
+                std::int64_t flat = upslope[k];
+                int row = static_cast<int>(flat / nc);
+                int col = static_cast<int>(flat % nc);
+
+                if (!p_mask(row, col) || !ts_mask(row, col) ||
+                    !snow_m(row, col) || !self_m(row, col))
+                    continue;
+
+                double shielding = static_cast<double>(p_data(row, col)) *
+                                   static_cast<double>(ts_data(row, col));
+                double d_snow = static_cast<double>(snow_d(row, col));
+                double d_self = static_cast<double>(self_d(row, col));
+                double d_top  = d_snow;
+                double d_bot  = d_snow + d_self;
+
+                params = pristine;
+                params.scale_F_values(shielding, nuclide);
+
+                double F[4];
                 for (int j = 0; j < 4; ++j)
-                    W[j] = pre.Gamma[j] * std::exp(-d_top / pre.Gamma[j]);
-            }
-            else
-            {
-                double inv_dself = 1.0 / (d_bot - d_top);
-                for (int j = 0; j < 4; ++j)
+                    F[j] = nuclide == "Al26" ? params.get_F_26Al(j) :
+                           nuclide == "C14"  ? params.get_F_14C(j)  : params.get_F_10Be(j);
+
+                // Per-pathway depth weights
+                double W[4];
+                if (d_top == d_bot)
                 {
-                    double G = pre.Gamma[j];
-                    W[j] = G * G * (std::exp(-d_top / G) - std::exp(-d_bot / G)) * inv_dself;
+                    for (int j = 0; j < 4; ++j)
+                        W[j] = pre.Gamma[j] * std::exp(-d_top / pre.Gamma[j]);
                 }
-            }
+                else
+                {
+                    double inv_dself = 1.0 / (d_bot - d_top);
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        double G = pre.Gamma[j];
+                        W[j] = G * G * (std::exp(-d_top / G) - std::exp(-d_bot / G)) * inv_dself;
+                    }
+                }
 
-            bsum0 += F[0] * W[0];
-            bsum1 += F[1] * W[1];
-            bsum2 += F[2] * W[2];
-            bsum3 += F[3] * W[3];
-            ++n_pixels;
+                bsum0 += F[0] * W[0];
+                bsum1 += F[1] * W[1];
+                bsum2 += F[2] * W[2];
+                bsum3 += F[3] * W[3];
+                ++n_pixels;
+            }
+            double* out = &block_sums[static_cast<std::size_t>(b) * 4];
+            out[0] = bsum0; out[1] = bsum1; out[2] = bsum2; out[3] = bsum3;
         }
     } // end omp parallel
 
-    pre.Bsum[0] = bsum0; pre.Bsum[1] = bsum1;
-    pre.Bsum[2] = bsum2; pre.Bsum[3] = bsum3;
+    for (int b = 0; b < n_blocks; ++b)
+        for (int j = 0; j < 4; ++j)
+            pre.Bsum[j] += block_sums[static_cast<std::size_t>(b) * 4 + j];
     pre.n_pixels = n_pixels;
     return pre;
 }

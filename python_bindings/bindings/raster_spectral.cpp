@@ -192,6 +192,42 @@ cycles per metre and wavelengths are in metres.
         })
         .def_prop_ro("rollover_beta", [](const SpectralResult& result) { return result.native().rollover_beta; })
         .def_prop_ro("sub_rollover_beta", [](const SpectralResult& result) { return result.native().sub_rollover_beta; })
+        .def_prop_ro("sub_rollover_beta_source", [](const SpectralResult& result) {
+            return std::string(lsdtt::spectral_sub_rollover_beta_source_name(result.native().sub_rollover_beta_source));
+        }, "Where ``sub_rollover_beta`` came from: ``'sub_rollover_fit'`` (a measured fit), or the fallbacks ``'rollover_beta'`` or ``'default_value'``.")
+        .def("slope_in_wavelength_band", [](const SpectralResult& result, double min_wavelength_metres, double max_wavelength_metres) {
+            lsdtt::validate_spectral_slope_band(min_wavelength_metres, max_wavelength_metres);
+            const auto f = lsdtt::fit_spectral_slope_in_wavelength_band(result.native().binned, min_wavelength_metres, max_wavelength_metres);
+            nb::dict d;
+            d["min_wavelength_metres"] = f.min_wavelength_metres; d["max_wavelength_metres"] = f.max_wavelength_metres;
+            d["n_bins"] = f.n_bins;
+            d["min_frequency_used"] = f.min_frequency_used; d["max_frequency_used"] = f.max_frequency_used;
+            d["min_wavelength_used"] = f.min_wavelength_used; d["max_wavelength_used"] = f.max_wavelength_used;
+            d["beta"] = f.beta; d["beta_standard_error"] = f.beta_standard_error; d["r_squared"] = f.r_squared;
+            d["hurst_exponent"] = f.hurst_exponent; d["fractal_dimension"] = f.fractal_dimension;
+            return d;
+        }, nb::arg("min_wavelength_metres"), nb::arg("max_wavelength_metres"), R"doc(Fit the spectral slope over a wavelength band.
+
+The fit of ``lsdtt-spectral-analysis`` ``spectral_slope_min_wavelength_metres``
+and ``spectral_slope_max_wavelength_metres``: beta = -(slope of log10 PSD
+against log10 frequency) over the bins of the log-binned observed spectrum
+whose wavelength lies in [min, max], ends included. Use it to compare the
+spectral slope with the Hölder exponent over the same scales.
+
+Parameters
+----------
+min_wavelength_metres, max_wavelength_metres : float
+    The band (m); both > 0 and min < max.
+
+Returns
+-------
+dict
+    ``beta``, ``beta_standard_error``, ``r_squared``, ``n_bins``, the
+    frequency and wavelength range of the bins used, and
+    ``hurst_exponent`` = (beta - 2) / 2 and ``fractal_dimension`` = 3 - H
+    (meaningful for a self-affine surface, 2 < beta < 4). Fewer than 3 bins
+    gives NaN values.
+)doc")
         .def_prop_ro("binned", [](const SpectralResult& result) {
             const auto& binned = result.native().binned;
             nb::dict output;

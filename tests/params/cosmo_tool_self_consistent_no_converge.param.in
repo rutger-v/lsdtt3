@@ -8,5 +8,7 @@ nuclide: Be10
 scaling_scheme: lsdn
 threshold_contributing_pixels: 2
 sample_snap_max_search_radius_pixels: 3
+# The synthetic DEM is the whole problem; its samples sit at the DEM outlet on the edge.
+sample_basin_keep_incomplete: true
 self_consistent_age: true
 self_consistent_age_max_iter: 1

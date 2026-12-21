@@ -1,0 +1,11 @@
+# holder_n_window_scales (6) more than the distinct radii from 1 to 5.
+# Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: holderbad
+
+write_output_format: gtiff
+run_holder_exponent: true
+holder_max_window_radius_pixels: 5
+holder_n_window_scales: 6

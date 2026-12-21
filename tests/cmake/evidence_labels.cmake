@@ -192,6 +192,8 @@ foreach(_t IN ITEMS line polygon footprint back)
     lsdtt_evidence(smoke_raster_preprocessing_rotate_${_t} system smoke characterisation)
 endforeach()
 lsdtt_evidence(smoke_basin_extraction_outlets_off_network system smoke characterisation)
+lsdtt_evidence(smoke_ridgeline_outlets_expanding_square system smoke characterisation)
+lsdtt_evidence(smoke_channel_network_analysis_outlets_downstream system smoke characterisation)
 
 # Interior nodata and min_elevation: counts follow from the fixture.
 lsdtt_evidence(smoke_interior_nodata_fill_drainage_analysis system smoke property exact_solution)
@@ -200,6 +202,23 @@ lsdtt_evidence(smoke_interior_nodata_edge_not_filled_drainage_analysis system sm
 lsdtt_evidence(smoke_interior_nodata_fill_preprocessing system smoke property exact_solution)
 lsdtt_evidence(smoke_nodata_min_elevation_negative_preprocessing system smoke exact_solution)  # 7 cells, min -79
 lsdtt_evidence(smoke_nodata_edge_unfilled system smoke exact_solution)
+# fill_voids: analytic fills, refusals, and fill_interior_nodata hashes pinned
+# from the code before the CG was templated.
+lsdtt_evidence(unit_void_fill unit exact_solution property metamorphic negative characterisation)
+lsdtt_evidence(perf_void_fill_solver unit performance)
+# The void-fill stage of fetch-raster and raster-preprocessing.
+lsdtt_evidence(unit_raster_fetch_void_fill unit exact_solution property negative)
+lsdtt_evidence(network_raster_fetch_void_fill unit smoke)  # measurements reported, not asserted
+lsdtt_evidence(smoke_raster_preprocessing_void_fill_delta system smoke exact_solution)
+lsdtt_evidence(smoke_raster_preprocessing_void_fill_scope_all system smoke property)
+lsdtt_evidence(failure_raster_preprocessing_void_fill_no_secondary system negative)
+lsdtt_evidence(smoke_raster_preprocessing_sea_mask_nodata_filled system smoke exact_solution)  # 1564/1600
+lsdtt_evidence(failure_nodata_fill_delta_drainage_analysis system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_outlets system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_sea_missing system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_min_elevation_warning system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_bad_scope system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_off_by_default system negative)
 
 # True-north bearings on planes dipping to a known azimuth.
 lsdtt_evidence(smoke_surface_metrics_true_north_frame system smoke exact_solution)  # 200
@@ -236,6 +255,14 @@ lsdtt_evidence(smoke_slope_area system smoke characterisation metamorphic)
 lsdtt_evidence(smoke_slope_area_d8 system smoke characterisation)
 lsdtt_evidence(smoke_slope_area_no_flowinfo system smoke characterisation metamorphic)    # same row, flowinfo off
 lsdtt_evidence(smoke_slope_area_clip system smoke characterisation)
+lsdtt_evidence(smoke_slope_area_lindsay2016 system smoke)
+lsdtt_evidence(smoke_slope_area_d8_flow_path system smoke)
+lsdtt_evidence(smoke_slope_area_low_concavity system smoke characterisation)
+lsdtt_evidence(smoke_slope_area_fill_only system smoke characterisation metamorphic)  # same polyfit raster as the carve run
+lsdtt_evidence(smoke_slope_area_reproduce_dinf system smoke characterisation)    # pinned outputs, ridgeline paper
+lsdtt_evidence(smoke_slope_area_reproduce_d8 system smoke characterisation)    # pinned outputs, ridgeline paper
+lsdtt_evidence(smoke_slope_area_reproduce_dinf_clip system smoke characterisation)    # pinned outputs, ridgeline paper
+lsdtt_evidence(smoke_slope_area_reproduce_d8_clip system smoke characterisation)    # pinned outputs, ridgeline paper
 lsdtt_evidence(smoke_outlet_matching_identity system smoke property characterisation metamorphic)
 lsdtt_evidence(smoke_outlet_matching_resampled system smoke characterisation)
 lsdtt_evidence(smoke_outlet_matching_edge_only system smoke characterisation)
@@ -258,6 +285,14 @@ lsdtt_evidence(rigorous_channel_network_analysis_bearing_statistics_reference sy
 lsdtt_evidence(rigorous_channel_network_analysis_bearing_statistics_region system smoke exact_solution)     # W1 = 0
 # The fixture's shift is (4, -3, 0.5) m; the test pins the recovered dx=4.01.
 lsdtt_evidence(smoke_raster_calculator_coregistration system smoke characterisation)
+lsdtt_evidence(unit_raster_calculator_alignment unit exact_solution property negative)
+lsdtt_evidence(smoke_raster_calculator_half_pixel system exact_solution)
+lsdtt_evidence(smoke_raster_calculator_non_square system exact_solution)
+lsdtt_evidence(smoke_raster_calculator_vertical_units system exact_solution)
+lsdtt_evidence(smoke_raster_calculator_metric_grid system exact_solution)
+lsdtt_evidence(failure_raster_calculator_geographic_coreg system smoke negative)
+lsdtt_evidence(failure_raster_calculator_one_datum system smoke negative)
+lsdtt_evidence(failure_raster_calculator_no_overlap system smoke negative)
 
 # lsdtt-divide-migration: divide counts follow from the three-valley topology.
 lsdtt_evidence(smoke_divide_migration_no_clusters system smoke exact_solution characterisation)
@@ -299,6 +334,18 @@ lsdtt_evidence(unit_channel_nearest_point_snap unit exact_solution property)  # 
 lsdtt_evidence(unit_chi_knickpoints unit exact_solution)  # hand-built fit, known k_sn / areas
 lsdtt_evidence(unit_chi_split_hierarchy unit exact_solution property)  # synthetic channels: reach change ranks first, one knickzone
 lsdtt_evidence(unit_chi_step_changes unit exact_solution)  # hand-computed step reaches and step-aware fits on synthetic paths and networks
+lsdtt_evidence(unit_chi_steady_state unit exact_solution property)  # synthetic steady-state networks at a known m/n
+lsdtt_evidence(unit_chi_sample_basins unit exact_solution property negative)  # V valley: areas 21 (60 - c) px, nesting chain
+lsdtt_evidence(unit_chi_sample_basin_dams unit exact_solution negative)  # V and T valleys: storage depth and dammed area by hand
+lsdtt_evidence(smoke_chi_analysis_sample_basin_dams system smoke exact_solution)
+lsdtt_evidence(unit_sample_basin_characterisation unit characterisation exact_solution)  # S0 frozen rows + V-valley min-radius facts
+lsdtt_evidence(smoke_chi_analysis_sample_basins system smoke)
+lsdtt_evidence(rigorous_chi_sample_basins_cli system exact_solution)  # V valley: statuses, areas, next downstream
+foreach(_k old_keys new_keys lithology_old_keys lithology_new_keys)
+    lsdtt_evidence(smoke_chi_sample_basin_pin_${_k} system smoke)
+    # Byte comparison with outputs of the binary before the sample-basin refactor.
+    lsdtt_evidence(rigorous_chi_sample_basin_pin_${_k} system characterisation)
+endforeach()
 lsdtt_evidence(smoke_chi_tributaries_knickpoints system smoke characterisation)
 lsdtt_evidence(smoke_chi_step_changes system smoke)
 lsdtt_evidence(smoke_chi_lithology_ksn system smoke exact_solution)  # 9600 px per unit, k_sn 20 / 5 bins
@@ -455,6 +502,14 @@ lsdtt_evidence(smoke_flat_resolution_real_terrain_routing system smoke property)
 # network_* CLI runs: the harness flags give smoke and the size/minimum checks.
 # network_raster_fetch is a C++ driver calling the fetch routines in process.
 lsdtt_evidence(network_raster_fetch unit smoke property metamorphic characterisation)
+# network_raster_fetch_source_links runs the CLI's run_source_link_check: every
+# source's probe returns the body its endpoint serves.
+lsdtt_evidence(network_raster_fetch_source_links system smoke property)
+# The same for lsdtt-fetch-lithology (Macrostrat tiles + API), -erosion-rates
+# (OCTOPUS WFS) and -river-lines (OS Downloads API).
+lsdtt_evidence(network_fetch_lithology_source_links system smoke property)
+lsdtt_evidence(network_fetch_erosion_rates_source_links system smoke property)
+lsdtt_evidence(network_fetch_river_lines_source_links system smoke property)
 
 # Configure, banners, conventions, packaging
 lsdtt_evidence(configure_contract_native_default system conformance)
@@ -488,6 +543,9 @@ lsdtt_evidence(unit_internal_drainage unit exact_solution property negative)
 lsdtt_evidence(unit_internal_drainage_detect unit exact_solution metamorphic)
 lsdtt_evidence(unit_drainage_injection_weights unit characterisation)  # removed loops kept verbatim
 lsdtt_evidence(unit_boundary_conditions unit characterisation)
+lsdtt_evidence(unit_raster_nested_extrema_brute_force unit differential)  # brute-force window reference
+lsdtt_evidence(unit_raster_nested_extrema_thread_invariance unit metamorphic)
+lsdtt_evidence(unit_raster_nested_extrema_invalid_input unit negative)
 lsdtt_evidence(unit_junction_graph_orders unit characterisation)
 foreach(_t IN ITEMS circular summaries comparisons junction_angles trellis grouping)
     lsdtt_evidence(unit_channel_bearing_statistics_${_t} unit exact_solution)
@@ -549,6 +607,86 @@ foreach(_t IN ITEMS align bearings edges)
     lsdtt_evidence(unit_spectral_analysis_significant_2d_${_t} unit exact_solution)
 endforeach()
 lsdtt_evidence(unit_spectral_analysis_significant_2d_seed unit metamorphic)
+# Hölder exponent. Every mode except fbm also checks each cell against a
+# brute-force window reference written in the driver (differential).
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_radii unit exact_solution property negative)
+lsdtt_evidence(unit_flow_d8_imposed_round_trip unit metamorphic)  # imposed = steepest-descent graph
+lsdtt_evidence(unit_channel_tokunaga_perfect_tree unit exact_solution negative)  # known a, c by construction
+lsdtt_evidence(unit_channel_tokunaga_dem_network unit differential property)  # independent recount + basin brute force
+lsdtt_evidence(unit_channel_tokunaga_poisson_glm unit exact_solution negative)  # closed-form two-group MLE
+lsdtt_evidence(unit_channel_tokunaga_offsets unit exact_solution negative)  # hand mean / pooled T_k
+lsdtt_evidence(smoke_synthetic_networks_flow_direction system smoke property)  # every land cell coded
+lsdtt_evidence(smoke_channel_network_analysis_imposed_ocn system smoke characterisation property)  # order table pinned; no incomplete basins with closed edges
+foreach(_t IN ITEMS bad_code cycle wrong_grid)
+    lsdtt_evidence(failure_channel_network_analysis_d8_${_t} system negative)
+endforeach()
+lsdtt_evidence(unit_flow_d8_imposed_rules unit exact_solution negative)  # hand grids
+lsdtt_evidence(unit_flow_d8_imposed_converter unit exact_solution negative)  # literal code table
+lsdtt_evidence(unit_flow_d8_imposed_ocn_graph unit metamorphic property)  # OCN receivers reproduced exactly
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_metres_radii unit exact_solution metamorphic differential negative)  # worked radii; metres = pixel radii; explicit radii vs brute force
+foreach(_t IN ITEMS plane cusp step parabola_ridge)
+    lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit exact_solution differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_fbm unit characterisation)  # measured band, 20 seeds
+foreach(_t IN ITEMS threads nodata affine fit_paths)
+    lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit metamorphic differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_edges unit exact_solution differential)
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_step_r2_degenerate unit exact_solution)  # r^2 = 1 on zero-variance fits
+lsdtt_evidence(smoke_spectral_analysis_holder_exponent system smoke property)  # alpha count = edge rule
+lsdtt_evidence(smoke_spectral_analysis_holder_only system smoke property)  # spectral outputs absent, same alpha counts
+lsdtt_evidence(smoke_spectral_analysis_holder_metres system smoke exact_solution property)  # radii worked from the metres; alpha count = edge rule
+foreach(_t IN ITEMS metres_with_pixels metres_too_few_radii)
+    lsdtt_evidence(failure_spectral_analysis_holder_${_t} system negative)
+endforeach()
+lsdtt_evidence(smoke_basin_stats_holder_hypsometry system smoke property)  # columns, valid/invalid basin counts, invalid-row reason
+lsdtt_evidence(smoke_basin_stats_holder_hypsometry_metres system smoke exact_solution)  # radii worked from the metres
+foreach(_t IN ITEMS metres_one_set metres_with_pixels metres_too_few_radii bad_normalisation_off)
+    lsdtt_evidence(failure_basin_stats_holder_${_t} system negative)
+endforeach()
+lsdtt_evidence(failure_spectral_analysis_no_analysis system negative)
+lsdtt_evidence(failure_spectral_analysis_band_without_spectrum system negative)
+# Hölder second-difference estimator: every mode except fbm also checks each
+# cell against a brute-force second-difference reference (differential).
+foreach(_t IN ITEMS plane parabola cusp ridge hillslope)
+    lsdtt_evidence(unit_spectral_analysis_holder_second_difference_${_t} unit exact_solution differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_second_difference_fbm unit characterisation)  # measured band, 20 seeds
+foreach(_t IN ITEMS threads nodata affine fit_paths)
+    lsdtt_evidence(unit_spectral_analysis_holder_second_difference_${_t} unit metamorphic differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_second_difference_below_floor_oscillation unit metamorphic differential negative)
+lsdtt_evidence(smoke_spectral_analysis_holder_second_difference system smoke property)  # alpha / planar counts
+# Hölder-conditioned hypsometry (WP B1). Expected values are worked out in the
+# driver from the definitions (long double, stable sort, integer band edges).
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_moments unit exact_solution differential)  # hand values + long double two-pass
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_bands unit exact_solution differential negative)  # hand cases + stable-sort reference
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_histogram2d unit exact_solution property negative)
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_identity unit property differential)  # sum n_b mean_b / N = I; per-band reference
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_basin_stats unit metamorphic)  # I_hyp = basin-stats HI on the same cells
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_cell_list unit metamorphic exact_solution negative)  # list = mask form; 59/60-cell boundary
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_basin_holder unit metamorphic property negative)  # basin record = mask form; direct counts
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_independent unit property)  # theta, sigma_r within derived sampling bands
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_monotone unit exact_solution)  # theta from the construction
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_determinism unit metamorphic)  # threads, repeats, z + c
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_ties unit exact_solution differential)  # tie rule, single-value bands
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_include unit metamorphic exact_solution negative)  # mask = compaction; counts; throws
+foreach(_t IN ITEMS oscillation second_difference)
+    lsdtt_evidence(smoke_spectral_analysis_holder_hypsometry_${_t} system smoke property)  # cell / band / row counts from the edge rule
+endforeach()
+foreach(_t IN ITEMS no_exponent bad_normalisation percentiles_reversed percentile_above_100
+                    percentile_negative negative_bands)
+    lsdtt_evidence(failure_spectral_analysis_holder_hypsometry_${_t} system negative)
+endforeach()
+# Spectral slope -> H, D_f and the wavelength-band slope fit (WP A5).
+foreach(_t IN ITEMS formulas exact)
+    lsdtt_evidence(unit_spectral_analysis_slope_band_${_t} unit exact_solution)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_slope_band_validation unit negative)
+lsdtt_evidence(unit_spectral_analysis_slope_band_fbm unit characterisation)  # measured band, 20 seeds
+lsdtt_evidence(unit_spectral_analysis_slope_band_threads unit metamorphic)
+lsdtt_evidence(smoke_spectral_analysis_slope_band system smoke characterisation)  # n_bins pinned
+lsdtt_evidence(smoke_spectral_analysis_slope_band_few_bins system smoke property)  # < 3 bins -> NaN, run completes
 lsdtt_evidence(unit_vertical_units unit exact_solution property negative)
 # Consolidation characterisation: the removed copies kept verbatim.
 foreach(_t IN ITEMS raster_cell_predicates raster_sampling grid_neighbours
@@ -556,7 +694,46 @@ foreach(_t IN ITEMS raster_cell_predicates raster_sampling grid_neighbours
                     order_statistics)
     lsdtt_evidence(unit_${_t} unit characterisation)
 endforeach()
-lsdtt_evidence(unit_raster_vectorise_polygons unit exact_solution)
+lsdtt_evidence(unit_slope_area_log_binned_quantiles unit characterisation exact_solution)  # bit-identical to lsdtt-slope-area's removed make_bins (kept verbatim); hand cases
+lsdtt_evidence(unit_uniform_combination_cdfs unit exact_solution differential property negative)  # closed-form identities; defining integrals by quadrature, Monte Carlo and the SINMAP manual's piecewise product CDF inside the test; monotone in [0, 1]; bad bounds throw
+lsdtt_evidence(unit_equal_density_sampling unit exact_solution property negative)  # CDF levels k/(n-1), closed-form means and probabilities; weights sum to 1; bad arguments throw
+lsdtt_evidence(unit_slope_stability_sinmap unit exact_solution differential property metamorphic negative)  # SINMAP equations and analytic surfaces (plane, cone, bowl); Monte Carlo of P(FS>1) in the test; SI/P ends, monotone in a; 1 vs 4 threads; bad parameters and missing region ids throw
+lsdtt_evidence(unit_slope_stability_rupture unit exact_solution differential property metamorphic negative)  # scaLr eq. 3 minimum by closed form vs Brent + dense search in the test; plane and parabola profiles; Fig. 4 trends; 1 vs 4 threads; bad parameters and region ids throw; pseudo-static F against the stresses, its closed-form optimum against a dense search, k = 0 bit-identical
+lsdtt_evidence(unit_slope_stability_rupture_probability unit exact_solution property metamorphic negative)  # Pf from equal-density c, mu samples vs exact P(F* <= 1) on a plane (uniform by quadrature over c*(mu); truncated normal by erf at mu*) within the trapezoid bound; one-sample limit = deterministic bit for bit; water table monotone; regions; 1 vs 4 threads; bad weights throw
+lsdtt_evidence(unit_slope_stability_slip_surface unit exact_solution property metamorphic)  # slices: slope-parallel base = finite-length closed form (ordinary, Bishop, dry, wet); plane_integrated = scaLr with doubled cohesion term; circles converge to Gauss-Legendre arc integrals at 2nd order; Bishop >= ordinary; circular <= plane; guards; L-path sinuosity; depth trends; seeded >= full; 1 vs 4 threads; envelope and catalogue volumes; fixed-surface Pf
+lsdtt_evidence(unit_slope_stability_slip_compound unit exact_solution property metamorphic negative)  # Rankine-scarp two-plane wedge and bilinear ordinary F in closed form; psi->90 limits; bilinear planar limit (4 methods) and search <= plane; Janbu infinite slope + f0 on circles; Spencer vs infinite slope, Bishop, Janbu; structural daylight triangle closed form and search minimum; threads; one-sample Pf; bilinear+rankine refused
+lsdtt_evidence(unit_slope_stability_columns unit exact_solution property metamorphic)  # Hovland/Xie column = infinite slope; area = r.slope.stability form; apparent dip; ellipsoid surface residual + gradient; buried-ellipsoid volume convergence; threads; cover F; envelope/catalogue volumes; truncation; seeded vs random (measured); one-sample and linear Pf; cover Pf
+lsdtt_evidence(unit_slope_stability_catalogue unit exact_solution property negative)  # grouping rules on hand-built rupture results; rectangle statistics in closed form; catalogue invariants through the pipeline; bad option throws
+lsdtt_evidence(unit_slope_stability_groundwater_dupuit unit exact_solution differential property negative)  # Dupuit mound/divide, kinematic plane = SINMAP wetness, exponential = TOPMODEL relation, linear decay; RK4 of the update ODE in the test; exact water budget; bad parameters throw
+lsdtt_evidence(unit_hillslope_channel_tagging unit exact_solution differential metamorphic property negative)  # V-valleys and hand-built D8 paths in closed form; ridge vs brute-force search of each group in the test; channel link and HAND = the existing routines; bounds and no rise downslope; bad options throw
+lsdtt_evidence(unit_slope_stability_dem_change unit exact_solution property negative)  # ... ; inventory match: one-to-many, many-to-one, unmatched, unmapped, gain, overlap, nodata, refusals
+lsdtt_evidence(smoke_slope_stability_dem_change system exact_solution)
+lsdtt_evidence(smoke_slope_stability_dem_change_exclusion_polygons system exact_solution)
+lsdtt_evidence(smoke_slope_stability_dem_change_inventory system exact_solution)
+lsdtt_evidence(failure_slope_stability_dem_change_no_difference system smoke negative)
+lsdtt_evidence(failure_slope_stability_dem_change_bad_sign system smoke negative)
+lsdtt_evidence(unit_slope_stability_hazard_area unit exact_solution differential property negative)  # Milledge et al. (2019) Fig. 2 (two figure cells corrected to eqs. 6-9); exact profile; MFD accumulation limit; conservation; monotonic thresholds; Ah = 0 vs brute-force reachability; bad options throw
+lsdtt_evidence(unit_slope_stability_scar_drape unit exact_solution metamorphic property negative)  # pit in a planar slope restored exactly; Poisson square centre -0.0736713 s L^2 at two grid spacings; cloth never below ground; overlap, edge, nodata; GeoPackage polygons read back; bad options and missing field refused; rim_plane / rim_quadric exact on plane and bowl (membrane too deep); Monte Carlo sigma = analytic LS-plane variance; correlated error cancels; noise bias > 0; threads; buffer spread
+lsdtt_evidence(smoke_slope_stability_scar_drape system exact_solution)
+lsdtt_evidence(smoke_slope_stability_scar_drape_quadric system exact_solution)
+lsdtt_evidence(smoke_slope_stability_scar_drape_reference_error system exact_solution)
+lsdtt_evidence(failure_slope_stability_scar_drape_bad_quadric system smoke negative)
+lsdtt_evidence(failure_slope_stability_scar_drape_no_sigma system smoke negative)
+lsdtt_evidence(smoke_slope_stability_hazard_area system exact_solution)
+lsdtt_evidence(failure_slope_stability_hazard_area_bad_slopes system smoke negative)
+lsdtt_evidence(smoke_slope_stability_rupture_pga system smoke)
+lsdtt_evidence(failure_slope_stability_rupture_pga_with_water system smoke negative)
+lsdtt_evidence(smoke_hillslope_channel_tagging system smoke)
+lsdtt_evidence(smoke_hillslope_channel_tagging_aspect_ray system smoke)
+lsdtt_evidence(smoke_hillslope_channel_tagging_tags system smoke)
+lsdtt_evidence(failure_hillslope_channel_tagging_no_baselevel system smoke negative)
+lsdtt_evidence(failure_hillslope_channel_tagging_ray_grouping system smoke negative)
+lsdtt_evidence(failure_hillslope_channel_tagging_missing_column system smoke negative)
+lsdtt_evidence(unit_brent_minimiser unit exact_solution differential negative)  # known minima and the scaLr closed-form depth; 2e6-point grid search inside the test; bad arguments throw
+lsdtt_evidence(unit_power_law_tail_fit unit property negative)  # Clauset MLE + KS x_min on samples from known continuous and discrete power laws and a lognormal body with a tail; binned density integrates to 1; slope tracks -alpha; too few values invalid
+lsdtt_evidence(unit_scaling_fit unit exact_solution property negative)  # exact recovery of y = alpha x^gamma; OLS attenuated by lambda and RMA by sqrt(lambda) with error in x (Monte Carlo); OLS unbiased with error in y; SE matches replicate spread; bootstrap coverage ~95 %; dropped pairs and refusals
+lsdtt_evidence(unit_slope_area_d8_flow_path_gradient unit exact_solution negative metamorphic)  # plane gradients exact; refusals; threads 1 = 4
+lsdtt_evidence(unit_raster_vectorise_polygons unit exact_solution negative)
 lsdtt_evidence(unit_raster_resampling unit exact_solution property)
 lsdtt_evidence(unit_raster_hierarchy unit exact_solution)  # dyadic layout and activation cases
 lsdtt_evidence(unit_raster_jenks_classification unit exact_solution property negative)
@@ -588,6 +765,12 @@ lsdtt_evidence(rigorous_lem_erodibility_analytic unit exact_solution)
 lsdtt_evidence(unit_lem_timestep unit property)
 lsdtt_evidence(unit_lem_channel_coupling unit property)
 lsdtt_evidence(unit_lem_forcing_history unit exact_solution)
+lsdtt_evidence(unit_lem_uplift unit exact_solution)
+lsdtt_evidence(unit_hillslope_source_coupling unit exact_solution)
+lsdtt_evidence(unit_lem_flux_limiters unit exact_solution property)
+lsdtt_evidence(unit_lem_stream_power_tvd unit exact_solution metamorphic)
+lsdtt_evidence(rigorous_lem_stream_power_tvd_network unit exact_solution metamorphic)
+lsdtt_evidence(unit_hillslope_explicit_fv_rkl2 unit exact_solution)
 lsdtt_evidence(unit_lem_lithology_erodibility unit exact_solution negative)
 lsdtt_evidence(unit_thread_count_invariance unit metamorphic property)
 lsdtt_evidence(unit_hillslope_implicit unit exact_solution metamorphic property)        # locked
@@ -608,10 +791,10 @@ lsdtt_evidence(unit_hillslope_peclet unit property exact_solution)
 # Writes reference fields; asserts convergence, translation invariance of the
 # periodic case, the uplift volume and slope-ratio bounds (no stored field is
 # compared).
-lsdtt_evidence(unit_cellular_hillslope_references unit metamorphic exact_solution property)  # locked
-lsdtt_evidence(unit_cellular_hillslope_constitutive unit property exact_solution)
-lsdtt_evidence(unit_cellular_hillslope_solver unit metamorphic property)                # locked
-lsdtt_evidence(unit_cellular_hillslope_common_limit unit metamorphic)                  # locked
+lsdtt_evidence(unit_explicit_fv_hillslope_references unit metamorphic exact_solution property)  # locked
+lsdtt_evidence(unit_explicit_fv_hillslope_constitutive unit property exact_solution)
+lsdtt_evidence(unit_explicit_fv_hillslope_solver unit metamorphic property)                # locked
+lsdtt_evidence(unit_explicit_fv_hillslope_common_limit unit metamorphic)                  # locked
 lsdtt_evidence(unit_hillslope_particle_io unit property)  # write/read round trip
 lsdtt_evidence(unit_landscape_equilibration unit property)
 # C1/C2 inequalities; C3 outputs unmoved by a threshold; C6 conventions agree.
@@ -627,6 +810,51 @@ lsdtt_evidence(unit_cosmo_units unit characterisation exact_solution)   # locked
 lsdtt_evidence(unit_cosmo_ratio unit characterisation property)
 lsdtt_evidence(unit_cosmo_lsdn_grid_lookup unit characterisation)       # old bilinear_regular verbatim
 lsdtt_evidence(unit_cosmo_raster_axis_order unit metamorphic)
+lsdtt_evidence(unit_cosmo_inversion_determinism unit metamorphic)   # thread count
+lsdtt_evidence(unit_cosmo_storage_detectability unit metamorphic exact_solution property negative)
+lsdtt_evidence(unit_cosmo_storage_stratigraphy unit exact_solution property metamorphic negative)
+lsdtt_evidence(unit_cosmo_storage_network unit metamorphic property)
+lsdtt_evidence(unit_cosmo_storage_reach_capacity unit exact_solution metamorphic property negative)
+lsdtt_evidence(unit_cosmo_storage_active_layer unit exact_solution metamorphic property characterisation negative)
+lsdtt_evidence(unit_cosmo_storage_scenario unit metamorphic property characterisation)
+lsdtt_evidence(unit_cosmo_storage_well_mixed unit exact_solution property negative)
+lsdtt_evidence(unit_cosmo_site_crn_path unit negative)
+lsdtt_evidence(unit_cosmo_storage_grain_history unit exact_solution property negative)
+lsdtt_evidence(unit_sensitivity_design unit exact_solution property negative)
+lsdtt_evidence(unit_cosmo_storage_attribution unit exact_solution property negative)
+lsdtt_evidence(unit_cosmo_storage_grain_history_cli system property)
+lsdtt_evidence(smoke_cosmo_storage_grain_history_sedres system smoke)
+lsdtt_evidence(smoke_cosmo_storage_grain_history_forward system smoke)
+lsdtt_evidence(unit_cosmo_storage_hollow unit exact_solution property negative)
+lsdtt_evidence(unit_cosmo_storage_event_fill unit exact_solution metamorphic property characterisation negative)
+lsdtt_evidence(unit_cosmo_storage_benda_dunne unit exact_solution property differential)
+lsdtt_evidence(unit_cosmo_storage_benda_dunne_routing unit exact_solution property negative)
+lsdtt_evidence(unit_cosmo_storage_coupling system metamorphic)
+lsdtt_evidence(smoke_cosmo_storage_network system smoke)
+lsdtt_evidence(smoke_cosmo_storage_network_no_samples system smoke)
+lsdtt_evidence(smoke_cosmo_storage_network_hollows system smoke)
+lsdtt_evidence(smoke_cosmo_storage_network_hollow_network system smoke)
+lsdtt_evidence(smoke_cosmo_storage_network_event_fill system smoke)
+lsdtt_evidence(smoke_cosmo_storage_network_event_fill_events system smoke)
+lsdtt_evidence(unit_cosmo_storage_ensemble_cli unit metamorphic property negative)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_network_seed33 system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_network_seed34 system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_seeds system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_morris system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_sobol system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_list system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_list_none system smoke)
+lsdtt_evidence(smoke_cosmo_storage_ensemble_drift system smoke)
+lsdtt_evidence(smoke_cosmo_storage_samples_left_out system exact_solution)   # which samples are left out, by construction
+lsdtt_evidence(smoke_cosmo_storage_attribution system smoke)
+lsdtt_evidence(failure_cosmo_storage_ensemble_unknown_factor system negative)
+lsdtt_evidence(failure_cosmo_storage_ensemble_string_factor system negative)
+lsdtt_evidence(failure_cosmo_storage_ensemble_seed_factor system negative)
+lsdtt_evidence(failure_cosmo_storage_ensemble_no_sample_points system negative)
+lsdtt_evidence(failure_cosmo_storage_ensemble_max_runs system negative)
+lsdtt_evidence(fixture_cosmo_storage_coupling_prediction system smoke)
+lsdtt_evidence(smoke_cosmo_storage_help system smoke)
+lsdtt_evidence(smoke_cosmo_storage_detectability system smoke)
 lsdtt_evidence(unit_quartz_fertility unit exact_solution)
 lsdtt_evidence(unit_step_change unit exact_solution property)
 lsdtt_evidence(unit_landslide_size unit exact_solution)
@@ -666,7 +894,9 @@ lsdtt_evidence(unit_fluvial_surfaces_band_then_label unit exact_solution propert
 lsdtt_evidence(unit_fluvial_surface_threshold_selection unit exact_solution)
 lsdtt_evidence(unit_basin_outline_metrics unit exact_solution)
 lsdtt_evidence(unit_raster_fetch unit exact_solution negative)
+lsdtt_evidence(unit_fetch_link_health unit exact_solution negative)  # hand-built truth table + loopback replies
 lsdtt_evidence(unit_dem_grouping unit exact_solution)
+lsdtt_evidence(unit_outlet_dem_sizing unit exact_solution negative)  # analytic valleys: the basin is length x width
 lsdtt_evidence(unit_fetch_lithology unit exact_solution)
 lsdtt_evidence(unit_fetch_erosion_rates unit exact_solution)
 lsdtt_evidence(unit_fetch_river_lines_prepare unit exact_solution)
@@ -692,6 +922,8 @@ lsdtt_evidence(smoke_raster_preprocessing_sea_mask_lagoon system smoke exact_sol
 # pytest-marker plan); the exact messages and carried values are pinned by
 # hand (exact_solution).
 lsdtt_evidence(unit_param_parser_deprecation unit exact_solution negative conformance)
+lsdtt_evidence(unit_proj_grid_check unit property negative)  # WGS84->UTM needs no grid; BNG->UTM best = OSTN15 op, missing grid named with a less accurate fallback (or used when installed); warning once per pair, only when missing
+lsdtt_evidence(unit_proj_grid_lists unit conformance negative)  # C++ and Python default grid lists agree with checksums; fetch/list/where against file://; checksum, non-GeoTIFF, path and missing-grid refusals
 lsdtt_evidence(unit_output_file unit characterisation)  # removed pattern vs helper
 lsdtt_evidence(unit_hydraulic_routing unit property metamorphic)
 foreach(_t IN ITEMS wheel_cli_inventory version_consistency build_is_current
@@ -738,6 +970,8 @@ lsdtt_evidence(performance_flow_routines unit performance)
 lsdtt_evidence(performance_hillslope_implicit unit performance)
 lsdtt_evidence(perf_cosmo_lsdn_production unit performance)
 lsdtt_evidence(performance_surface_metrics system performance)
+lsdtt_evidence(performance_spectral_analysis_holder_exponent unit performance)
+lsdtt_evidence(performance_spectral_analysis_holder_second_difference unit performance)
 lsdtt_evidence(performance_hype_model unit performance property)  # fails on water balance only
 
 # =============================================================================

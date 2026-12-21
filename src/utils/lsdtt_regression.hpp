@@ -87,6 +87,10 @@ struct lsdtt_linear_regression_result
     double rmse = std::numeric_limits<double>::quiet_NaN(); // sqrt(sse / n)
     double residual_variance_sample =
         std::numeric_limits<double>::quiet_NaN();           // sse / (n - 2)
+    // Standard error of the slope, sqrt(residual_variance_sample / sxx)
+    // (n > 2 and sxx > 0); 0 for an exact fit.
+    double slope_standard_error =
+        std::numeric_limits<double>::quiet_NaN();
 
     bool empty() const noexcept
     {
@@ -180,6 +184,108 @@ double predict_y(
     const lsdtt_polynomial2_regression_result& fit,
     double x
 );
+
+// -----------------------------------------------------------------------------
+// Poisson log-linear regression (a GLM with log link and an exposure offset)
+//
+//   y_i ~ Poisson(mu_i),  log mu_i = offset_i + intercept + slope * x_i
+//
+// y_i are counts (finite, >= 0; need not be integers), offset_i is typically
+// the log of an exposure (empty = all 0). Maximum likelihood by iteratively
+// reweighted least squares with step halving on the deviance, started from
+// slope 0 and intercept log(sum y / sum exp(offset)). Standard errors from the
+// inverse Fisher information at the solution: var(slope) = S0 / D,
+// var(intercept) = S2 / D, with S0 = sum mu, S1 = sum mu x, S2 = sum mu x^2,
+// D = S0 S2 - S1^2. deviance = 2 sum [y log(y / mu) - (y - mu)].
+//
+// valid = false (no throw) when there are fewer than 2 distinct x, sum y = 0,
+// the iteration does not converge in 200 steps, or |slope| > 30 (the maximum
+// likelihood is at infinity, e.g. every positive count at the largest x).
+// Throws std::invalid_argument on mismatched lengths or a negative or
+// non-finite y or offset.
+// -----------------------------------------------------------------------------
+struct lsdtt_poisson_regression_result
+{
+    bool        valid        = false;
+    std::size_t n_points     = 0;
+    int         n_iterations = 0;
+    double intercept    = std::numeric_limits<double>::quiet_NaN();
+    double slope        = std::numeric_limits<double>::quiet_NaN();
+    double intercept_se = std::numeric_limits<double>::quiet_NaN();
+    double slope_se     = std::numeric_limits<double>::quiet_NaN();
+    double deviance     = std::numeric_limits<double>::quiet_NaN();
+};
+
+lsdtt_poisson_regression_result compute_poisson_log_linear_regression(
+    const std::vector<double>& x,
+    const std::vector<double>& y,
+    const std::vector<double>& offset = {}
+);
+
+// -----------------------------------------------------------------------------
+// Least squares through the origin
+//
+//   y = slope * x,   slope = sum(x y) / sum(x^2)
+//
+// Residuals r_i = y_i - slope x_i. Reported:
+//   sse              = sum(r_i^2)
+//   sst              = sum((y_i - y_mean)^2), about the CENTRED mean of y
+//   r_squared        = 1 - sse / sst
+//   rmse             = sqrt(sse / n)
+//   max_abs_residual = max |r_i|
+//
+// r_squared uses the centred total sum of squares, NOT the uncentred sum(y^2)
+// that is sometimes quoted for a through-origin fit. It is therefore directly
+// comparable with the free-intercept R^2, and it can be NEGATIVE when a line
+// forced through the origin fits worse than the mean of y. It is not clamped.
+// This is the definition of chi_z_r_squared in lsdtt_erodibility_calibration_cpu
+// (with x = chi, y = z - z_outlet).
+//
+// has_finite_slope is false (slope, sse, r_squared, rmse and max_abs_residual
+// NaN) when n = 0 or sum(x^2) = 0. r_squared is NaN when sst = 0 (all y equal).
+// Two passes over the data (the mean of y, then the residuals); sse and the
+// maximum residual are summed from the residuals themselves, not from the
+// accumulators. Throws std::invalid_argument on mismatched lengths.
+// -----------------------------------------------------------------------------
+struct lsdtt_origin_regression_result
+{
+    std::size_t n_points = 0;
+
+    double y_mean = std::numeric_limits<double>::quiet_NaN();
+
+    bool   has_finite_slope = false;
+    double slope            = std::numeric_limits<double>::quiet_NaN();
+
+    double sse              = std::numeric_limits<double>::quiet_NaN();
+    double sst              = std::numeric_limits<double>::quiet_NaN();
+    double r_squared        = std::numeric_limits<double>::quiet_NaN();
+    double rmse             = std::numeric_limits<double>::quiet_NaN();
+    double max_abs_residual = std::numeric_limits<double>::quiet_NaN();
+
+    bool empty() const noexcept
+    {
+        return n_points == 0;
+    }
+};
+
+lsdtt_origin_regression_result compute_linear_regression_through_origin(
+    const std::vector<double>& x,
+    const std::vector<double>& y
+);
+
+// -----------------------------------------------------------------------------
+// Durbin-Watson statistic of an ORDERED residual series (Durbin & Watson 1950)
+//
+//   d = sum_{i>=1} (r_i - r_{i-1})^2 / sum_i r_i^2
+//
+// 0 to 4: about 2 when consecutive residuals are unrelated, towards 0 when they
+// change slowly along the series, towards 4 when they alternate in sign. The
+// residuals are used as given (not centred here). NaN for fewer than 2 values
+// or when every residual is 0. No significance level is given: the published
+// bounds assume the residuals of an ordinary least-squares fit to independent
+// observations.
+// -----------------------------------------------------------------------------
+[[nodiscard]] double compute_durbin_watson(const std::vector<double>& residuals);
 
 // -----------------------------------------------------------------------------
 // Core double-precision vector API
@@ -368,6 +474,8 @@ make_linear_regression_result_from_accumulator(
         {
             out.residual_variance_sample =
                 sse / static_cast<double>(acc.n - 2);
+            out.slope_standard_error =
+                std::sqrt(out.residual_variance_sample / acc.sxx);
         }
     }
 

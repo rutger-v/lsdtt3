@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "lsdtt_flowinfo_cpu.hpp"
@@ -112,6 +113,30 @@ struct lsdtt_critical_slope_result
     const lsdtt_flowinfo& flow,
     const lsdtt_raster_cpu& dem,
     const lsdtt_critical_slope_options& opts = {});
+
+// -----------------------------------------------------------------------------
+// impose_slope_envelope_from_channels
+//
+// Every non-seed cell is set to the lowest value of z_seed + slope * (grid
+// distance to that seed), over all seeds: the lower envelope of cones of the given
+// slope standing on the seed cells (channels and fixed boundary cells). The
+// gradient is at most `slope` everywhere (along the 8 grid directions), ridges
+// form where cones from different seeds meet, and the only local minima are
+// seeds -- unlike building cells up along D8 flow paths, which leaves steps at
+// divides where paths of different length meet.
+//
+// Grid distance is Dijkstra distance: dx for cardinal steps, dx sqrt 2 for
+// diagonals, so it overestimates Euclidean distance by at most about 8 %.
+// Periodic edges ('p' in boundary_conditions, N E S W) wrap. Nodata cells are
+// left as they are; a valid cell no seed can reach keeps its elevation.
+//
+// seeds: one byte per cell, non-zero = keep its elevation and spread from it.
+// -----------------------------------------------------------------------------
+[[nodiscard]] lsdtt_raster_cpu impose_slope_envelope_from_channels(
+    const lsdtt_raster_cpu&          dem,
+    const std::vector<std::uint8_t>& seeds,
+    double                           slope,
+    const std::string&               boundary_conditions);
 
 [[nodiscard]] double match_hillslope_ksn_to_channel(
     double channel_ksn,

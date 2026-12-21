@@ -1,0 +1,11 @@
+# Imposed D8 routing (arcmap_d8_flowdirection_fname) refused: tests/data/tiny_d8_bad_code.asc
+# on the 5 x 5 tiny DEM.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: cnad8bad
+
+write_output_format: gtiff
+threshold_contributing_pixels: 1
+write_tokunaga_summary_data: true
+arcmap_d8_flowdirection_fname: tiny_d8_bad_code.asc

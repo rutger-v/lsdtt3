@@ -1,0 +1,28 @@
+# Experimental CLIs held out of the pip wheel and the CLI reference.
+#
+# Part of lsdtt3 -- https://github.com/LSDtopotools/lsdtt3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# A CLI listed here is a root lsdtt_cli() target whose algorithms are still
+# changing. Until they are final it is NOT declared in the four wheel locations
+# (python_bindings/CMakeLists.txt, pyproject.toml, _cli.py, public_api.json),
+# so Python packaging is not reworked at every algorithm change. It is still
+# built and shipped in the release backend bundles (its -h shows "Status:
+# experimental"). It MAY have a page under docs/cli_reference/ (Simon Mudd,
+# 2026-12-10); if it does, that page's generated parameter section is checked
+# like any other.
+#
+# Read by:
+#   tests/scripts/check_wheel_cli_inventory.py  (unit_wheel_cli_inventory)
+#   tools/generate_cli_reference.py             (unit_cli_reference_is_current)
+# Both fail if an entry is not a CLI; the wheel check fails if a listed CLI is
+# declared in the wheel; the reference check fails if its status is not
+# "experimental".
+#
+# Adding an entry is a reviewed decision: give the reason, the date and who
+# approved it. To release a CLI, delete its line and add it to the wheel (it
+# then needs a reference page if it has none).
+#
+# One entry per line: <cli-name>  # reason
+# (none: lsdtt-cosmo-storage was released to the wheel by Simon Mudd 2026-12-10;
+#  its -h status stays "experimental")

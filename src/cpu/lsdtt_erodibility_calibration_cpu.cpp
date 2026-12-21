@@ -45,43 +45,23 @@ std::string lower_trimmed(const std::string& s)
     return out;
 }
 
-// The attribute of a record whose key equals `column` ignoring case; nullptr
-// when there is none.
 const lsdtt_point_attribute_value* find_attribute(const lsdtt_input_point_with_attributes& rec,
                                                   const std::string& column)
 {
-    if (column.empty()) return nullptr;
-    const auto exact = rec.attributes.find(column);
-    if (exact != rec.attributes.end()) return &exact->second;
-    const std::string want = lower_trimmed(column);
-    for (const auto& [k, v] : rec.attributes)
-        if (lower_trimmed(k) == want) return &v;
-    return nullptr;
+    return find_sample_attribute(rec, column);
 }
 
 bool has_column(const std::vector<std::string>& columns, const std::string& column)
 {
-    if (column.empty()) return false;
-    const std::string want = lower_trimmed(column);
-    for (const auto& c : columns)
-        if (lower_trimmed(c) == want) return true;
-    return false;
+    return sample_layer_has_column(columns, column);
 }
 
 std::string join_columns(const std::vector<std::string>& columns)
 {
-    std::string out;
-    for (const auto& c : columns) out += (out.empty() ? "" : ", ") + c;
-    return out.empty() ? "(none)" : out;
+    return join_sample_layer_columns(columns);
 }
 
-double numeric_or_nan(const lsdtt_point_attribute_value* v)
-{
-    double d = std::numeric_limits<double>::quiet_NaN();
-    if (v == nullptr || !v->is_present()) return d;
-    if (!v->as_double(d)) return std::numeric_limits<double>::quiet_NaN();
-    return d;
-}
+double numeric_or_nan(const lsdtt_point_attribute_value* v) { return sample_attribute_number(v); }
 
 } // namespace
 
@@ -128,12 +108,9 @@ lsdtt_erosion_rate_read_result read_erosion_rate_samples(const lsdtt_raster_meta
     if (o.path.empty() || !std::filesystem::exists(o.path))
         throw std::invalid_argument("erosion_rate_fname does not exist: " + o.path);
 
-    lsdtt_point_input_options po;
-    po.vector_layer_name = o.layer_name;
-    po.csv_latitude_field_name = o.latitude_column;
-    po.csv_longitude_field_name = o.longitude_column;
-    po.keep_points_outside_raster = true;
-    const lsdtt_point_attribute_read_result read = load_point_layer_with_attributes(o.path, meta, {}, po);
+    const lsdtt_sample_point_layer layer =
+        read_sample_point_layer(o.path, meta, o.layer_name, o.latitude_column, o.longitude_column);
+    const lsdtt_point_attribute_read_result& read = layer.read;
     res.columns = read.fields_found;
 
     if (!has_column(res.columns, o.rate_column))
@@ -154,6 +131,7 @@ lsdtt_erosion_rate_read_result read_erosion_rate_samples(const lsdtt_raster_meta
         lsdtt_erosion_rate_sample s;
         s.input_row = row;
         s.point = rec.point;
+        s.coordinate_decimals = layer.coordinate_decimals[static_cast<std::size_t>(row - 1)];
 
         std::string id;
         const lsdtt_point_attribute_value* idv = find_attribute(rec, o.sample_id_column);
@@ -258,15 +236,6 @@ void widen_for_systematic(double point, double& low, double& high, double s)
     low = point * std::exp(-std::sqrt(hl * hl + add * add));
     high = point * std::exp(std::sqrt(hh * hh + add * add));
 }
-
-// Union-find over sample indices.
-struct cal_union_find
-{
-    std::vector<int> parent;
-    explicit cal_union_find(std::size_t n) : parent(n) { std::iota(parent.begin(), parent.end(), 0); }
-    int find(int a) { while (parent[a] != a) a = parent[a] = parent[parent[a]]; return a; }
-    void unite(int a, int b) { a = find(a); b = find(b); if (a != b) parent[std::max(a, b)] = std::min(a, b); }
-};
 
 bool status_is_kept(const std::string& s) { return s.empty() || s == "missing_uncertainty"; }
 
@@ -404,240 +373,11 @@ lsdtt_erosion_rate_basins_result delineate_erosion_rate_basins(
     const lsdtt_flow_base& flow, std::vector<lsdtt_erosion_rate_sample>& samples,
     const lsdtt_erosion_rate_basin_options& o, const lsdtt_lithology_units_on_grid* units)
 {
-    const std::string& method = o.snapping_method;
-    if (method != "reported_area" && method != "expanding_square" && method != "downstream" &&
-        method != "largest_area" && method != "none")
-        throw std::invalid_argument("erosion_rate_snapping_method must be one of reported_area, "
-                                    "expanding_square, downstream, largest_area, none (got '" +
-                                    method + "')");
-    if (o.nested_policy != "keep" && o.nested_policy != "outermost" && o.nested_policy != "innermost")
-        throw std::invalid_argument("erosion_rate_nested_basins must be one of keep, outermost, "
-                                    "innermost (got '" + o.nested_policy + "')");
-    if (!(o.area_ratio_tolerance > 1.0) || !std::isfinite(o.area_ratio_tolerance))
-        throw std::invalid_argument("erosion_rate_area_mismatch_tolerance must be > 1");
-    if (!(o.snap_max_distance_m >= 0.0) || !std::isfinite(o.snap_max_distance_m))
-        throw std::invalid_argument("erosion_rate_snap_max_distance_metres must be >= 0");
-    if (o.channel_threshold_pixels == 0)
-        throw std::invalid_argument("the channel threshold must be > 0 pixels");
-
-    lsdtt_erosion_rate_basins_result res;
-    res.options = o;
-    res.has_lithology = units != nullptr;
-    const lsdtt_raster_meta& meta = flow.meta();
-    const double dx = flow.cell_size();
-    res.search_radius_pixels = static_cast<int>(std::ceil(o.snap_max_distance_m / dx - 1e-9));
-    res.basins.resize(samples.size());
-
-    lsdtt_square_snap_options sq;
-    sq.contributing_pixels_threshold = o.channel_threshold_pixels;
-    sq.min_search_radius_pixels = 0;
-    sq.max_search_radius_pixels = res.search_radius_pixels;
-    lsdtt_downstream_snap_options ds;
-    ds.contributing_pixels_threshold = o.channel_threshold_pixels;
-    lsdtt_reported_area_snap_options ao;
-    ao.contributing_pixels_threshold = o.channel_threshold_pixels;
-    ao.max_search_radius_pixels = res.search_radius_pixels;
-    ao.area_ratio_tolerance = o.area_ratio_tolerance;
-
-    const double tol_ln = std::log(o.area_ratio_tolerance);
-    for (std::size_t i = 0; i < samples.size(); ++i)
-    {
-        auto& smp = samples[i];
-        auto& b = res.basins[i];
-        if (smp.point.status != lsdtt_point_input_status::success || smp.point.row < 0)
-        {
-            smp.status = "outside_dem";
-            smp.status_detail = "the point is not on the DEM grid";
-            ++res.n_outside;
-            continue;
-        }
-        const bool has_area = std::isfinite(smp.reported_area_m2) && smp.reported_area_m2 > 0.0;
-        b.snapping_method = method == "reported_area" && !has_area ? "expanding_square" : method;
-        const lsdtt_snap_result snap = snap_pixel_by_method(
-            flow, smp.point.row, smp.point.col, b.snapping_method, sq, ds,
-            has_area ? smp.reported_area_m2 : 1.0, ao);
-        if (snap.status != lsdtt_snap_status::success || snap.snapped_flat < 0)
-        {
-            smp.status = "snap_failed";
-            smp.status_detail = std::string("snapping: ") + snap_status_to_string(snap.status);
-            ++res.n_snap_failed;
-            continue;
-        }
-        b.outlet_flat = snap.snapped_flat;
-        b.outlet_row = snap.snapped_row;
-        b.outlet_col = snap.snapped_col;
-        b.snapped_x = meta.x_min + (b.outlet_col + 0.5) * dx;
-        b.snapped_y = meta.y_min + (meta.n_rows - b.outlet_row - 0.5) * dx;
-        b.snap_distance_m = std::hypot(b.snapped_x - smp.point.x, b.snapped_y - smp.point.y);
-        const lsdtt_basin_cpu basin(b.outlet_flat, flow);
-        b.dem_area_m2 = static_cast<double>(basin.get_number_of_basin_pixels()) * dx * dx;
-        b.complete = basin.check_basin_completeness();
-        if (has_area)
-        {
-            b.area_ratio = b.dem_area_m2 / smp.reported_area_m2;
-            b.area_check = std::fabs(std::log(b.area_ratio)) <= tol_ln + 1e-12 ? "ok" : "mismatch";
-        }
-        else
-        {
-            b.area_check = "no_reported_area";
-            ++res.n_no_reported_area;
-        }
-        if (!b.complete)
-        {
-            smp.status = "incomplete_basin";
-            smp.status_detail = "the basin reaches the DEM edge or nodata";
-            ++res.n_incomplete;
-            continue;
-        }
-        if (smp.status == "bad_rate")
-        {
-            ++res.n_bad_rate;
-            continue;
-        }
-        if (b.area_check == "mismatch")
-        {
-            if (o.area_mismatch_excludes)
-            {
-                smp.status = "area_mismatch";
-                smp.status_detail = "DEM area / reported area = " + cal_num(b.area_ratio, 6) +
-                                    ", outside 1/" + cal_num(o.area_ratio_tolerance, 6) + ".." +
-                                    cal_num(o.area_ratio_tolerance, 6);
-                ++res.n_area_mismatch;
-                continue;
-            }
-            ++res.n_area_flagged;
-        }
-    }
-
-    // Nesting among the samples still kept.
-    std::vector<int> kept;
-    for (std::size_t i = 0; i < samples.size(); ++i)
-        if (status_is_kept(samples[i].status) && res.basins[i].complete) kept.push_back(static_cast<int>(i));
-    std::unordered_map<std::int64_t, std::vector<int>> samples_at;
-    std::vector<std::int64_t> distinct;
-    for (int i : kept)
-    {
-        auto& v = samples_at[res.basins[i].outlet_flat];
-        if (v.empty()) distinct.push_back(res.basins[i].outlet_flat);
-        v.push_back(i);
-    }
-    for (const auto& kv : samples_at)
-        for (int i : kv.second)
-            for (int j : kv.second)
-                if (i != j) res.basins[i].duplicates.push_back(j);
-    for (std::int64_t oa : distinct)
-    {
-        for (const std::int64_t f : flow.upslope_nodes(oa))
-        {
-            if (f == oa) continue;
-            const auto it = samples_at.find(f);
-            if (it == samples_at.end()) continue;
-            for (int b_inner : it->second)
-            {
-                for (int a_outer : samples_at[oa])
-                {
-                    res.basins[b_inner].nested_in.push_back(a_outer);
-                    ++res.basins[a_outer].n_samples_inside;
-                }
-            }
-        }
-    }
-    for (int i : kept)
-    {
-        auto& b = res.basins[i];
-        std::sort(b.nested_in.begin(), b.nested_in.end());
-        std::sort(b.duplicates.begin(), b.duplicates.end());
-        if (!b.nested_in.empty()) ++res.n_nested;
-        if (!b.duplicates.empty()) ++res.n_duplicates;
-    }
-
-    // The nested-basin policy.
-    if (o.nested_policy != "keep")
-        for (int i : kept)
-        {
-            const auto& b = res.basins[i];
-            const bool drop = o.nested_policy == "outermost" ? !b.nested_in.empty() : b.n_samples_inside > 0;
-            if (!drop) continue;
-            samples[i].status = "nested_excluded";
-            samples[i].status_detail = o.nested_policy == "outermost"
-                                           ? "nested in another sample (erosion_rate_nested_basins: outermost)"
-                                           : "holds another sample (erosion_rate_nested_basins: innermost)";
-            ++res.n_nested_excluded;
-        }
-
-    // Nesting groups over the samples still kept.
-    cal_union_find uf(samples.size());
-    std::vector<int> final_kept;
-    for (int i : kept)
-        if (status_is_kept(samples[i].status)) final_kept.push_back(i);
-    std::vector<std::uint8_t> is_final(samples.size(), 0);
-    for (int i : final_kept) is_final[static_cast<std::size_t>(i)] = 1;
-    for (int i : final_kept)
-    {
-        for (int j : res.basins[i].duplicates)
-            if (is_final[static_cast<std::size_t>(j)]) uf.unite(i, j);
-        for (int j : res.basins[i].nested_in)
-            if (is_final[static_cast<std::size_t>(j)]) uf.unite(i, j);
-    }
-    std::map<int, int> group_of_root;
-    for (int i : final_kept)
-    {
-        const int root = uf.find(i);
-        auto it = group_of_root.find(root);
-        if (it == group_of_root.end())
-            it = group_of_root.emplace(root, static_cast<int>(group_of_root.size())).first;
-        res.basins[i].nesting_group = it->second;
-        if (std::find(res.outlets.begin(), res.outlets.end(), res.basins[i].outlet_flat) == res.outlets.end())
-            res.outlets.push_back(res.basins[i].outlet_flat);
-    }
-    res.n_groups = group_of_root.size();
-
-    // Lithologic composition of every complete basin.
-    if (units != nullptr)
-    {
-        if (units->code_of_pixel.size() != static_cast<std::size_t>(meta.n_rows) * meta.n_cols)
-            throw std::invalid_argument("the lithologic units are not on the flow grid");
-        for (std::size_t i = 0; i < samples.size(); ++i)
-        {
-            auto& b = res.basins[i];
-            if (!b.complete || b.outlet_flat < 0) continue;
-            std::map<std::int32_t, lsdtt_erosion_rate_basin_unit> by;
-            std::vector<std::int64_t> channel;
-            double total_area = 0.0;
-            for (const std::int64_t f : flow.upslope_nodes(b.outlet_flat))
-            {
-                const std::int32_t c = units->code_of_pixel[static_cast<std::size_t>(f)];
-                auto& u = by[c];
-                u.code = c;
-                u.area_m2 += dx * dx;
-                total_area += dx * dx;
-                if (flow.s_vector_size(f) >= o.channel_threshold_pixels) channel.push_back(f);
-            }
-            const std::vector<double> len = lithology_node_step_lengths(flow, channel);
-            for (std::size_t k = 0; k < channel.size(); ++k)
-            {
-                auto& u = by[units->code_of_pixel[static_cast<std::size_t>(channel[k])]];
-                u.channel_length_m += len[k];
-                b.channel_length_m += len[k];
-            }
-            double best = -1.0;
-            for (const auto& kv : by)
-            {
-                b.units.push_back(kv.second);
-                if (kv.first >= 0 && kv.second.area_m2 > best)
-                {
-                    best = kv.second.area_m2;
-                    b.dominant_code = kv.first;
-                    b.dominant_area_fraction = kv.second.area_m2 / total_area;
-                    b.dominant_channel_length_fraction =
-                        b.channel_length_m > 0.0 ? kv.second.channel_length_m / b.channel_length_m : k_cal_nan;
-                }
-            }
-            const auto un = by.find(-1);
-            b.unmapped_area_fraction = un == by.end() ? 0.0 : un->second.area_m2 / total_area;
-        }
-    }
-    return res;
+    // bad_rate samples are delineated (their area is reported) but kept out of
+    // the nesting; missing_uncertainty samples stay in it.
+    lsdtt_sample_basin_pass pass;
+    pass.statuses_kept_on_entry = {"missing_uncertainty"};
+    return delineate_sample_basin_pointers(flow, basin_sample_pointers(samples), o, units, pass);
 }
 
 // ---------------------------------------------------------------------------
@@ -653,7 +393,7 @@ std::vector<lsdtt_erosion_rate_basin_ksn> compute_erosion_rate_basin_ksn(
         throw std::invalid_argument("erosion_rate_ksn_statistic must be one of reach_median, "
                                     "chi_z_slope, segment_median (got '" + stat + "')");
     if (opts.min_reach_pixels < 2)
-        throw std::invalid_argument("erosion_rate_min_reach_pixels must be >= 2");
+        throw std::invalid_argument("sample_basin_min_reach_pixels must be >= 2");
 
     std::vector<lsdtt_erosion_rate_basin_ksn> out(fits.basins.size());
     if (fits.basins.empty()) return out;
@@ -1154,11 +894,7 @@ std::string join_ids(const std::vector<int>& idx, const std::vector<lsdtt_erosio
 
 std::string unit_name_of(const lsdtt_lithology_units_on_grid* units, std::int32_t code)
 {
-    if (code < 0) return "unmapped";
-    if (units)
-        for (const auto& u : units->units)
-            if (u.code == code) return u.name;
-    return "";
+    return sample_basin_unit_name(units, code);
 }
 
 std::ofstream open_out(const std::string& path)
@@ -1307,32 +1043,8 @@ std::size_t write_erodibility_calibration_basin_polygons(
     const lsdtt_erosion_rate_basins_result& basins, const std::string& crs_wkt,
     vector_output_format format)
 {
-    lsdtt_vector_schema schema;
-    schema.field_names = {"sample_id", "status", "nesting_group", "dem_area_km2", "reported_area_km2",
-                          "area_ratio"};
-    schema.field_types = {lsdtt_vector_field_type::string_type, lsdtt_vector_field_type::string_type,
-                          lsdtt_vector_field_type::int64_type, lsdtt_vector_field_type::double_type,
-                          lsdtt_vector_field_type::double_type, lsdtt_vector_field_type::double_type};
-    lsdtt_data_loader loader;
-    loader.begin_vector_write(path, "erodibility_calibration_basins", schema, crs_wkt, format, false);
-    std::size_t n = 0;
-    auto dv = [](double v) -> lsdtt_vector_field_value {
-        if (std::isfinite(v)) return v;
-        return std::monostate{};
-    };
-    for (std::size_t i = 0; i < samples.size(); ++i)
-    {
-        const auto& b = basins.basins[i];
-        if (!b.complete || b.outlet_flat < 0) continue;
-        const lsdtt_basin_cpu basin(b.outlet_flat, flow);
-        lsdtt_vector_record rec = basin.get_basin_outline().get_outline_as_polygon_record(static_cast<std::int32_t>(i));
-        rec.field_values = {samples[i].sample_id, samples[i].status.empty() ? std::string("kept") : samples[i].status,
-                            static_cast<std::int64_t>(b.nesting_group), dv(b.dem_area_m2 / 1e6),
-                            dv(samples[i].reported_area_m2 / 1e6), dv(b.area_ratio)};
-        if (write_polygon_record(loader, rec)) ++n;
-    }
-    loader.finish_vector_write();
-    return n;
+    return write_sample_basin_polygons(path, flow, basin_sample_pointers(samples), basins, crs_wkt, format,
+                                       "erodibility_calibration_basins");
 }
 
 std::size_t write_erodibility_calibration_property_table(

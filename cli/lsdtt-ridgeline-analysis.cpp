@@ -78,6 +78,7 @@
 #include "../src/core/lsdtt_vector_utils.hpp"
 #include "../src/cpu/lsdtt_raster_nodata_filling_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_junction_basin_manager_cpu.hpp"
 #include "../src/cpu/lsdtt_chi_extraction_cpu.hpp"
 #include "../src/cpu/lsdtt_junction_network_cpu.hpp"
@@ -562,20 +563,11 @@ int main(int argc, char* argv[])
         "Range-defined boundaries", "param", ""};
 
     // --- Basin Selection ---
-    string_default_map["basin_outlet_fname"] = "NULL";
-    help_map["basin_outlet_fname"] = {"string","NULL",
-        "File of requested basin outlet points (CSV, FlatGeobuf, or GeoPackage).",
-        "Required when select_basins_from_outlets or "
-        "select_basins_from_outlets_nested is true. "
-        "Format is auto-detected from the file extension: "
-        "*.csv is read as a text file with latitude and longitude columns "
-        "(WGS84 / EPSG:4326 decimal degrees); "
-        "*.fgb or *.gpkg is read as a point vector layer in its own CRS, "
-        "which is then transformed to the raster CRS. "
-        "For CSV inputs the file must contain columns named exactly "
-        "'latitude' and 'longitude'. "
-        "For vector inputs all features must be point geometry.",
-        "Basin Selection", "param", ""};
+    // basin_outlet_* (file, snapping method, snap threshold, search radii):
+    // one declaration for every CLI that reads outlet points.
+    lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
+                                           float_default_map, string_default_map, help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
 
     bool_default_map["select_basins_from_outlets"] = false;
     help_map["select_basins_from_outlets"] = {"bool","false",
@@ -667,44 +659,9 @@ int main(int argc, char* argv[])
         "Basin Selection", "param", ""};
 
     // --- Basin Outline Snapping / Filtering ---
-    string_default_map["basin_outlet_snapping_method"] = "downstream";
-    help_map["basin_outlet_snapping_method"] = {"string","downstream",
-        "Optional snapping of basin outlet CSV points to pixels that exceed "
-        "a contributing-pixel threshold.",
-        "Allowed values: none, expanding_square, downstream, largest_area. "
-        "none: use the mapped raster pixel directly. "
-        "expanding_square: search outward ring-by-ring until a qualifying pixel "
-        "is found. downstream: follow the D8 receiver chain until a qualifying "
-        "pixel is found. largest_area: take the pixel with the most "
-        "contributing pixels in the square of half-width "
-        "basin_outlet_snap_max_search_radius_pixels, if it is a qualifying "
-        "pixel (a large radius can jump onto a bigger neighbouring river).",
-        "Basin Outline Snapping / Filtering", "param", ""};
 
-    int_default_map["basin_outlet_contributing_pixels_threshold"] =
-        lsdtt::default_basin_outlet_contributing_pixels_threshold;
-    help_map["basin_outlet_contributing_pixels_threshold"] = {"int",
-        std::to_string(lsdtt::default_basin_outlet_contributing_pixels_threshold),
-        "Contributing-pixel threshold used for optional basin outlet snapping.",
-        "This is the total number of upslope contributing pixels from the "
-        "flow-routing object, not the number of direct donors to a pixel.",
-        "Basin Outline Snapping / Filtering", "param", ""};
 
-    int_default_map["basin_outlet_snap_min_search_radius_pixels"] = 0;
-    help_map["basin_outlet_snap_min_search_radius_pixels"] = {"int", "0",
-        "Minimum expanding-square snapping search radius in pixels.", 
-        "Used only when basin_outlet_snapping_method is expanding_square. "
-        "0 means the mapped input pixel is tested first.",
-        "Basin Outline Snapping / Filtering", "param", ""};
 
-    int_default_map["basin_outlet_snap_max_search_radius_pixels"] = 25;
-    help_map["basin_outlet_snap_max_search_radius_pixels"] = {"int", "25",
-        "Maximum expanding-square snapping search radius in pixels.", 
-        "Used only when basin_outlet_snapping_method is expanding_square or "
-        "largest_area. For expanding_square the search stops at the first radius "
-        "containing one or more qualifying pixels; for largest_area it is the "
-        "half-width of the square searched.",
-        "Basin Outline Snapping / Filtering", "param", ""};
 
     int_default_map["basins_min_stream_order"] = -1;
     help_map["basins_min_stream_order"] = {"int", "-1", 
@@ -1670,24 +1627,42 @@ int main(int argc, char* argv[])
                 
                 std::cout << "Read " << req_outlets.size() << " requested outlet points.\n";
 
-                lsdtt::lsdtt_downstream_snap_options ds_opts;
-                ds_opts.contributing_pixels_threshold = 
+                lsdtt::outlet_resolution_options snap_opts;
+                snap_opts.snapping_method = basin_outlet_snapping_method;
+                snap_opts.square_snap.contributing_pixels_threshold =
                     ifs["basin_outlet_contributing_pixels_threshold"];
-                lsdtt::lsdtt_square_snap_options square_opts;
-                square_opts.contributing_pixels_threshold =
-                    ifs["basin_outlet_contributing_pixels_threshold"];
-                square_opts.min_search_radius_pixels =
+                snap_opts.square_snap.min_search_radius_pixels =
                     ifs["basin_outlet_snap_min_search_radius_pixels"];
-                square_opts.max_search_radius_pixels =
+                snap_opts.square_snap.max_search_radius_pixels =
                     ifs["basin_outlet_snap_max_search_radius_pixels"];
+                snap_opts.downstream_snap.contributing_pixels_threshold =
+                    ifs["basin_outlet_contributing_pixels_threshold"];
+                // With "none" the mapped pixel is used as it is, so only the
+                // other methods snap.
+                const std::vector<lsdtt::lsdtt_snap_result> snaps =
+                    basin_outlet_snapping_method != "none"
+                        ? lsdtt::snap_outlet_points(*flow, req_outlets, snap_opts)
+                        : std::vector<lsdtt::lsdtt_snap_result>{};
+                if (bf["write_basin_outlet_snap_csv"])
+                {
+                    const std::string snap_csv = pp.make_output_path("_basin_outlet_snap.csv");
+                    try
+                    {
+                        lsdtt::write_outlet_snap_csv(snap_csv, *flow, req_outlets, snaps, basin_outlet_snapping_method);
+                        std::cout << "Writing: " << snap_csv << "\n";
+                    }
+                    catch (const std::exception& e)
+                    {
+                        std::cerr << "Warning: " << e.what() << "\n";
+                    }
+                }
 
                 std::vector<std::int64_t> out_flats;
-                for (const auto& pt : req_outlets) {
+                for (std::size_t i_pt = 0; i_pt < req_outlets.size(); ++i_pt) {
+                    const lsdtt::lsdtt_input_point& pt = req_outlets[i_pt];
                     if (pt.status == lsdtt::lsdtt_point_input_status::success) {
                         if (basin_outlet_snapping_method != "none") {
-                            const auto snap = lsdtt::snap_pixel_by_method(
-                                *flow, pt.row, pt.col,
-                                basin_outlet_snapping_method, square_opts, ds_opts);
+                            const lsdtt::lsdtt_snap_result& snap = snaps[i_pt];
                             if (snap.status == lsdtt::lsdtt_snap_status::success) {
                                 out_flats.push_back(snap.snapped_flat);
                             }

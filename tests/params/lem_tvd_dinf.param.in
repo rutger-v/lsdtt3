@@ -1,0 +1,19 @@
+# tvd with D-infinity routing is refused.
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+snap_initial_surface_to_steady_state: false
+boundary_conditions: opop
+n_threads: 1
+number_of_iterations: 20
+timestep: 500
+frequency_of_output_writing: 10
+write_output_format: gtiff
+n_rows: 30
+n_cols: 30
+cell_size_metres: 10
+random_seed: 3
+erodibility: 1e-4
+uplift_rate: 5e-4
+write_fname: lemtvddinf
+fluvial_incision_algorithm_choice: tvd
+enable_dinf_fluvial_erosion: true

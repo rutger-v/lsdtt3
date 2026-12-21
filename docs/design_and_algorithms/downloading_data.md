@@ -49,6 +49,7 @@ Full details: [lsdtt-fetch-raster reference](../cli_reference/cli_reference_lsdt
 |---|---|
 | `cop30_aws` (default) | Copernicus GLO-30, the global 30 m DEM, from AWS Open Data. Start here. |
 | `planetary_computer` | Microsoft Planetary Computer: Copernicus GLO-30 and the other elevation collections it hosts, such as NASADEM, ALOS and USGS 3DEP (`pc_collection`). |
+| `gem15` | Google GEM-15 v1.1 (labelled experimental by Google): 15 m, a terrain model by default (`surface_model_choice: dsm` for the surface model), 60° S to 84° N except Russia, China, Mongolia, Greenland and Antarctica. Water bodies, salt pans, snow and ice and some dense forest are holes (nodata); see [Holes, seas and nodata](../what_is_lsdtt3/raster_data.md#holes-seas-and-nodata). |
 
 **Global, with a free OpenTopography API key:** `dem_source: opentopography`,
 with `ot_dem_type` choosing the dataset: Copernicus 30 and 90 m, SRTM (1 and 3
@@ -84,6 +85,16 @@ the roofs, not the ground. Hillslope curvature and roughness there describe the
 vegetation. Bare-earth terrain models (GEDTM30, the national lidar DTMs) avoid
 this where they cover your area; `surface_model_choice` chooses between the
 two where a source offers both.
+
+**Holes and the sea.** `lsdtt-fetch-raster` never removes a
+valid cell for its elevation, so land below sea level is kept and the sea is
+left as the source stores it. Holes in the DEM (all of GEM-15's water bodies,
+for example) can be filled in the same run with `run_fetched_nodata_fill: true`,
+from a second DEM (Copernicus GLO-30 by default). The sea is never filled: give
+a coastline as `sea_mask_fname` on a coast. How this works, and how it differs
+from `lsdtt-raster-preprocessing`, is in
+[Raster data: holes, seas and nodata](../what_is_lsdtt3/raster_data.md#holes-seas-and-nodata)
+and [Filling holes in a DEM](void_filling.md).
 
 **Other ways to choose the area:**
 
@@ -130,8 +141,11 @@ Full details: [lsdtt-fetch-lithology reference](../cli_reference/cli_reference_l
 [Burning mapped rivers into a DEM](burning_river_lines.md)). Choose the source
 with `river_line_source`:
 
-- `gb_os_open_rivers`: Ordnance Survey Open Rivers, for Great Britain. The
-  national file is downloaded once and reused from a cache (`river_cache_dir`);
+- `gb_os_open_rivers`: Ordnance Survey Open Rivers, for Great Britain. OS
+  publishes it only as one national file (about 52 MB), so that file is
+  downloaded once and reused from a cache (`river_cache_dir`); its size is
+  checked against `max_download_megabytes` before the download, and only your
+  area is written as output;
 - `local_file`: any line file you already have, such as OS MasterMap Water
   Network or an OpenStreetMap extract. Fields naming each line's type, flow
   direction and end nodes can be mapped in, where the file has them.
@@ -190,6 +204,22 @@ rate:
 
 Each tool runs on its own, so any of these steps can use data you already
 have instead.
+
+**When a download link stops working.** Providers move and retire their data.
+When a download fails, each of the four tools checks the link it was using
+with one small request, and checks other well-known hosts, to tell three cases
+apart:
+
+- the link fails while other hosts answer: the tool stops with "the download
+  link for this data product does not appear to be working, please check with
+  the provider", what you were trying to download, and the link tested. Please
+  report it, so the tool can be updated;
+- nothing answers: your connection, a firewall or a proxy;
+- the server refuses (HTTP 401, 403, 407 or 429): a key, a proxy or throttling,
+  which says nothing about the link.
+
+`run_source_link_check: true` makes the same check for every link a tool uses,
+prints a table, and stops without downloading anything or needing an area.
 
 **Working offline.** The DEM tool reuses earlier downloads if you set
 `cache_dir`; Open Rivers is cached after its first download; the lithology and

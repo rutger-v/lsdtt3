@@ -1,0 +1,18 @@
+# Radii in metres while holder_max_window_radius_pixels is away from its default: refused.
+# One option changed from basin_stats_holder_hypsometry.param.in.
+read_path: __READ_PATH__
+read_fname: basin_stats_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: bshybad
+
+write_output_format: gtiff
+n_threads: 1
+basin_outlet_fname: __READ_PATH__/basin_stats_outlets.csv
+basin_outlet_snapping_method: downstream
+basin_outlet_contributing_pixels_threshold: 100
+reject_nodata_edge_basins: false
+run_holder_hypsometry: true
+basin_stats_write_vector_format: csv
+holder_min_window_radius_metres: 60
+holder_max_window_radius_metres: 600
+holder_max_window_radius_pixels: 20

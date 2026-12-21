@@ -152,6 +152,19 @@ void check_erodibility_field_size(const std::vector<float>& field,
 
 } // namespace
 
+std::vector<double> compute_d8_stream_power_drainage_area(
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_flowinfo&   flow,
+    int                     drainage_area_moving_average_kernel_size_pixels,
+    const std::string&      boundary_conditions)
+{
+    // Exactly the area compute_d8_stream_power_incision builds for itself.
+    const lsdtt_raster_meta& meta = dem.get_meta();
+    return smooth_drainage_area(
+        flow.accumulate(), dem.get_mask(), meta.n_rows, meta.n_cols,
+        drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+}
+
 
 // -----------------------------------------------------------------------------
 // compute_d8_stream_power_incision
@@ -170,7 +183,8 @@ lsdtt_raster_cpu compute_d8_stream_power_incision(
     const std::string& boundary_conditions,
     const std::vector<float>& erodibility_field,
     bool multiply_stream_power_term_by_w_over_dx,
-    float channel_width_w)
+    float channel_width_w,
+    const std::vector<double>* drainage_area)
 {
     const lsdtt_raster_meta& meta       = dem.get_meta();
     check_erodibility_field_size(erodibility_field, meta, "compute_d8_stream_power_incision");
@@ -191,11 +205,22 @@ lsdtt_raster_cpu compute_d8_stream_power_incision(
     std::vector<float>       z(dem.get_data());
     const std::vector<float>& z_old = dem.get_data();
 
-    // Drainage area via D8 accumulation
-    std::vector<double> area_d = flow.accumulate();
-    area_d = smooth_drainage_area(
-        area_d, dem.get_mask(), meta.n_rows, meta.n_cols,
-        drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    // Drainage area via D8 accumulation, unless the caller supplies the same area
+    // (compute_d8_stream_power_drainage_area) so it is built once per step.
+    std::vector<double> area_own;
+    if (drainage_area)
+    {
+        if (drainage_area->size() != static_cast<std::size_t>(n_cells))
+            throw std::invalid_argument("compute_d8_stream_power_incision: drainage_area size mismatch");
+    }
+    else
+    {
+        area_own = flow.accumulate();
+        area_own = smooth_drainage_area(
+            area_own, dem.get_mask(), meta.n_rows, meta.n_cols,
+            drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    }
+    const std::vector<double>& area_d = drainage_area ? *drainage_area : area_own;
 
     // Topological order is headwater->outlet; we need outlet->headwater,
     // so iterate in reverse.
@@ -509,13 +534,26 @@ lsdtt_raster_cpu compute_dinf_stream_power_incision(
             {
                 float z_r;
                 float dx_eff;
-                if (only_diagonal) {
-                    z_r    = z_e2;
-                    dx_eff = dx_diagonal;
-                } else {
-                    z_r    = z_e1;
-                    dx_eff = dx_cardinal;
+                const int receiver_k = only_diagonal ? 1 : 0;
+                z_r = recv_elev(receiver_k);
+                const std::int64_t receiver_flat =
+                    flow.receiver_index_at(flat, receiver_k);
+                // Diagonal from where the receiver is, not from its slot: a
+                // single stored receiver is the diagonal one when the flow runs
+                // exactly along the diagonal. Wrap-aware, so a diagonal
+                // receiver across a periodic edge (offset n - 1) counts too.
+                bool receiver_is_diagonal = false;
+                if (receiver_flat >= 0 && receiver_flat < n_cells)
+                {
+                    const int n_rows_g = flow.meta().n_rows;
+                    const int n_cols_g = flow.meta().n_cols;
+                    int d_row = std::abs(flow.row_from_flat(receiver_flat) - flow.row_from_flat(flat));
+                    int d_col = std::abs(flow.col_from_flat(receiver_flat) - flow.col_from_flat(flat));
+                    d_row = std::min(d_row, n_rows_g - d_row);
+                    d_col = std::min(d_col, n_cols_g - d_col);
+                    receiver_is_diagonal = d_row == 1 && d_col == 1;
                 }
+                dx_eff = receiver_is_diagonal ? dx_diagonal : dx_cardinal;
 
                 if (z_r >= z_i_old)
                 {

@@ -1,0 +1,22 @@
+# source coupling with the implicit model.
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+snap_initial_surface_to_steady_state: false
+boundary_conditions: oooo
+n_threads: 1
+number_of_iterations: 20
+timestep: 100
+frequency_of_output_writing: 10
+write_output_format: gtiff
+write_fname: lemsnew
+enable_hillslope_transport: true
+enable_nonlinear_hillslopes: true
+critical_hillslope_slope: 0.8
+hillslope_coupling_scheme: source
+hillslope_model: roering_implicit
+n_rows: 30
+n_cols: 30
+cell_size_metres: 5
+random_seed: 3
+erodibility: 1e-4
+hillslope_diffusivity: 0.01

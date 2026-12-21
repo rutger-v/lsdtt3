@@ -1,4 +1,4 @@
-"""Cellular hillslopes, depression topology, and CRN-history products."""
+"""Explicit finite-volume hillslopes, depression topology, and CRN-history products."""
 
 import numpy as np
 
@@ -14,18 +14,18 @@ dem = lsdtt3.fetch_dem(
 )
 channels = lsdtt3.crn_uniform_raster(dem, 0.0)
 
-# Conservative cellular transport can also run independently of fluvial incision.
-cellular = lsdtt3.hillslope_transport_cellular(
+# Conservative explicit finite-volume transport can also run independently of fluvial incision.
+explicit_fv = lsdtt3.hillslope_transport_explicit_fv(
     dem, channels, duration_years=1_000.0, diffusivity=1.0e-2
 )
 
-# The stateful LEM accepts the same cellular process model.
+# The stateful LEM accepts the same explicit finite-volume process model.
 model = lsdtt3.LandscapeModel(
-    dem, timestep_years=1_000.0, hillslope_model="cellular",
+    dem, timestep_years=1_000.0, hillslope_model="roering_explicit_fv",
     fluvial_method="dinf", coupling_regime="coupled", uplift_rate=0.0,
 )
 final_surface = model.run(10).elevation
-print(model.coupling_regime, cellular.n_face_events)
+print(model.coupling_regime, explicit_fv.n_face_events)
 
 # Inspect all nested depressions rather than only candidate sinks.
 hierarchy = lsdtt3.depression_hierarchy(final_surface)

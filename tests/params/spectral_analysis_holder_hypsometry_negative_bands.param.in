@@ -1,0 +1,11 @@
+# holder_hypsometry_n_bands below 0.
+# Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: holderhybad
+
+write_output_format: gtiff
+run_holder_exponent: true
+run_holder_hypsometry: true
+holder_hypsometry_n_bands: -1

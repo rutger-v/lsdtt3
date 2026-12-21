@@ -298,6 +298,47 @@ struct lsdtt_york_fit
 );
 
 // -----------------------------------------------------------------------------
+// Central-moment summary: mean, standard deviation, skewness, excess kurtosis
+//
+// Population (divisor n) central moments of the supplied values:
+//
+//   mean = (1/n) sum x_i
+//   m_k  = (1/n) sum (x_i - mean)^k            k = 2, 3, 4
+//   stddev_population = sqrt(m2)
+//   skewness          = g1 = m3 / m2^1.5
+//   excess_kurtosis   = g2 = m4 / m2^2 - 3      (0 for a normal distribution)
+//
+// These are the plain moment ratios, with no small-sample bias correction
+// (not the adjusted G1 / G2 of some packages).
+//
+// Two passes in double, each summing in input order, so the result is
+// deterministic. When every value is identical (min == max) the mean is set to
+// that value exactly, so m2 = m3 = m4 = 0 exactly rather than rounding noise.
+//
+// Empty input: n_values = 0 and every numeric field NaN. One value, or all
+// values identical: mean defined, m2 = m3 = m4 = 0, stddev_population = 0,
+// skewness and excess_kurtosis NaN (m2 == 0; the ratios are undefined). Same
+// input contract as the rest of this module: valid values only (a NaN in the
+// input makes the results NaN).
+// -----------------------------------------------------------------------------
+struct lsdtt_moment_stats
+{
+    std::size_t n_values = 0;
+
+    double mean              = std::numeric_limits<double>::quiet_NaN();
+    double m2                = std::numeric_limits<double>::quiet_NaN();
+    double m3                = std::numeric_limits<double>::quiet_NaN();
+    double m4                = std::numeric_limits<double>::quiet_NaN();
+    double stddev_population = std::numeric_limits<double>::quiet_NaN();
+    double skewness          = std::numeric_limits<double>::quiet_NaN();
+    double excess_kurtosis   = std::numeric_limits<double>::quiet_NaN();
+};
+
+[[nodiscard]] lsdtt_moment_stats compute_moment_stats(
+    const std::vector<double>& valid_values
+);
+
+// -----------------------------------------------------------------------------
 // Vector wrappers for float / int / other arithmetic types.
 //
 // These wrappers promote input values to double and then call the compiled

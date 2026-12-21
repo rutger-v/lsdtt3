@@ -1,0 +1,10 @@
+# lsdtt lithology property table v1
+# erodibility_convention: map_area
+# m_exponent: 0.45
+# n_exponent: 1
+# provenance: draft from lsdtt-chi-analysis erodibility calibration; DEM f2_dem.tif; lithology map f2_units.gpkg (field lith_primary); samples f2_samples.csv (mm_per_kyr); m/n 0.45, A0 1 m^2, n 1, m 0.45; method unit_in_basin, 12 basins in 10 groups; assumes steady state, E uniform within each basin, quartz-flux weighting ignored
+# K units: m^(0.1) yr^-1 (map area in m^2)
+# bootstrap: nesting_group clusters; the interval in each reference column is the 95 % percentile interval of K
+code,name,erodibility,reference
+1,east,3.862059918e-05,"unit_in_basin from 8 basin entries in 7 nesting groups; K 95 % interval [3.743038e-05, 3.9474168e-05]"
+2,west,9.468477899e-06,"unit_in_basin from 6 basin entries in 5 nesting groups; K 95 % interval [9.079714e-06, 9.9743146e-06]"

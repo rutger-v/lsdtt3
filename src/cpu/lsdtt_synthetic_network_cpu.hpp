@@ -196,6 +196,10 @@ public:
     // ---- outputs (valid after run()) ----
     [[nodiscard]] lsdtt_raster_result get_elevation_raster() const;
     [[nodiscard]] lsdtt_raster_result get_drainage_area_cells_raster() const;
+    // The OCN receiver graph as ArcMap D8 flow-direction codes (E=1, SE=2,
+    // S=4, SW=8, W=16, NW=32, N=64, NE=128; outlets 0; non-land nodata), the
+    // encoding imposed_d8_directions_from_arcmap_raster reads.
+    [[nodiscard]] lsdtt_raster_result get_arcmap_d8_flowdirection_raster() const;
 
     [[nodiscard]] double initial_energy() const noexcept { return energy0_; }
     [[nodiscard]] double final_energy()   const noexcept { return energy_; }

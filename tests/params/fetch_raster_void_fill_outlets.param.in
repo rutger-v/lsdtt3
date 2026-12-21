@@ -1,0 +1,8 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_vf_outlets
+
+# run_fetched_nodata_fill is refused with bounds_mode outlets, before any download.
+bounds_mode: outlets
+outlet_points_fname: basin_stats_outlets.csv
+run_fetched_nodata_fill: true

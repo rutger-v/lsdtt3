@@ -20,9 +20,12 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "lsdtt_http_fetch.hpp"
 #include "lsdtt_raster_fetch.hpp"
 
 namespace lsdtt {
@@ -199,6 +202,185 @@ std::vector<double> distinct_gsds(const std::vector<stac_item>& items);
 // Sort by id: STAC search order is not guaranteed, and later inputs win where
 // GDALWarp inputs overlap, so the order is part of the result.
 void sort_stac_items(std::vector<stac_item>& items);
+
+// ---- Static STAC catalogues (no search API: catalogue -> child -> item) ----
+
+// The hrefs of the links whose rel equals `rel` ("child", "item"), in order.
+// Returns false (with error) only for text that is not a JSON object.
+bool parse_stac_link_hrefs(const std::string&        json,
+                           const std::string&        rel,
+                           std::vector<std::string>& hrefs,
+                           std::string&              error);
+
+// The directory a relative link points into: "./p40_p0/catalog.json" ->
+// "p40_p0", "./w0s40/w0s40.json" -> "w0s40". Empty for any other form
+// (absolute URLs, "../", no directory), which a static catalogue walk must
+// not follow.
+std::string stac_relative_link_name(const std::string& href);
+
+// One STAC Item document (a single Feature, not an ItemCollection).
+struct stac_single_item
+{
+    std::string id;
+    std::string href;      // the asset's href
+    std::string updated;   // properties/updated, "" if absent
+    int         epsg = 0;  // properties/proj:epsg
+};
+
+// Parse an Item and take `asset_key`'s href and the item's proj:epsg. Returns
+// false with error when the text is not a Feature, the asset or its href is
+// missing, or proj:epsg is missing.
+bool parse_stac_single_item(const std::string& json,
+                            const std::string& asset_key,
+                            stac_single_item&  item,
+                            std::string&       error);
+
+// ---- GEM-15 cells (1 x 1 degree, named by the south-west corner) ----
+
+// A signed whole number as GEM-15 writes it in a cell id: 6 -> "6", -9 -> "m9".
+std::string gem15_cell_token(int value);
+
+// The cell id: "w" + lon token + "s" + lat token ("w6s45", "wm9s41", "wm1sm1").
+std::string gem15_cell_id(int lon_sw, int lat_sw);
+
+// The 10 x 10 degree group holding a cell, latitude first, with "p"/"m" for
+// the sign of the group's south-west corner ("p40_p0", "m10_m10", "p30_m120").
+std::string gem15_group_id(int lon_sw, int lat_sw);
+
+struct gem15_cell
+{
+    int lon_sw = 0;
+    int lat_sw = 0;
+    std::string id;
+    std::string group;
+};
+
+// The cells a WGS84 box touches, clipped to the GEM-15 grid
+// [-180, 180) x [-60, 84). A box edge on a whole degree does not add the next
+// cell (east = 7.0 stops at the cell starting at 6). Ordered south to north,
+// west to east. Empty if the box lies wholly outside the grid.
+std::vector<gem15_cell> gem15_cells_for_box(double west, double south, double east, double north);
+
+// ---- Static STAC walk (catalogue rows with a static_stac_root) ----
+
+// Every request the walk makes (collection, group catalogues, Items) goes
+// through one function of the URL. The default (an empty hook) is http_probe
+// with the fetch's timeout and retry options and a body cap of
+// k_static_stac_max_body_bytes, so the HTTP status is kept. Tests install a
+// hook that serves canned bodies and statuses, so every outcome of the walk
+// is checkable offline. Not thread-safe: set it before fetching, and restore
+// the previous hook (the return value) afterwards.
+using static_stac_request_hook = std::function<lsdtt_http_probe_result(const std::string& url)>;
+static_stac_request_hook set_static_stac_request_hook(static_stac_request_hook hook);
+
+// The largest catalogue or Item body the walk reads (GEM-15's collection.json
+// is about 45 kB); a longer body counts as not the expected JSON.
+constexpr std::size_t k_static_stac_max_body_bytes = 4u * 1024u * 1024u;
+
+// GEM-15 COGs are tiled in 512 x 512 blocks on a lattice whose origin is a
+// multiple of 512 native cells in the cell's UTM zone (checked on five cells,
+// 2026-12-05). The smallest download is one compressed block.
+constexpr int k_gem15_block_pixels = 512;
+
+// The block-rounded download estimate (MB) for a static-STAC row: for each
+// cell the output area touches, the 512 x 512 blocks (at the native or the
+// overview resolution GDAL will read) that the area touches in that cell's
+// UTM zone, times 512^2 cells, times the model's bytes per cell. The area is
+// clipped to the cell widened by 0.5 degrees, standing in for the file's NaN
+// padding (the file is larger than its cell). target_epsg 0: frame mode / the
+// bbox. Throws std::runtime_error if a transform fails.
+double static_stac_download_megabytes(const lsdtt_fetch_options&   options,
+                                      const lsdtt_dem_source_info& info,
+                                      int                          target_epsg);
+
+// Write a VRT at vrt_path (/vsimem) holding band 1 of src only (GDALTranslate
+// -b 1 -of VRT). Used for multi-band sources such as the GEM-15 DSM (band 1
+// is the mean surface): fetch_warp_arguments carries no band option and
+// gdalwarp -srcband needs GDAL >= 3.7. Nothing is downloaded beyond the
+// header. Returns false with error if src does not open or the VRT fails.
+bool stage_band1_vrt(const std::string& src, const std::string& vrt_path, std::string& error);
+
+// The whole static-STAC path for `info` (which may be a modified copy of a
+// catalogue row, e.g. a local allowed_asset_prefix in the tests): walk the
+// catalogue, wrap multi-band files, warp onto the snapped target grid, check
+// and stamp. Asset hrefs that are not http(s) URLs are opened as local paths.
+// options.source should be the row's source (gem15).
+lsdtt_fetch_result fetch_static_stac_source(const lsdtt_fetch_options&   options,
+                                            const lsdtt_dem_source_info& info,
+                                            const std::string&           out_path);
+
+// ---- Link diagnosis (lsdtt_fetch_options::diagnose_link_failures) ----
+
+// The probe for a fetch: the row's link_probe_* fields, with the STAC
+// collection the fetch actually uses where the row searches a STAC API (the
+// resolved resolution's collection; planetary_computer: options.pc_collection),
+// and any test override (set_link_probe_overrides) taking precedence.
+lsdtt_link_probe_spec link_probe_for_fetch(const lsdtt_dem_source_info& info,
+                                           const lsdtt_fetch_options&   options);
+
+// What a site does when the link probe is fine (plan section 4.4).
+enum class link_fine_rule
+{
+    keep_original,        // the original result stands
+    cop30_no_tiles_here,  // cop30_aws tiles would not open: a skip saying no
+                          // GLO-30 tiles exist here (open ocean); `detail` = the tiles
+    listed_file_missing   // a file the catalogue lists would not open: the
+                          // catalogue is stale, an error; `detail` = the file
+};
+
+// Diagnose a failed fetch at one site. Returns `original` unchanged when it
+// is ok, already link_stale, or options.diagnose_link_failures is false (no
+// request is made). Otherwise probes the source (link_probe_for_fetch) and
+// the reference hosts, and:
+//   stale       ok = false, skipped = false, link_stale = true,
+//               link_tested_url (masked), link_http_status, the standard
+//               message (link_stale_message) ending with the original
+//   offline     the original
+//   not_judged  the original, its message noting the HTTP status
+//   fine        per `if_fine`
+lsdtt_fetch_result diagnose_link_failure(const lsdtt_dem_source_info& info,
+                                         const lsdtt_fetch_options&   options,
+                                         const lsdtt_fetch_result&    original,
+                                         link_fine_rule               if_fine = link_fine_rule::keep_original,
+                                         const std::string&           detail = "");
+
+// The one stale-link message. Starts with "the download link for this data
+// product does not appear to be working, please check with the provider",
+// then what was being downloaded (title, name, surface model, resolution,
+// provider, from the row and the resolved options), the link tested (query
+// masked, the API key masked), the response (with "(the provider may be
+// temporarily down)" after a 5xx), whether other hosts answered, and
+// `extra_lines` (masked). void_fill_secondary: the product was being fetched
+// as the void-fill secondary (said in the "trying to download" line).
+std::string link_stale_message(const lsdtt_dem_source_info&    info,
+                               const lsdtt_fetch_options&      options,
+                               const lsdtt_link_diagnosis&     diagnosis,
+                               const std::vector<std::string>& extra_lines = {},
+                               bool                            void_fill_secondary = false);
+
+// The OpenTopography download-failure site: an over-limit download is an
+// error; an auth or quota failure (key, 401, 403, quota) a skip with its
+// message unchanged and never diagnosed, so the CLI's keyless fallback still
+// recognises it; anything else a skip, then diagnose_link_failure.
+// `download_error` must already be masked.
+lsdtt_fetch_result opentopography_download_failure(const lsdtt_fetch_options& options,
+                                                   const std::string&         download_error);
+
+// Test hooks. Not thread-safe: set before fetching, restore the previous
+// value (the return value) afterwards.
+//   set_link_prober            every link-check request goes through `prober`
+//                              (empty: http_probe), so tests serve canned
+//                              replies and count calls
+//   set_link_probe_overrides   replaces the probe of the sources it names
+//   set_simulate_no_http       fetch_dem behaves as on a GDAL without curl
+//   set_quiet_passes_debug     GDAL debug messages (which carry URLs) pass
+//                              the fetch's silenced error handler, for the
+//                              test byte counter only
+lsdtt_link_prober set_link_prober(lsdtt_link_prober prober);
+std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>>
+set_link_probe_overrides(std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>> overrides);
+bool set_simulate_no_http(bool simulate);
+bool set_quiet_passes_debug(bool pass);
 
 // Pre-flight size estimates. Pixels of the output grid for `extent` at
 // grid_spacing; bytes downloaded for `n_cells` source cells of `bytes_per_cell`.

@@ -1,0 +1,12 @@
+# holder_max_window_radius_pixels (3) below holder_min_window_radius_pixels (6).
+# Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: holderbad
+
+write_output_format: gtiff
+run_holder_exponent: true
+holder_min_window_radius_pixels: 6
+holder_max_window_radius_pixels: 3
+holder_n_window_scales: 2

@@ -1,0 +1,18 @@
+# Smoke test for the Hölder-conditioned hypsometry with the second-difference
+# estimator and min_max normalisation, on the stream-burning fixture DEM (200 x
+# 200 cells at 30 m, no nodata, no planar patch): 36864 cells with alpha,
+# automatic bands = 20. Writes the summary, both profiles and the joint
+# histogram.
+read_path: __READ_PATH__
+read_fname: sb_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: holderhysd
+
+write_output_format: gtiff
+n_threads: 1
+run_holder_exponent: true
+holder_estimator_algorithm_choice: second_difference
+run_holder_hypsometry: true
+holder_hypsometry_normalisation_choice: min_max
+write_holder_hypsometry_profiles_csv: true
+write_holder_joint_histogram_csv: true

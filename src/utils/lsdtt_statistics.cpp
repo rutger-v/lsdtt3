@@ -465,6 +465,51 @@ double compute_weighted_quantile(const std::vector<double>& values,
     return values[order.back()];
 }
 
+lsdtt_moment_stats compute_moment_stats(const std::vector<double>& valid_values)
+{
+    lsdtt_moment_stats out;
+    const std::size_t n = valid_values.size();
+    out.n_values = n;
+    if (n == 0) return out;
+
+    // Pass 1: sum, min and max, in input order.
+    double sum = 0.0;
+    double vmin = valid_values.front();
+    double vmax = valid_values.front();
+    for (const double v : valid_values)
+    {
+        sum += v;
+        if (v < vmin) vmin = v;
+        if (v > vmax) vmax = v;
+    }
+    const double dn = static_cast<double>(n);
+    // Identical values: the mean is that value exactly, so the deviations are
+    // exactly zero (sum / n can differ from it in the last bit).
+    const double mean = (vmin == vmax) ? vmin : sum / dn;
+
+    // Pass 2: central moments, in input order.
+    double s2 = 0.0, s3 = 0.0, s4 = 0.0;
+    for (const double v : valid_values)
+    {
+        const double d  = v - mean;
+        const double d2 = d * d;
+        s2 += d2;
+        s3 += d2 * d;
+        s4 += d2 * d2;
+    }
+    out.mean = mean;
+    out.m2   = s2 / dn;
+    out.m3   = s3 / dn;
+    out.m4   = s4 / dn;
+    out.stddev_population = std::sqrt(out.m2);
+    if (out.m2 > 0.0)
+    {
+        out.skewness        = out.m3 / (out.m2 * std::sqrt(out.m2));
+        out.excess_kurtosis = out.m4 / (out.m2 * out.m2) - 3.0;
+    }
+    return out;
+}
+
 lsdtt_york_fit fit_york_line(
     const std::vector<double>& x,
     const std::vector<double>& y,

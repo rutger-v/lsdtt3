@@ -131,6 +131,32 @@ for the outputs and the caveats on reading the contrasts.
 `<dir>/{z}/{x}/{y}.mvt` (or `.pbf`) instead of downloading them. With
 `lookup_map_units: false` nothing is downloaded at all.
 
+A failed Macrostrat API lookup does not stop the run (the tiles' lithology text
+is used instead), so its link diagnosis appears as a warning.
+
+## When a download link stops working
+
+When a download fails, the link is checked with one small keyless request
+(the Macrostrat vector tiles: one fixed tile; the Macrostrat API: one lithology definition), and other well-known hosts are tried, to tell the cases apart:
+
+- **stale**: the link fails while other hosts answer. The message starts "the
+  download link for this data product does not appear to be working, please
+  check with the provider", then names what you were trying to download, the
+  provider and the link tested, followed by the original error. The provider has
+  probably moved the data; please report it;
+- **offline**: nothing answered. The message says "could not reach <host> ...:
+  no network connection, or a firewall or proxy is blocking it";
+- **not judged**: HTTP 401, 403, 407 or 429 (a proxy or throttling); the original
+  error is kept, with the status noted.
+
+`run_source_link_check: true` makes the check and stops: it prints a table
+(source, URL, outcome, HTTP status, time) and exits 0 only if every link is
+fine. It downloads no data and needs no bounding box.
+
+```
+lsdtt-fetch-lithology <path> link_check.param     # link_check.param holds: run_source_link_check: true
+```
+
 <!-- BEGIN GENERATED CLI PARAMETERS -->
 ## Parameters
 
@@ -177,6 +203,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `http_timeout_seconds` | `int` | `60` | `param` | - | Maximum seconds for an individual HTTP request. | Bounds how long an unresponsive server can stall the fetch. |
 | `http_connect_timeout_seconds` | `int` | `15` | `param` | - | Maximum seconds to establish a connection. | Keep this short so an offline machine fails promptly. |
 | `http_max_retry` | `int` | `3` | `param` | - | Number of retries on a transient HTTP failure. | Cloud storage occasionally returns 5xx responses; retrying absorbs those without failing the run. |
+| `run_source_link_check` | `bool` | `false` | `param` | - | Check that each download link this tool uses still works, then stop. | Sends one small keyless request per link (a catalogue or capabilities document, an API document, or the first kilobytes of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the tool needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks the Macrostrat vector tiles (one fixed tile) and the Macrostrat API (one lithology definition). Downloads no data and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
 
 ### Output
 

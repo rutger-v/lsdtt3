@@ -17,6 +17,7 @@
 //   full_spectral_analysis            - Perron et al. (2008) spectral analysis
 //   find_significant_frequencies_2d   - significant 2D cells with bearings
 //   spectral_align_bin_trace          - match per-bin traces between bin grids
+//   fit_spectral_slope_in_wavelength_band - spectral slope over a wavelength band
 //   detect_directional_periodicity
 //
 // Notes (wavelet_quadratic_fit):
@@ -44,6 +45,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -2955,13 +2957,17 @@ lsdtt_spectral_analysis_result full_spectral_analysis(
     // Use the sub-rollover beta if available; otherwise fall back to the main
     // rollover beta, and finally to a conservative default.
     double background_beta = rollover.sub_rollover_beta;
+    spectral_sub_rollover_beta_source background_beta_source =
+        spectral_sub_rollover_beta_source::sub_rollover_fit;
     if (!std::isfinite(background_beta) || background_beta <= 0.0)
     {
         background_beta = rollover.rollover_beta;
+        background_beta_source = spectral_sub_rollover_beta_source::rollover_beta;
     }
     if (!std::isfinite(background_beta) || background_beta <= 0.0)
     {
         background_beta = 2.0;
+        background_beta_source = spectral_sub_rollover_beta_source::default_value;
     }
 
     // -------------------------------------------------------------------------
@@ -3031,6 +3037,7 @@ lsdtt_spectral_analysis_result full_spectral_analysis(
     result.rollover_frequency = rollover.rollover_frequency;
     result.rollover_beta = rollover.rollover_beta;
     result.sub_rollover_beta = background_beta;
+    result.sub_rollover_beta_source = background_beta_source;
 
     // Convert flat 2D PSD vectors into array2d outputs
     result.psd_2d = lsdtt_array2d_f(
@@ -3763,6 +3770,123 @@ std::vector<double> spectral_align_bin_trace(
             out[i] = it->second;
         }
     }
+    return out;
+}
+
+// -----------------------------------------------------------------------------
+// spectral_sub_rollover_beta_source_name
+// -----------------------------------------------------------------------------
+const char* spectral_sub_rollover_beta_source_name(
+    spectral_sub_rollover_beta_source source)
+{
+    switch (source)
+    {
+        case spectral_sub_rollover_beta_source::sub_rollover_fit: return "sub_rollover_fit";
+        case spectral_sub_rollover_beta_source::rollover_beta:    return "rollover_beta";
+        case spectral_sub_rollover_beta_source::default_value:    return "default_value";
+    }
+    return "unknown";
+}
+
+// -----------------------------------------------------------------------------
+// validate_spectral_slope_band
+// -----------------------------------------------------------------------------
+void validate_spectral_slope_band(double min_wavelength_metres,
+                                  double max_wavelength_metres)
+{
+    const auto check_one = [](const char* name, double v)
+    {
+        if (!std::isfinite(v) || v <= 0.0)
+        {
+            std::ostringstream msg;
+            msg << name << " must be finite and > 0 (got " << v << ")";
+            throw std::invalid_argument(msg.str());
+        }
+    };
+    check_one("spectral_slope_min_wavelength_metres", min_wavelength_metres);
+    check_one("spectral_slope_max_wavelength_metres", max_wavelength_metres);
+    if (!(min_wavelength_metres < max_wavelength_metres))
+    {
+        std::ostringstream msg;
+        msg << "spectral_slope_min_wavelength_metres (" << min_wavelength_metres
+            << ") must be less than spectral_slope_max_wavelength_metres ("
+            << max_wavelength_metres << ")";
+        throw std::invalid_argument(msg.str());
+    }
+}
+
+// -----------------------------------------------------------------------------
+// fit_spectral_slope_in_wavelength_band
+// -----------------------------------------------------------------------------
+lsdtt_spectral_band_fit_result fit_spectral_slope_in_wavelength_band(
+    const lsdtt_spectral_binned_result& binned,
+    double                              min_wavelength_metres,
+    double                              max_wavelength_metres)
+{
+    validate_spectral_slope_band(min_wavelength_metres, max_wavelength_metres);
+
+    const std::size_t n = binned.frequency.size();
+    if (binned.wavelength.size() != n || binned.psd.size() != n)
+    {
+        throw std::invalid_argument(
+            "lsdtt::fit_spectral_slope_in_wavelength_band: binned frequency, "
+            "wavelength and psd must have the same size"
+        );
+    }
+
+    lsdtt_spectral_band_fit_result out;
+    out.min_wavelength_metres = min_wavelength_metres;
+    out.max_wavelength_metres = max_wavelength_metres;
+
+    std::vector<double> log_f;
+    std::vector<double> log_p;
+    log_f.reserve(n);
+    log_p.reserve(n);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double f  = binned.frequency[i];
+        const double wl = binned.wavelength[i];
+        const double p  = binned.psd[i];
+        if (!std::isfinite(f) || f <= 0.0) continue;
+        if (!std::isfinite(p) || p <= 0.0) continue;
+        if (!(wl >= min_wavelength_metres && wl <= max_wavelength_metres)) continue;
+
+        log_f.push_back(std::log10(f));
+        log_p.push_back(std::log10(p));
+
+        if (out.n_bins == 0)
+        {
+            out.min_frequency_used  = f;
+            out.max_frequency_used  = f;
+            out.min_wavelength_used = wl;
+            out.max_wavelength_used = wl;
+        }
+        else
+        {
+            out.min_frequency_used  = std::min(out.min_frequency_used, f);
+            out.max_frequency_used  = std::max(out.max_frequency_used, f);
+            out.min_wavelength_used = std::min(out.min_wavelength_used, wl);
+            out.max_wavelength_used = std::max(out.max_wavelength_used, wl);
+        }
+        ++out.n_bins;
+    }
+
+    if (out.n_bins < k_spectral_band_fit_min_bins)
+    {
+        return out;
+    }
+
+    const lsdtt_linear_regression_result fit = compute_linear_regression(log_f, log_p);
+    if (!fit.has_finite_slope)
+    {
+        return out;
+    }
+
+    out.beta                = -fit.slope;
+    out.beta_standard_error = fit.slope_standard_error;
+    out.r_squared           = fit.r_squared;
+    out.hurst_exponent      = spectral_hurst_from_beta(out.beta);
+    out.fractal_dimension   = spectral_fractal_dimension_from_beta(out.beta);
     return out;
 }
 

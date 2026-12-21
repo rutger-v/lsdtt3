@@ -199,10 +199,11 @@ separation without a second labelling pass over the whole raster.
 | `<write_fname>_labelled_flat_mask.tif` | always |
 | `<write_fname>_relief.tif`, `_relief_flat_mask.tif` | `write_metric_flat_mask_rasters` |
 | `<write_fname>_admission_gradient.tif` | `write_admission_gradient_raster` |
-| `<write_fname>_relief_cdf.csv`, `_dist_fits.csv` | always |
+| `<write_fname>_relief_cdf.csv`, `_<metric>_dist_fits.csv` | always |
 | `<write_fname>_relief_adaptive_cdf.csv` | `relief_threshold_algorithm_choice: cdf_divergence` |
-| `<write_fname>_flat_vertical_excess_curvature.tif`, `_slope_break_*` | the slope-break switches |
-| `<write_fname>_plane_fits.csv`, `_plane_residual.tif`, `_residual_relief*.tif` | `run_plane_analysis` |
+| `<write_fname>_relief_qq.csv` | `relief_threshold_algorithm_choice: qq_gaussian` |
+| `<write_fname>_plane_fits.csv`, `_plane_residual.tif`, `_residual_relief*.tif`, `_residual_relief_merge_candidates.csv` | `run_plane_analysis` |
+| `<write_fname>_plane_on_label_rmse.csv` | `run_plane_analysis` and `write_plane_on_label_rmse` |
 | `<write_fname>_README.csv` / `.html` | every successful run — the resolved parameters for that run |
 
 ---

@@ -13,6 +13,9 @@
 # 600 steps of 25 yr = 15 kyr, several relaxation times: delta_max_z reaches
 # exactly 0 well before the end, so the assertion is on a converged state and
 # not on a snapshot of a still-moving field.
+#
+# The exact steady hill (L = 50 m) has a maximum of 4.8554 m and a row mean of
+# 3.1861 m; the test bands are set around those.
 read_path: __READ_PATH__
 read_fname: lemstrip_hillslope_strip.tif
 channel_mask_fname: lemstrip_hillslope_strip_channel_mask.tif

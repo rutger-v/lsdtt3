@@ -208,6 +208,17 @@ if(Eigen3_FOUND)
     target_compile_definitions(lsdtt3_runtime PUBLIC LSDTT_HAS_EIGEN=1)
 endif()
 
+# PROJ C API for the grid-availability warning (src/core/lsdtt_proj_grid_check):
+# only the PROJ beside GDAL's own library (see the helper).
+include("${LSDTT3_SOURCE_DIR}/cmake/lsdtt_find_proj_api.cmake")
+if(LSDTT_PROJ_API_FOUND)
+    target_include_directories(lsdtt3_runtime PRIVATE ${LSDTT_PROJ_INCLUDE_DIR})
+    target_link_libraries(lsdtt3_runtime PUBLIC ${LSDTT_PROJ_LIBRARY})
+    target_compile_definitions(lsdtt3_runtime PRIVATE LSDTT_HAS_PROJ_API=1)
+elseif(LSDTT_PYTHON_RELEASE_WHEEL)
+    message(FATAL_ERROR "A release wheel needs the PROJ headers and library (beside GDAL's) for the grid check")
+endif()
+
 # Both shared objects are installed into the Python package. The platform
 # runtime path makes _core locate liblsdtt3_runtime beside it, independently
 # of the root build.
@@ -269,9 +280,11 @@ if(LSDTT_PYTHON_CLI)
     lsdtt_python_cli(lsdtt-synthetic-networks "cli/lsdtt-synthetic-networks.cpp")
     lsdtt_python_cli(lsdtt-surface-metrics "cli/lsdtt-surface-metrics.cpp")
     lsdtt_python_cli(lsdtt-slope-area "cli/lsdtt-slope-area.cpp")
+    lsdtt_python_cli(lsdtt-slope-stability "cli/lsdtt-slope-stability.cpp")
     lsdtt_python_cli(lsdtt-channel-extraction "cli/lsdtt-channel-extraction.cpp")
     lsdtt_python_cli(lsdtt-internal-drainage "cli/lsdtt-internal-drainage.cpp")
     lsdtt_python_cli(lsdtt-hillslope-channel-coupling "cli/lsdtt-hillslope-channel-coupling.cpp")
+    lsdtt_python_cli(lsdtt-hillslope-channel-tagging "cli/lsdtt-hillslope-channel-tagging.cpp")
     lsdtt_python_cli(lsdtt-drainage-analysis "cli/lsdtt-drainage-analysis.cpp")
     lsdtt_python_cli(lsdtt-distributed-hydrology "cli/lsdtt-distributed-hydrology.cpp")
     lsdtt_python_cli(lsdtt-feature-finder "cli/lsdtt-feature-finder.cpp")
@@ -291,6 +304,7 @@ if(LSDTT_PYTHON_CLI)
     lsdtt_python_cli(lsdtt-water-centreline "cli/lsdtt-water-centreline.cpp")
     lsdtt_python_cli(lsdtt-cosmo-tool "cli/lsdtt-cosmo-tool.cpp")
     lsdtt_python_cli(lsdtt-cosmo-prediction "cli/lsdtt-cosmo-prediction.cpp")
+    lsdtt_python_cli(lsdtt-cosmo-storage "cli/lsdtt-cosmo-storage.cpp")
     lsdtt_python_cli(lsdtt-cosmo-landslides "cli/lsdtt-cosmo-landslides.cpp")
     lsdtt_python_cli(lsdtt-cosmo-column-tool "cli/lsdtt-cosmo-column-tool.cpp")
     lsdtt_python_cli(lsdtt-marsh-topography "cli/lsdtt-marsh-topography.cpp")
@@ -383,15 +397,46 @@ if(LSDTT_PYTHON_RELEASE_WHEEL)
                 "LSDTT_PYTHON_RELEASE_WHEEL=ON. Set it explicitly to the "
                 "corresponding runtime-data directory.")
         endif()
+        # Homebrew's share/proj is a symlink into the Cellar. Installed as is,
+        # the wheel (a zip, which cannot hold the link) got no PROJ data at
+        # all: the v0.10.0 macOS wheels have no proj.db. Install from the real
+        # directory.
+        get_filename_component(_lsdtt_real_data_dir "${${LSDTT_PYTHON_RUNTIME_DATA}}" REALPATH)
+        set(${LSDTT_PYTHON_RUNTIME_DATA}_REAL "${_lsdtt_real_data_dir}")
     endforeach()
+    if(NOT EXISTS "${LSDTT_PYTHON_PROJ_DATA_DIR_REAL}/proj.db")
+        message(FATAL_ERROR "No proj.db in ${LSDTT_PYTHON_PROJ_DATA_DIR_REAL}")
+    endif()
 
     # share/gdal and share/proj, NOT gdal_data/proj_data: lsdtt::gdal_init()
     # probes <root>/share/gdal and <root>/share/proj, and lsdtt3/__init__ points
     # that probe at this package directory. Matching the layout is what lets the
     # wheel's own data win over whatever PROJ data the interpreter's environment
     # happens to have -- see bindings/geospatial_runtime.cpp.
-    install(DIRECTORY "${LSDTT_PYTHON_GDAL_DATA_DIR}/"
+    install(DIRECTORY "${LSDTT_PYTHON_GDAL_DATA_DIR_REAL}/"
         DESTINATION lsdtt3/share/gdal)
-    install(DIRECTORY "${LSDTT_PYTHON_PROJ_DATA_DIR}/"
-        DESTINATION lsdtt3/share/proj)
+    # Datum grids excluded: Homebrew's PROJ installs PROJ-data (about 760 MB of
+    # GeoTIFF grids), which made the v0.11.0 macOS wheels 815 MB. The Linux and
+    # Windows wheels carry proj.db and the support files only.
+    install(DIRECTORY "${LSDTT_PYTHON_PROJ_DATA_DIR_REAL}/"
+        DESTINATION lsdtt3/share/proj
+        PATTERN "*.tif" EXCLUDE
+        PATTERN "*.tiff" EXCLUDE
+        PATTERN "*.gsb" EXCLUDE
+        PATTERN "*.gtx" EXCLUDE
+        PATTERN "*.byn" EXCLUDE
+        PATTERN "*.lla" EXCLUDE)
+    # The default datum-shift and geoid grids every platform carries (about
+    # 6 MB, checksums verified; see docs/what_is_lsdtt3/note_on_grids.md).
+    set(LSDTT_PYTHON_PROJ_GRIDS_DIR "${CMAKE_CURRENT_BINARY_DIR}/proj_default_grids")
+    execute_process(
+        COMMAND "${Python_EXECUTABLE}" "${LSDTT3_SOURCE_DIR}/tools/fetch_proj_grids.py"
+                --dir "${LSDTT_PYTHON_PROJ_GRIDS_DIR}" fetch --defaults
+        RESULT_VARIABLE _lsdtt_grids_result)
+    if(NOT _lsdtt_grids_result EQUAL 0)
+        message(FATAL_ERROR "Could not fetch the default PROJ grids into ${LSDTT_PYTHON_PROJ_GRIDS_DIR}")
+    endif()
+    install(DIRECTORY "${LSDTT_PYTHON_PROJ_GRIDS_DIR}/"
+        DESTINATION lsdtt3/share/proj
+        FILES_MATCHING PATTERN "*.tif")
 endif()

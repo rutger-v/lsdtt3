@@ -1,0 +1,110 @@
+# gauged_basins: score the channel network above each gauge for one straight
+# chi-elevation line, and draw the profiles and their misfit.
+#
+#   (DEMs on disk) -> lsdtt-chi-analysis -> candidates.csv
+#                                        -> figures (lsdviztools3)
+#
+# Copy this file, edit the copy, and run it with
+#
+#   pixi run -e workflows snakemake --cores 4 --snakefile workflows/Snakefile \
+#       --directory workflows --configfile workflows/config/my_gauges.yaml
+#
+# Relative paths are relative to the workflows/ directory, and $VARIABLES in
+# groups_fname are expanded. Keep the output root outside the repository when
+# the gauge table is not public.
+
+workflow_name: "gauged_basins"
+run_id: "gauged-basins"
+
+io:
+  root: "results"                   # outputs go to <root>/<run_id>/
+
+analysis:
+  module: "gauged_basins"
+
+stages:
+  report: true
+
+gauged_basins:
+  # CSV with one row per DEM and the columns
+  #   group            a name, used for the output folder
+  #   dem_fname        the DEM
+  #   points_fname     CSV of the gauges inside it
+  #   lithology_fname  optional: polygons for the dominant lithology of each basin
+  # Paths in the table are relative to the folder the table is in.
+  groups_fname: "$GBS_GROUPS_TABLE"
+  # only_groups: ["alps_0001"]      # run only these
+
+  # Dam points: the geodatabase of the Global Dam Watch database v1.0
+  # (doi:10.6084/m9.figshare.25988293, 57 MB zipped). $VARIABLES are expanded.
+  # null = dams are not looked at, and the two dam cutoffs below do nothing.
+  dams_fname: null                  # e.g. "$GDW_DATABASE"
+
+  # lsdtt-chi-analysis parameters, written to its parameter file as they are.
+  # The workflow sets read_path, read_fname, write_path, write_fname,
+  # sample_points_fname, lithology_fname and dams_fname itself.
+  chi_analysis:
+    n_threads: 4
+    raster_is_filled: false
+    threshold_contributing_pixels: 100
+    chi_A0: 1
+    # 0.1 to 1.0 in steps of 0.025, given as a list so the values are exact.
+    m_over_n: [0.1, 0.125, 0.15, 0.175, 0.2, 0.225, 0.25, 0.275, 0.3, 0.325, 0.35, 0.375, 0.4, 0.425, 0.45,
+               0.475, 0.5, 0.525, 0.55, 0.575, 0.6, 0.625, 0.65, 0.675, 0.7, 0.725, 0.75, 0.775, 0.8, 0.825,
+               0.85, 0.875, 0.9, 0.925, 0.95, 0.975, 1.0]
+    fit_chi_networks: false          # one straight line only: no segments or knickpoints
+    write_sample_basin_ksn_tables: false   # one file per m/n, not needed for the score
+    chi_steady_state_misfit_bins: 20
+
+    # The columns of the points files
+    sample_points_id_columns: "dataset,gauge_id"
+    sample_points_reported_area_column: "area_km2"
+
+    # Snapping by reported area; coordinates with 2 decimals or fewer are
+    # searched over a wider radius.
+    sample_basin_snap_max_search_radius_metres: 500
+    sample_basin_coarse_coordinate_decimals: 2
+    sample_basin_coarse_coordinate_snap_max_search_radius_metres: 2000
+    sample_basin_area_mismatch_tolerance: 1.25
+    sample_basin_area_mismatch_action: "flag"
+
+  # Which basins are kept. candidates.csv lists every point with its scores, an
+  # is_candidate column (1 or 0) and the criteria it failed, so changing a
+  # cutoff reruns only this table, not the chi analysis. null = not applied.
+  # The values are starting points, read from a few tens of basins: check them
+  # against the figures. The Durbin-Watson and bend-share cutoffs hold for
+  # chi_steady_state_misfit_bins: 20 only.
+  candidate_criteria:
+    min_r2_linear_best: 0.80         # size of the misfit from one straight line
+    min_durbin_watson: 0.25          # whole network: lower = the misfit bends
+    min_durbin_watson_trunk: 0.25    # the trunk on its own
+    max_bend_share: 0.35             # must be below this: part of the misfit shared by the network
+    min_n_sources: null              # fewest channel heads
+    # Large dams reject a basin whatever their age. Most capacities in the
+    # database are estimates; n_dams_unknown_capacity counts the dams with none.
+    max_allowed_dam_capacity_mcm: 100   # rejected from this size of one dam, million m3
+    max_allowed_dam_storage_mm: 50   # rejected from this storage of all dams, as a depth over the basin
+    exclude_mn_at_sweep_edge: true   # the best m/n is the first or last one tried
+    exclude_area_mismatch: true      # basin area differs from the reported area
+
+  # One set of PNGs for the whole run: the chi-elevation profile of every scored
+  # basin, with its misfit from the straight line under it. Each channel pixel
+  # is written to a CSV for this, so turn it off for a run of thousands of
+  # gauges (use only_groups to look at some of them).
+  chi_figures: true
+  # Options of lsdviz3-chi-linearity, without the leading --.
+  chi_figure_options:
+    fit: "auto"                      # "auto" | "on" | "off" (profiles only, no line or misfit)
+    sort: "input"                    # input | r2 | durbin_watson | bend_share
+    labels: "id"                     # id | number (figures that must not show the ids)
+    columns: 4
+    basins_per_page: 12
+
+# Figures need lsdviztools3. auto draws them when it is found and skips them
+# when it is not; true requires it; false never looks. See config/config.yaml.
+figures:
+  enabled: "auto"
+  lsdviz3_command_prefix: ""        # e.g. "pixi run --manifest-path /path/to/lsdviztools3/pixi.toml"
+
+executables:
+  chi_analysis: "../build/lsdtt-chi-analysis"

@@ -1,0 +1,11 @@
+# 1 to 5 m at the tiny DEM's 1 m cells rounds to 1..5 pixels, too few for the
+# default 8 distinct radii. Refused once the DEM (its cell size) is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: holderbad
+
+write_output_format: gtiff
+run_holder_exponent: true
+holder_min_window_radius_metres: 1
+holder_max_window_radius_metres: 5

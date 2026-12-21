@@ -1,0 +1,28 @@
+# lsdtt-chi-analysis sample-basin table on the V-valley fixture
+# (lsdtt-test-sample-basins --write-fixtures): 21 x 60 cells of 100 m, the floor
+# cell (10, c) drains 0.21 (60 - c) km^2. Ten samples with no erosion rate:
+# a nested chain, a duplicate, a too-small basin, a 2-decimal point snapped
+# within the coarse radius and the same point with 7 decimals (normal radius,
+# fails), an area mismatch (flagged), a point off the grid and a basin on the
+# open edge. Checked by lsdtt-test-sample-basins --check-cli.
+read_path: __READ_PATH__
+read_fname: sb_valley_dem.tif
+write_path: __WRITE_PATH__
+write_fname: sbpts
+
+raster_is_filled: true
+boundary_conditions: nnno
+threshold_contributing_pixels: 100
+m_over_n: 0.45
+chi_A0: 1
+fit_chi_networks: false
+
+sample_points_fname: sb_valley_samples.csv
+sample_points_id_columns: dataset,gauge_id
+sample_points_passthrough_columns: river
+sample_basin_snap_max_search_radius_metres: 500
+sample_basin_coarse_coordinate_decimals: 2
+sample_basin_coarse_coordinate_snap_max_search_radius_metres: 2000
+sample_basin_area_mismatch_action: flag
+
+write_sample_basin_chi_steady_state_points: true

@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <limits>
+#include <tuple>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -14,6 +16,7 @@
 #include "binding_common.hpp"
 #include "flow_products.hpp"
 #include <cpu/lsdtt_channel_network_analysis_cpu.hpp>
+#include <cpu/lsdtt_strahler_tokunaga_analysis_cpu.hpp>
 #include <cpu/lsdtt_chi_extraction_cpu.hpp>
 #include <cpu/lsdtt_chi_network_analysis_cpu.hpp>
 #include <cpu/lsdtt_chi_data_maps_cpu.hpp>
@@ -365,6 +368,64 @@ nb::object network_junction_angles(const ChannelNetwork& network, nb::object jun
     data["donor_1_area_m2"] = donor_1_area; data["donor_2_area_m2"] = donor_2_area; data["junction_area_m2"] = area;
     data["donor_opening_angle_deg"] = opening; data["donor_1_receiver_angle_deg"] = donor_1_receiver; data["donor_2_receiver_angle_deg"] = donor_2_receiver; data["bending_angle_signed_deg"] = bend; data["bending_angle_abs_deg"] = bend_abs;
     return nb::module_::import_("pandas").attr("DataFrame")(data);
+}
+
+// Strahler channels and Tokunaga statistics: the pipeline of
+// lsdtt-channel-network-analysis (write_tokunaga_summary_data,
+// tokunaga_reject_nodata_edge_channels) on the full network.
+nb::dict network_tokunaga(const ChannelNetwork& network, const Raster& dem, bool reject_incomplete_channels)
+{
+    const auto& m = dem.native().get_meta();
+    if (m.n_rows != network.flow().n_rows() || m.n_cols != network.flow().n_cols())
+        throw std::invalid_argument("dem must have the same grid shape as the network's flow topology");
+    auto sn = lsdtt::build_strahler_channel_network(network.flow(), network.native(), dem.native());
+    lsdtt::assign_tokunaga_receiver_channels(sn);
+    lsdtt::flag_strahler_channel_basin_completeness(sn, network.flow());
+    lsdtt::lsdtt_tokunaga_options opts;
+    opts.reject_incomplete_channels = reject_incomplete_channels;
+    const auto t = lsdtt::analyse_tokunaga_self_similarity(sn, opts);
+    nb::object frame = nb::module_::import_("pandas").attr("DataFrame");
+
+    std::vector<std::int32_t> cid, ord, uj, dj, rcid, rord, off; std::vector<std::int64_t> uf, df, npx;
+    std::vector<double> len, drop, slope; nb::list side, complete, to_outlet;
+    for (const auto& c : sn.channels) {
+        if (c.empty()) continue;
+        cid.push_back(c.channel_id); ord.push_back(c.strahler_order); uj.push_back(c.upstream_junction); dj.push_back(c.downstream_junction);
+        uf.push_back(c.upstream_flat); df.push_back(c.downstream_flat); npx.push_back(static_cast<std::int64_t>(c.size()));
+        len.push_back(c.total_length_metres); drop.push_back(c.elevation_drop_metres); slope.push_back(c.mean_slope);
+        rcid.push_back(c.receiver_channel_id); rord.push_back(c.receiver_order); off.push_back(c.tokunaga_offset);
+        side.append(c.side_tributary); complete.append(c.basin_complete); to_outlet.append(c.flows_to_outlet);
+    }
+    nb::dict ch; ch["channel_id"] = cid; ch["strahler_order"] = ord; ch["upstream_junction"] = uj; ch["downstream_junction"] = dj;
+    ch["upstream_flat"] = uf; ch["downstream_flat"] = df; ch["n_pixels"] = npx; ch["total_length_metres"] = len;
+    ch["elevation_drop_metres"] = drop; ch["mean_slope"] = slope; ch["receiver_channel_id"] = rcid; ch["receiver_order"] = rord;
+    ch["tokunaga_offset"] = off; ch["side_tributary"] = side; ch["basin_complete"] = complete; ch["flows_to_outlet"] = to_outlet;
+
+    std::vector<std::int32_t> o_order; std::vector<std::int64_t> o_n, o_inc, o_used;
+    for (const auto& r : t.order_counts) { o_order.push_back(r.order); o_n.push_back(r.n_channels); o_inc.push_back(r.n_incomplete); o_used.push_back(r.n_used); }
+    nb::dict oc; oc["order"] = o_order; oc["n_channels"] = o_n; oc["n_incomplete"] = o_inc; oc["n_used"] = o_used;
+
+    std::vector<std::int32_t> p_i, p_j, p_k; std::vector<std::int64_t> p_nij, p_nj; std::vector<double> p_t;
+    for (const auto& r : t.pair_counts) { p_i.push_back(r.donor_order); p_j.push_back(r.receiver_order); p_k.push_back(r.receiver_order - r.donor_order); p_nij.push_back(r.n_side_tributaries); p_nj.push_back(r.n_receiving_channels); p_t.push_back(r.t_ij); }
+    nb::dict pc; pc["donor_order"] = p_i; pc["receiver_order"] = p_j; pc["offset"] = p_k; pc["n_side_tributaries"] = p_nij; pc["n_receiving_channels"] = p_nj; pc["t_ij"] = p_t;
+
+    std::vector<std::int32_t> s_k, s_nj; std::vector<std::int64_t> s_ns, s_nr; std::vector<double> s_mean, s_pool;
+    for (const auto& r : t.offset_stats) { s_k.push_back(r.offset); s_nj.push_back(r.n_receiver_orders); s_ns.push_back(r.n_side_tributaries); s_nr.push_back(r.n_receiving_channels); s_mean.push_back(r.mean_t); s_pool.push_back(r.pooled_t); }
+    nb::dict os; os["offset"] = s_k; os["n_receiver_orders"] = s_nj; os["n_side_tributaries"] = s_ns; os["n_receiving_channels"] = s_nr; os["mean_t"] = s_mean; os["pooled_t"] = s_pool;
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    nb::list fits;
+    for (const auto& [name, f, rmse] : {std::make_tuple(std::string("ols"), t.fit, t.rmse_log_space),
+                                        std::make_tuple(std::string("poisson"), t.fit_poisson, nan)}) {
+        nb::dict r; r["method"] = name; r["valid"] = f.valid; r["a"] = f.a; r["c"] = f.c; r["intercept"] = f.intercept; r["exponent"] = f.exponent;
+        r["r_squared"] = f.r_squared; r["n_offsets_used"] = f.n_offsets_used; r["rmse_log_space"] = rmse; r["exponent_se"] = f.exponent_se;
+        r["n_pairs_used"] = f.n_pairs_used; fits.append(r);
+    }
+    nb::dict out;
+    out["channels"] = frame(ch); out["order_counts"] = frame(oc); out["pair_counts"] = frame(pc);
+    out["offset_stats"] = frame(os); out["fits"] = frame(fits);
+    out["n_creator_channels"] = t.n_creator_channels; out["rejected_incomplete_channels"] = t.rejected_incomplete_channels;
+    return out;
 }
 
 nb::object network_basin_com_bearings(const ChannelNetwork& network, bool bearings_relative_to_true_north)
@@ -798,6 +859,41 @@ pandas.DataFrame
     ``direction_y``, ``bearing_deg`` (compass degrees, 0 = grid north,
     or true north as above, clockwise), ``fit_linearity``, ``representative_flat``,
     ``representative_x``, ``representative_y``.
+)doc")
+        .def("tokunaga", &network_tokunaga, nb::arg("dem"), nb::arg("reject_incomplete_channels") = true, R"doc(
+Strahler channels and Tokunaga self-similarity statistics of the network.
+
+The analysis of ``lsdtt-channel-network-analysis``
+(``write_tokunaga_summary_data``). A *Strahler channel* is a maximal run of
+links of one order. A channel of order i ending on a channel of order j > i
+is a side tributary of it, unless it is one of the order j - 1 channels that
+meet at that channel's upstream junction and create it (a lower order
+entering at that junction is a side tributary). With N_j the order-j
+channels and N_ij the order-i side tributaries of order-j channels,
+T_ij = N_ij / N_j; per offset k = j - i, ``mean_t`` is the mean of
+T_{j-k,j} over j (zeros included) and ``pooled_t`` is
+sum N_{j-k,j} / sum N_j. Two fits of T_k = a c^(k-1) are returned: ``ols``
+(least squares of log mean_t on k - 1) and ``poisson`` (maximum-likelihood
+Poisson GLM on the (i, j) cells with log N_j as offset; ``exponent_se`` is
+the standard error of log c). Tokunaga c is unrelated to the discharge-area
+exponent of hydrology.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m) on the flow grid, for channel lengths, drops and slopes.
+reject_incomplete_channels : bool, default=True
+    Leave out channels whose basin touches an open edge or nodata (CLI
+    ``tokunaga_reject_nodata_edge_channels``): their order or side
+    tributaries may be truncated. Set False only for a network known to be
+    whole.
+
+Returns
+-------
+dict
+    ``channels``, ``order_counts``, ``pair_counts``, ``offset_stats`` and
+    ``fits`` (pandas DataFrames with the columns of the CLI's tables),
+    ``n_creator_channels`` and ``rejected_incomplete_channels``.
 )doc")
         .def("junction_angles", &network_junction_angles, nb::arg("junctions") = nb::none(), nb::arg("mode") = "full_link", nb::arg("fixed_length_metres") = 0.0, nb::arg("fixed_n_pixels") = 0, nb::arg("min_nodes") = 2, R"doc(
 Measure two-donor confluence angles in compass degrees.

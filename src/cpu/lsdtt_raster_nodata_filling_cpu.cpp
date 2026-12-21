@@ -10,11 +10,15 @@
 #include "lsdtt_raster_nodata_filling_cpu.hpp"
 #include "../utils/lsdtt_grid_neighbours.hpp"
 #include "../cpu/lsdtt_raster_cpu.hpp"
+#include "../utils/lsdtt_statistics.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <queue>
+#include <unordered_map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -261,14 +265,34 @@ static void fill_iterative_weighted_average(
 //   external sparse matrix library is required.
 //
 // The system is symmetric positive definite so CG is guaranteed to converge.
+//
+// The operator is described by a node-class array rather than the interior
+// mask, so the same solver serves fill_voids:
+//   k_node_unknown  - a solve node (an entry of x)
+//   k_node_known    - a Dirichlet value; counted in k, contributes to b
+//   k_node_excluded - left out of the stencil (zero flux), like the raster edge
+// fill_interior_nodata marks interior voids unknown and everything else known,
+// which is exactly the operator it has always used: every in-bounds neighbour
+// of an interior void is either a void or a valid pixel.
+//
+// The matvec, right-hand side and CG are templated on the scalar type T.
+// fill_interior_nodata, the fill_voids laplacian and the delta surface all use
+// the double instance without restart. Until 2026-12-06 fill_interior_nodata
+// used the float instance with a restart every 50 iterations; that stalled at
+// max_iter on a ~1000 px void, leaving a 1.71 m error (measure_void_fill_solver),
+// so it was changed and its output pins were re-frozen.
 
-// Index void pixels - assign each interior void pixel a sequential integer ID.
-// Returns the mapping from (row, col) to void ID, and the reverse mapping.
+static constexpr uint8_t k_node_excluded = 0;
+static constexpr uint8_t k_node_known    = 1;
+static constexpr uint8_t k_node_unknown  = 2;
+
+// Index unknown pixels - assign each unknown pixel a sequential integer ID in
+// row-major order. Returns the number of unknowns.
 static int index_void_pixels(
-    const lsdtt_array2d<uint8_t>& interior,
-    lsdtt_array2d<int>&           void_id,   // output: -1 = not void, else ID
-    std::vector<int>&             void_rows, // output: row of void pixel i
-    std::vector<int>&             void_cols, // output: col of void pixel i
+    const lsdtt_array2d<uint8_t>& node,
+    lsdtt_array2d<int>&           void_id,   // output: -1 = not unknown, else ID
+    std::vector<int>&             void_rows, // output: row of unknown i
+    std::vector<int>&             void_cols, // output: col of unknown i
     int nrows, int ncols)
 {
     int n_void = 0;
@@ -276,7 +300,7 @@ static int index_void_pixels(
     {
         for (int c = 0; c < ncols; ++c)
         {
-            if (interior(r, c) != 0)
+            if (node(r, c) == k_node_unknown)
             {
                 void_id(r, c) = n_void;
                 void_rows.push_back(r);
@@ -289,19 +313,20 @@ static int index_void_pixels(
 }
 
 // Matrix-vector product A*x for the Laplacian system.
-// A*x[i] = n_nbr[i] * x[i] - sum of x[j] for void neighbours j
-//         - sum of dem[j] for known-value neighbours j (contributes to b)
-// Here we compute A*x - the b contribution is handled separately.
+// A*x[i] = n_nbr[i] * x[i] - sum of x[j] for unknown neighbours j
+// where n_nbr counts the in-bounds, non-excluded neighbours. Known neighbours
+// contribute to b, handled separately.
+template <typename T>
 static void laplacian_matvec(
-    const std::vector<float>&  x,
-    std::vector<float>&        result,
-    const lsdtt_array2d<uint8_t>& interior,
-    const lsdtt_array2d<int>&  void_id,
-    const std::vector<int>&    void_rows,
-    const std::vector<int>&    void_cols,
+    const std::vector<T>&         x,
+    std::vector<T>&               result,
+    const lsdtt_array2d<uint8_t>& node,
+    const lsdtt_array2d<int>&     void_id,
+    const std::vector<int>&       void_rows,
+    const std::vector<int>&       void_cols,
     int nrows, int ncols, int n_void)
 {
-    result.assign(n_void, 0.0f);
+    result.assign(n_void, T(0));
 
     for (int i = 0; i < n_void; ++i)
     {
@@ -315,31 +340,36 @@ static void laplacian_matvec(
             const int nc = c + k_nd_dc[n];
 
             if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+            if (node(nr, nc) == k_node_excluded) continue;  // zero flux
             ++n_nbr;
 
-            if (interior(nr, nc) != 0)
+            if (node(nr, nc) == k_node_unknown)
             {
-                // Void neighbour - contributes to A*x
+                // Unknown neighbour - contributes to A*x
                 const int j = void_id(nr, nc);
                 result[i] -= x[j];
             }
             // Known-value neighbours contribute to b, handled separately
         }
 
-        result[i] += static_cast<float>(n_nbr) * x[i];
+        result[i] += static_cast<T>(n_nbr) * x[i];
     }
 }
 
 // Build the right-hand side vector b.
-// b[i] = sum of known dem values for all valid neighbours of void pixel i
-static std::vector<float> build_rhs(
-    const lsdtt_array2d<float>&   dem,
-    const lsdtt_array2d<uint8_t>& interior,
+// b[i] = sum of known values for all known neighbours of unknown i.
+// If row_offset is given, b[i] = sum of (value - row_offset[i]) instead: the
+// system for x - row_offset, exact because constants solve the operator.
+template <typename T, typename V>
+static std::vector<T> build_rhs(
+    const lsdtt_array2d<V>&       values,
+    const lsdtt_array2d<uint8_t>& node,
     const std::vector<int>&       void_rows,
     const std::vector<int>&       void_cols,
-    int nrows, int ncols, int n_void)
+    int nrows, int ncols, int n_void,
+    const std::vector<double>*    row_offset = nullptr)
 {
-    std::vector<float> b(n_void, 0.0f);
+    std::vector<T> b(n_void, T(0));
 
     for (int i = 0; i < n_void; ++i)
     {
@@ -352,10 +382,13 @@ static std::vector<float> build_rhs(
             const int nc = c + k_nd_dc[n];
 
             if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
-            if (interior(nr, nc) != 0) continue;  // void neighbour - in A, not b
+            if (node(nr, nc) != k_node_known) continue;  // unknown: in A; excluded: nowhere
 
-            // Known valid neighbour - contributes to b
-            b[i] += dem(nr, nc);
+            // Known neighbour - contributes to b
+            if (row_offset)
+                b[i] += static_cast<T>(static_cast<double>(values(nr, nc)) - (*row_offset)[i]);
+            else
+                b[i] += values(nr, nc);
         }
     }
 
@@ -369,62 +402,90 @@ static std::vector<float> build_rhs(
 //   - Dot products accumulated in double to avoid float32 rounding errors
 //     that cause stagnation or divergence for elevation-scale values.
 //   - Warm start from b[i] / max(n_boundary_neighbours, 1) (local mean of
-//     known boundary values) rather than raw b[i] sum.
+//     known boundary values) rather than raw b[i] sum, unless zero_start.
 //   - p_dot_Ap <= 0 triggers an early-exit restart rather than silent divergence.
-//   - Residual r is recomputed from scratch every k_cg_restart_interval
+//   - Residual r is recomputed from scratch every restart_interval
 //     iterations to prevent drift from accumulated rounding errors.
 //   - Voids with no boundary conditions (b entirely zero) are detected and
 //     returned as zero rather than attempting to solve an underdetermined system.
-static constexpr int k_cg_restart_interval = 50;
+//
+// Stopping test: ||r||^2 <= tolerance^2 * max(||b||^2, norm_floor_sq).
+// fill_interior_nodata uses norm_floor_sq = 1, i.e. effectively absolute for
+// small right-hand sides.
 
-static std::vector<float> conjugate_gradient(
-    const std::vector<float>&     b,
-    const lsdtt_array2d<uint8_t>& interior,
+struct cg_settings
+{
+    int         max_iter         = 10000;
+    double      tolerance        = 1e-6;
+    double      norm_floor_sq    = 1.0;
+    int         restart_interval = 0;  // 0 = never
+    bool        zero_start       = false;
+    const char* label            = "lsdtt::fill_interior_nodata (laplacian)";
+    const char* zero_rhs_message = "void region has no boundary conditions - returning zero fill.";
+};
+
+struct cg_report
+{
+    int    iterations        = 0;
+    double relative_residual = 0.0;
+};
+
+template <typename T>
+static std::vector<T> conjugate_gradient(
+    const std::vector<T>&         b,
+    const lsdtt_array2d<uint8_t>& node,
     const lsdtt_array2d<int>&     void_id,
     const std::vector<int>&       void_rows,
     const std::vector<int>&       void_cols,
     int nrows, int ncols,
     int n_void,
-    int max_iter, float tolerance)
+    const cg_settings& settings,
+    cg_report*         report = nullptr)
 {
+    const int max_iter = settings.max_iter;
+
     // Check for a singular system - void with no boundary conditions at all.
     // This happens when a void pixel is entirely surrounded by other void pixels.
     // In this case b is all zero and the system is underdetermined.
-    // Return zeros rather than attempting to solve.
+    // Return zeros rather than attempting to solve. (For fill_voids, whose
+    // callers only pass anchored components, b == 0 means the solution is 0.)
     double b_norm_sq_d = 0.0;
-    for (float v : b) b_norm_sq_d += static_cast<double>(v) * v;
+    for (T v : b) b_norm_sq_d += static_cast<double>(v) * v;
 
     if (b_norm_sq_d < 1e-30)
     {
-        std::cout << "lsdtt::fill_interior_nodata (laplacian): void region has "
-                  << "no boundary conditions - returning zero fill.\n";
-        return std::vector<float>(n_void, 0.0f);
+        std::cout << settings.label << ": " << settings.zero_rhs_message << "\n";
+        if (report) { report->iterations = 0; report->relative_residual = 0.0; }
+        return std::vector<T>(n_void, T(0));
     }
 
     // Warm start: local mean of known boundary values at each void pixel.
     // Count how many known (non-void) neighbours each pixel has.
-    std::vector<float> x(n_void, 0.0f);
-    for (int i = 0; i < n_void; ++i)
+    std::vector<T> x(n_void, T(0));
+    if (!settings.zero_start)
     {
-        const int r = void_rows[i];
-        const int c = void_cols[i];
-        int n_known = 0;
-        for (int n = 0; n < 8; ++n)
+        for (int i = 0; i < n_void; ++i)
         {
-            const int nr = r + k_nd_dr[n];
-            const int nc = c + k_nd_dc[n];
-            if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
-            if (interior(nr, nc) == 0 && b[i] != 0.0f) ++n_known;
+            const int r = void_rows[i];
+            const int c = void_cols[i];
+            int n_known = 0;
+            for (int n = 0; n < 8; ++n)
+            {
+                const int nr = r + k_nd_dr[n];
+                const int nc = c + k_nd_dc[n];
+                if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                if (node(nr, nc) == k_node_known && b[i] != T(0)) ++n_known;
+            }
+            x[i] = (n_known > 0) ? (b[i] / static_cast<T>(n_known)) : T(0);
         }
-        x[i] = (n_known > 0) ? (b[i] / static_cast<float>(n_known)) : 0.0f;
     }
 
-    // r = b - A*x  (computed in float, converted to double for accumulation)
-    std::vector<float> Ax(n_void);
-    laplacian_matvec(x, Ax, interior, void_id, void_rows, void_cols,
+    // r = b - A*x  (computed in T, converted to double for accumulation)
+    std::vector<T> Ax(n_void);
+    laplacian_matvec(x, Ax, node, void_id, void_rows, void_cols,
                      nrows, ncols, n_void);
 
-    std::vector<float> r(n_void), p(n_void);
+    std::vector<T> r(n_void), p(n_void);
     for (int i = 0; i < n_void; ++i)
     {
         r[i] = b[i] - Ax[i];
@@ -435,21 +496,22 @@ static std::vector<float> conjugate_gradient(
     // with elevation-scale values (typical DEMs: 0-8000m, dot products can
     // reach 10^9 for even modest void sizes, exceeding float32 precision)
     double r_dot_r = 0.0;
-    for (float v : r) r_dot_r += static_cast<double>(v) * v;
+    for (T v : r) r_dot_r += static_cast<double>(v) * v;
 
-    const double tol_sq = static_cast<double>(tolerance) * tolerance
-                          * std::max(b_norm_sq_d, 1.0);
+    const double tol_sq = settings.tolerance * settings.tolerance
+                          * std::max(b_norm_sq_d, settings.norm_floor_sq);
 
-    std::vector<float> Ap(n_void);
+    std::vector<T> Ap(n_void);
     int iter = 0;
 
     while (r_dot_r > tol_sq && iter < max_iter)
     {
         // Periodic restart: recompute r from scratch to prevent drift from
         // accumulated floating point errors in the residual update
-        if (iter > 0 && iter % k_cg_restart_interval == 0)
+        if (iter > 0 && settings.restart_interval > 0 &&
+            iter % settings.restart_interval == 0)
         {
-            laplacian_matvec(x, Ax, interior, void_id, void_rows, void_cols,
+            laplacian_matvec(x, Ax, node, void_id, void_rows, void_cols,
                              nrows, ncols, n_void);
             r_dot_r = 0.0;
             for (int i = 0; i < n_void; ++i)
@@ -461,7 +523,7 @@ static std::vector<float> conjugate_gradient(
             if (r_dot_r <= tol_sq) break;
         }
 
-        laplacian_matvec(p, Ap, interior, void_id, void_rows, void_cols,
+        laplacian_matvec(p, Ap, node, void_id, void_rows, void_cols,
                          nrows, ncols, n_void);
 
         double p_dot_Ap = 0.0;
@@ -475,10 +537,10 @@ static std::vector<float> conjugate_gradient(
         // Restart from the current x rather than diverging.
         if (p_dot_Ap <= 0.0)
         {
-            std::cout << "lsdtt::fill_interior_nodata (laplacian): "
+            std::cout << settings.label << ": "
                       << "CG breakdown at iteration " << iter
                       << " - restarting.\n";
-            laplacian_matvec(x, Ax, interior, void_id, void_rows, void_cols,
+            laplacian_matvec(x, Ax, node, void_id, void_rows, void_cols,
                              nrows, ncols, n_void);
             r_dot_r = 0.0;
             for (int i = 0; i < n_void; ++i)
@@ -495,68 +557,88 @@ static std::vector<float> conjugate_gradient(
 
         for (int i = 0; i < n_void; ++i)
         {
-            x[i] += static_cast<float>(alpha) * p[i];
-            r[i] -= static_cast<float>(alpha) * Ap[i];
+            x[i] += static_cast<T>(alpha) * p[i];
+            r[i] -= static_cast<T>(alpha) * Ap[i];
         }
 
         const double r_dot_r_new = [&]()
         {
             double s = 0.0;
-            for (float v : r) s += static_cast<double>(v) * v;
+            for (T v : r) s += static_cast<double>(v) * v;
             return s;
         }();
 
         const double beta = r_dot_r_new / r_dot_r;
         for (int i = 0; i < n_void; ++i)
         {
-            p[i] = r[i] + static_cast<float>(beta) * p[i];
+            p[i] = r[i] + static_cast<T>(beta) * p[i];
         }
 
         r_dot_r = r_dot_r_new;
         ++iter;
     }
 
-    std::cout << "lsdtt::fill_interior_nodata (laplacian): CG finished after "
+    const double rel = std::sqrt(r_dot_r / std::max(b_norm_sq_d, settings.norm_floor_sq));
+    std::cout << settings.label << ": CG finished after "
               << iter << " iterations, relative residual = "
-              << std::sqrt(r_dot_r / std::max(b_norm_sq_d, 1.0)) << "\n";
+              << rel << "\n";
+    if (report) { report->iterations = iter; report->relative_residual = rel; }
 
     return x;
 }
 
-static void fill_laplacian(
-    lsdtt_array2d<float>&    dem,
-    lsdtt_array2d<uint8_t>&  interior,
+// Solve the elevation Laplacian over the unknowns of `node` and write the
+// solution into dem. Double instance, no restart (see above).
+static cg_report fill_laplacian(
+    lsdtt_array2d<float>&         dem,
+    const lsdtt_array2d<uint8_t>& node,
     int nrows, int ncols,
-    int max_iter, float tolerance)
+    int max_iter, double tolerance)
 {
     // Index void pixels
     lsdtt_array2d<int> void_id(nrows, ncols, -1);
     std::vector<int>   void_rows, void_cols;
 
-    int n_void = index_void_pixels(interior, void_id,
+    int n_void = index_void_pixels(node, void_id,
                                    void_rows, void_cols, nrows, ncols);
 
-    if (n_void == 0) return;
+    if (n_void == 0) return cg_report{};
 
     std::cout << "lsdtt::fill_interior_nodata (laplacian): solving for "
               << n_void << " void pixels.\n";
 
     // Build right-hand side
-    std::vector<float> b = build_rhs(dem, interior, void_rows, void_cols,
-                                     nrows, ncols, n_void);
+    std::vector<double> b = build_rhs<double>(dem, node, void_rows, void_cols,
+                                              nrows, ncols, n_void);
 
     // Solve A*x = b
-    std::vector<float> x = conjugate_gradient(
-        b, interior, void_id, void_rows, void_cols,
-        nrows, ncols, n_void, max_iter, tolerance
+    cg_settings settings;
+    settings.max_iter         = max_iter;
+    settings.tolerance        = tolerance;
+    settings.restart_interval = 0;
+    cg_report report;
+    std::vector<double> x = conjugate_gradient<double>(
+        b, node, void_id, void_rows, void_cols,
+        nrows, ncols, n_void, settings, &report
     );
 
     // Write solution back into dem
     for (int i = 0; i < n_void; ++i)
     {
-        dem(void_rows[i], void_cols[i]) = x[i];
-        interior(void_rows[i], void_cols[i]) = uint8_t{0};
+        dem(void_rows[i], void_cols[i]) = static_cast<float>(x[i]);
     }
+    return report;
+}
+
+// Node classes of fill_interior_nodata: interior voids unknown, all else known.
+static lsdtt_array2d<uint8_t> interior_node_classes(
+    const lsdtt_array2d<uint8_t>& interior, int nrows, int ncols)
+{
+    lsdtt_array2d<uint8_t> node(nrows, ncols, k_node_known);
+    for (int r = 0; r < nrows; ++r)
+        for (int c = 0; c < ncols; ++c)
+            if (interior(r, c) != 0) node(r, c) = k_node_unknown;
+    return node;
 }
 
 // =============================================================================
@@ -631,7 +713,8 @@ lsdtt_raster_cpu fill_interior_nodata(
     }
     else  // laplacian
     {
-        fill_laplacian(dem, interior, nrows, ncols, max_iter, tolerance);
+        fill_laplacian(dem, interior_node_classes(interior, nrows, ncols),
+                       nrows, ncols, max_iter, static_cast<double>(tolerance));
     }
 
     // Build output mask - valid wherever dem is not nodata
@@ -985,6 +1068,743 @@ lsdtt_raster_cpu clip_raster_to_bbox(
         std::move(out_mask.get_vector()),
         out_meta
     );
+}
+
+// =============================================================================
+// fill_voids
+// =============================================================================
+
+void_fill_method parse_void_fill_method(const std::string& choice)
+{
+    if (choice == "laplacian")                  return void_fill_method::laplacian;
+    if (choice == "iterative_weighted_average") return void_fill_method::iterative_weighted_average;
+    if (choice == "delta_surface")              return void_fill_method::delta_surface;
+    if (choice == "secondary_direct")           return void_fill_method::secondary_direct;
+    if (choice == "flat_minimum")               return void_fill_method::flat_minimum;
+    throw std::invalid_argument(
+        "nodata_fill_method_choice must be laplacian, iterative_weighted_average, "
+        "delta_surface, secondary_direct or flat_minimum, not '" + choice + "'");
+}
+
+void_fill_scope parse_void_fill_scope(const std::string& choice)
+{
+    if (choice == "interior") return void_fill_scope::interior;
+    if (choice == "all")      return void_fill_scope::all;
+    throw std::invalid_argument(
+        "nodata_fill_scope_choice must be interior or all, not '" + choice + "'");
+}
+
+bool void_fill_method_needs_secondary(void_fill_method method)
+{
+    return method == void_fill_method::delta_surface ||
+           method == void_fill_method::secondary_direct;
+}
+
+// MAD floor (metres) of the rim outlier test. Float rounding of an exact
+// constant offset gives a rim MAD of ~1e-5 m (float spacing is 6e-5 m at
+// 1000 m, 5e-4 m at 8000 m); without a floor a 3-MAD cut would then reject
+// cells over rounding noise. 0.01 m (cut 0.03 m at 3 MADs) is far above float
+// noise and far below a canopy or building offset.
+static constexpr double k_delta_mad_floor_m = 0.01;
+
+// Floor (metres) of ||b|| in the delta solve's stopping test: the residual
+// target never drops below tolerance x 1 mm.
+static constexpr double k_delta_rhs_floor_m = 1e-3;
+
+// The rim outlier window in cells: delta_outlier_window_metres over the cell
+// size (metres; a geographic grid's degrees are taken as 111.32 km), at least
+// delta_ring_pixels + 1 so a window always holds the ring's neighbours.
+static int delta_outlier_window_pixels(const lsdtt_raster_meta& meta,
+                                       const lsdtt_void_fill_options& options)
+{
+    double cell_m = meta.pixel_height();
+    if (meta.is_geographic()) cell_m *= 111320.0;
+    const double w = options.delta_outlier_window_metres / std::max(cell_m, 1e-9);
+    const int px = static_cast<int>(std::lround(std::min(w, 1e6)));
+    return std::max(px, options.delta_ring_pixels + 1);
+}
+
+namespace {
+
+// Throws unless `other` is on `ref`'s grid. Offsets and the accumulated cell
+// size difference across the raster must stay within 1e-3 pixel.
+void check_same_grid(const lsdtt_raster_meta& ref, const lsdtt_raster_meta& other,
+                     const char* what)
+{
+    const std::string prefix = std::string("lsdtt::fill_voids: the ") + what +
+                               " is not on the primary DEM's grid: ";
+    if (other.n_rows != ref.n_rows || other.n_cols != ref.n_cols)
+        throw std::invalid_argument(prefix + std::to_string(other.n_rows) + " x " +
+            std::to_string(other.n_cols) + " cells against " +
+            std::to_string(ref.n_rows) + " x " + std::to_string(ref.n_cols));
+    const double tol = 1e-3 * ref.cell_size;
+    const int    n   = std::max(ref.n_rows, ref.n_cols);
+    if (std::abs(other.cell_size - ref.cell_size) * n > tol ||
+        std::abs(other.pixel_height() - ref.pixel_height()) * n > tol)
+        throw std::invalid_argument(prefix + "cell size differs");
+    if (std::abs(other.x_min - ref.x_min) > tol || std::abs(other.y_min - ref.y_min) > tol)
+        throw std::invalid_argument(prefix + "origin differs");
+    if (ref.epsg_code != 0 && other.epsg_code != 0 && ref.epsg_code != other.epsg_code)
+        throw std::invalid_argument(prefix + "EPSG " + std::to_string(other.epsg_code) +
+                                    " against " + std::to_string(ref.epsg_code));
+}
+
+void check_same_shape(const lsdtt_raster_meta& ref, const lsdtt_array2d<uint8_t>& m,
+                      const char* what)
+{
+    if (m.n_rows() != ref.n_rows || m.n_cols() != ref.n_cols)
+        throw std::invalid_argument(std::string("lsdtt::fill_voids: the ") + what +
+            " is " + std::to_string(m.n_rows()) + " x " + std::to_string(m.n_cols()) +
+            " cells, the primary DEM " + std::to_string(ref.n_rows) + " x " +
+            std::to_string(ref.n_cols));
+}
+
+// 8-connected components of the cells where member(r, c) is true.
+// comp(r, c) = component id (0..n-1) or -1. Returns n.
+template <typename Pred>
+int label_components(int nrows, int ncols, Pred member, lsdtt_array2d<int>& comp)
+{
+    comp.resize(nrows, ncols, -1);
+    int n_comp = 0;
+    std::vector<std::pair<int,int>> stack;
+    for (int r0 = 0; r0 < nrows; ++r0)
+    {
+        for (int c0 = 0; c0 < ncols; ++c0)
+        {
+            if (comp(r0, c0) != -1 || !member(r0, c0)) continue;
+            comp(r0, c0) = n_comp;
+            stack.push_back({r0, c0});
+            while (!stack.empty())
+            {
+                const auto [r, c] = stack.back();
+                stack.pop_back();
+                for (int n = 0; n < 8; ++n)
+                {
+                    const int nr = r + k_nd_dr[n];
+                    const int nc = c + k_nd_dc[n];
+                    if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                    if (comp(nr, nc) != -1 || !member(nr, nc)) continue;
+                    comp(nr, nc) = n_comp;
+                    stack.push_back({nr, nc});
+                }
+            }
+            ++n_comp;
+        }
+    }
+    return n_comp;
+}
+
+// Mark unknowns whose component (8-connected through unknowns) has no known
+// neighbour as excluded, and set `unanchored` to 1 on them. Such a component
+// has no Dirichlet condition and its system is singular.
+void exclude_unanchored(lsdtt_array2d<uint8_t>& node, lsdtt_array2d<uint8_t>& unanchored,
+                        int nrows, int ncols)
+{
+    lsdtt_array2d<int> comp;
+    const int n_comp = label_components(nrows, ncols,
+        [&](int r, int c) { return node(r, c) == k_node_unknown; }, comp);
+    std::vector<uint8_t> anchored(n_comp, 0);
+    for (int r = 0; r < nrows; ++r)
+        for (int c = 0; c < ncols; ++c)
+        {
+            if (comp(r, c) < 0 || anchored[comp(r, c)]) continue;
+            for (int n = 0; n < 8; ++n)
+            {
+                const int nr = r + k_nd_dr[n];
+                const int nc = c + k_nd_dc[n];
+                if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                if (node(nr, nc) == k_node_known) { anchored[comp(r, c)] = 1; break; }
+            }
+        }
+    unanchored.resize(nrows, ncols, uint8_t{0});
+    for (int r = 0; r < nrows; ++r)
+        for (int c = 0; c < ncols; ++c)
+            if (comp(r, c) >= 0 && !anchored[comp(r, c)])
+            {
+                node(r, c)       = k_node_excluded;
+                unanchored(r, c) = 1;
+            }
+}
+
+// Laplacian on elevations (double CG instance) over the cells with
+// candidate == 1, anchored on every neighbour with has_value == 1. Writes the
+// solution into dem and sets solved(r, c) = 1. Components with no anchor are
+// left untouched. Returns the CG report.
+cg_report solve_elevation_laplacian_double(
+    lsdtt_array2d<float>&         dem,
+    const lsdtt_array2d<uint8_t>& candidate,
+    const lsdtt_array2d<uint8_t>& has_value,
+    lsdtt_array2d<uint8_t>&       solved,
+    int nrows, int ncols, int max_iter, double tolerance)
+{
+    lsdtt_array2d<uint8_t> node(nrows, ncols, k_node_excluded);
+    for (int r = 0; r < nrows; ++r)
+        for (int c = 0; c < ncols; ++c)
+        {
+            if (candidate(r, c))      node(r, c) = k_node_unknown;
+            else if (has_value(r, c)) node(r, c) = k_node_known;
+        }
+    lsdtt_array2d<uint8_t> unanchored;
+    exclude_unanchored(node, unanchored, nrows, ncols);
+
+    lsdtt_array2d<int> void_id(nrows, ncols, -1);
+    std::vector<int>   rows, cols;
+    const int n = index_void_pixels(node, void_id, rows, cols, nrows, ncols);
+    solved.resize(nrows, ncols, uint8_t{0});
+    if (n == 0) return cg_report{};
+
+    const std::vector<double> b = build_rhs<double>(dem, node, rows, cols, nrows, ncols, n);
+    cg_settings settings;
+    settings.max_iter  = max_iter;
+    settings.tolerance = tolerance;
+    settings.label     = "lsdtt::fill_voids (laplacian, cells with no secondary)";
+    // No restart: measured (measure_void_fill_solver) to multiply iterations
+    // ~D^0.6-fold for a void of diameter D px.
+    settings.restart_interval = 0;
+    cg_report report;
+    const std::vector<double> x = conjugate_gradient<double>(
+        b, node, void_id, rows, cols, nrows, ncols, n, settings, &report);
+    for (int i = 0; i < n; ++i)
+    {
+        dem(rows[i], cols[i])    = static_cast<float>(x[i]);
+        solved(rows[i], cols[i]) = 1;
+    }
+    return report;
+}
+
+// Delta solve over the node classes, instance T. delta_known holds the
+// Dirichlet values; row_offset[i] = m0 of unknown i's component. Writes the
+// solution (offset added back) into delta_out at the unknowns.
+template <typename T>
+cg_report solve_delta(
+    const lsdtt_array2d<double>&  delta_known,
+    const lsdtt_array2d<uint8_t>& node,
+    const lsdtt_array2d<int>&     void_id,
+    const std::vector<int>&       rows,
+    const std::vector<int>&       cols,
+    const std::vector<double>&    row_offset,
+    int nrows, int ncols,
+    const lsdtt_void_fill_options& options,
+    lsdtt_array2d<double>&        delta_out)
+{
+    const int n = static_cast<int>(rows.size());
+    const std::vector<T> b = build_rhs<T>(delta_known, node, rows, cols,
+                                          nrows, ncols, n, &row_offset);
+    cg_settings settings;
+    settings.max_iter         = options.max_iter;
+    settings.tolerance        = options.tolerance;
+    settings.norm_floor_sq    = k_delta_rhs_floor_m * k_delta_rhs_floor_m;
+    settings.restart_interval = options.solver_detail.restart_interval;
+    settings.zero_start       = true;
+    settings.label            = "lsdtt::fill_voids (delta_surface)";
+    settings.zero_rhs_message = "rim delta is constant about m0 - delta = m0, no iterations.";
+    cg_report report;
+    const std::vector<T> x = conjugate_gradient<T>(
+        b, node, void_id, rows, cols, nrows, ncols, n, settings, &report);
+    for (int i = 0; i < n; ++i)
+        delta_out(rows[i], cols[i]) = row_offset[i] + static_cast<double>(x[i]);
+    return report;
+}
+
+} // namespace
+
+lsdtt_void_fill_result fill_voids(
+    const lsdtt_raster_cpu&        primary,
+    const lsdtt_raster_cpu*        secondary,
+    const lsdtt_array2d<uint8_t>*  sea_mask,
+    const lsdtt_array2d<uint8_t>*  land_mask,
+    const lsdtt_void_fill_options& options)
+{
+    const lsdtt_raster_meta& meta = primary.get_meta();
+    if (!meta.is_valid())
+        throw std::runtime_error("lsdtt::fill_voids: invalid raster metadata");
+
+    const void_fill_method method = parse_void_fill_method(options.method);
+    const void_fill_scope  scope  = parse_void_fill_scope(options.scope);
+
+    if (void_fill_method_needs_secondary(method) && secondary == nullptr)
+        throw std::invalid_argument(
+            "lsdtt::fill_voids: nodata_fill_method_choice " + options.method +
+            " needs a secondary DEM");
+    if (scope == void_fill_scope::all)
+    {
+        if (!void_fill_method_needs_secondary(method))
+            throw std::invalid_argument(
+                "lsdtt::fill_voids: nodata_fill_scope_choice all needs "
+                "delta_surface or secondary_direct (extrapolating a membrane off "
+                "the raster edge is refused), not " + options.method);
+        if (secondary == nullptr)
+            throw std::invalid_argument(
+                "lsdtt::fill_voids: nodata_fill_scope_choice all needs a secondary DEM");
+    }
+    if (options.delta_ring_pixels < 0)
+        throw std::invalid_argument("lsdtt::fill_voids: delta_ring_pixels must be >= 0");
+    if (secondary) check_same_grid(meta, secondary->get_meta(), "secondary DEM");
+    if (sea_mask)  check_same_shape(meta, *sea_mask, "sea mask");
+    if (land_mask) check_same_shape(meta, *land_mask, "land mask");
+
+    const int nrows = meta.n_rows;
+    const int ncols = meta.n_cols;
+    const lsdtt_array2d<uint8_t>& pmask = primary.get_mask_array();
+
+    int threads = options.n_threads;
+#ifdef _OPENMP
+    if (threads <= 0) threads = omp_get_max_threads();
+#else
+    threads = 1;
+#endif
+
+    // Secondary values (double) and validity.
+    lsdtt_array2d<uint8_t> svalid(nrows, ncols, uint8_t{0});
+    lsdtt_array2d<double>  sval(nrows, ncols, 0.0);
+    if (secondary)
+    {
+        const lsdtt_raster_meta& smeta = secondary->get_meta();
+        const lsdtt_array2d<float>&   sd = secondary->get_data_array();
+        const lsdtt_array2d<uint8_t>& sm = secondary->get_mask_array();
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                const float v = sd(r, c);
+                if (sm(r, c) != 0 && !smeta.is_nodata(v) && std::isfinite(v))
+                {
+                    svalid(r, c) = 1;
+                    sval(r, c)   = static_cast<double>(v);
+                }
+            }
+    }
+
+    auto is_void = [&](int r, int c) { return pmask(r, c) == 0; };
+
+    // ---- interior vs edge-connected
+    const lsdtt_array2d<uint8_t> interior = identify_interior_nodata(primary);
+
+    // ---- the sea
+    lsdtt_array2d<uint8_t> sea(nrows, ncols, uint8_t{0});
+    if (secondary)
+    {
+        const double tol   = options.sea_tolerance_metres;
+        const double min_z = options.min_elevation;
+        const bool   use_min = std::isfinite(min_z);
+        auto eligible = [&](int r, int c) {
+            if (!is_void(r, c)) return false;
+            if (land_mask && (*land_mask)(r, c) == 1) return false;
+            if (svalid(r, c) == 0) return true;
+            return use_min ? sval(r, c) < min_z : std::abs(sval(r, c)) <= tol;
+        };
+        std::queue<std::pair<int,int>> q;
+        auto seed = [&](int r, int c) {
+            if (sea(r, c) == 0 && eligible(r, c)) { sea(r, c) = 1; q.push({r, c}); }
+        };
+        for (int c = 0; c < ncols; ++c) { seed(0, c); seed(nrows - 1, c); }
+        for (int r = 1; r < nrows - 1; ++r) { seed(r, 0); seed(r, ncols - 1); }
+        while (!q.empty())
+        {
+            const auto [r, c] = q.front();
+            q.pop();
+            for (int n = 0; n < 8; ++n)
+            {
+                const int nr = r + k_nd_dr[n];
+                const int nc = c + k_nd_dc[n];
+                if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                seed(nr, nc);
+            }
+        }
+    }
+    if (sea_mask)
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+                if (is_void(r, c) && (*sea_mask)(r, c) == 1) sea(r, c) = 1;
+
+    // ---- codes and targets
+    constexpr uint8_t k_pending = 255;
+    lsdtt_void_fill_result res;
+    res.code.resize(nrows, ncols, void_fill_code::valid);
+    lsdtt_array2d<uint8_t> target(nrows, ncols, uint8_t{0});
+    for (int r = 0; r < nrows; ++r)
+        for (int c = 0; c < ncols; ++c)
+        {
+            if (!is_void(r, c)) continue;
+            if (sea(r, c))
+                res.code(r, c) = void_fill_code::sea;
+            else if (interior(r, c) != 0 || scope == void_fill_scope::all)
+            {
+                res.code(r, c) = k_pending;
+                target(r, c)   = 1;
+            }
+            else
+                res.code(r, c) = void_fill_code::left_nodata;
+        }
+
+    lsdtt_array2d<float> dem(nrows, ncols, lsdtt_array2d<float>::from_ptr,
+                             primary.get_data().data());
+    const float nodata_f = static_cast<float>(meta.no_data_value);
+    std::string note;
+
+    if (method == void_fill_method::laplacian)
+    {
+        // As fill_interior_nodata: targets unknown, valid cells known; sea
+        // cells (sea_mask on an interior void) are excluded.
+        lsdtt_array2d<uint8_t> node(nrows, ncols, k_node_excluded);
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                if (target(r, c))       node(r, c) = k_node_unknown;
+                else if (!is_void(r, c)) node(r, c) = k_node_known;
+            }
+        lsdtt_array2d<uint8_t> unanchored;
+        exclude_unanchored(node, unanchored, nrows, ncols);
+        const cg_report rep = fill_laplacian(dem, node, nrows, ncols, options.max_iter,
+                                             options.tolerance);
+        res.solver_iterations = rep.iterations;
+        res.solver_residual   = rep.relative_residual;
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                if (res.code(r, c) != k_pending) continue;
+                res.code(r, c) = node(r, c) == k_node_unknown ? void_fill_code::algorithmic
+                                                              : void_fill_code::left_nodata;
+            }
+    }
+    else if (method == void_fill_method::iterative_weighted_average)
+    {
+        lsdtt_array2d<uint8_t> work = target;
+        fill_iterative_weighted_average(dem, work, meta, nrows, ncols,
+                                        options.max_iter, threads);
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                if (res.code(r, c) != k_pending) continue;
+                res.code(r, c) = work(r, c) == 0 ? void_fill_code::algorithmic
+                                                 : void_fill_code::left_nodata;
+            }
+    }
+    else if (method == void_fill_method::flat_minimum)
+    {
+        lsdtt_array2d<int> comp;
+        const int n_comp = label_components(nrows, ncols,
+            [&](int r, int c) { return target(r, c) != 0; }, comp);
+        std::vector<double> rim_min(n_comp, std::numeric_limits<double>::infinity());
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                if (comp(r, c) < 0) continue;
+                double& m = rim_min[comp(r, c)];
+                for (int n = 0; n < 8; ++n)
+                {
+                    const int nr = r + k_nd_dr[n];
+                    const int nc = c + k_nd_dc[n];
+                    if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                    if (is_void(nr, nc)) continue;
+                    m = std::min(m, static_cast<double>(dem(nr, nc)));
+                }
+            }
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                if (comp(r, c) < 0) continue;
+                const double m = rim_min[comp(r, c)];
+                if (std::isfinite(m))
+                {
+                    dem(r, c)      = static_cast<float>(m);
+                    res.code(r, c) = void_fill_code::flat_minimum;
+                }
+                else
+                    res.code(r, c) = void_fill_code::left_nodata;
+            }
+    }
+    else  // delta_surface or secondary_direct
+    {
+        if (method == void_fill_method::secondary_direct)
+        {
+            for (int r = 0; r < nrows; ++r)
+                for (int c = 0; c < ncols; ++c)
+                    if (target(r, c) && svalid(r, c))
+                    {
+                        dem(r, c)      = static_cast<float>(sval(r, c));
+                        res.code(r, c) = void_fill_code::secondary_direct;
+                    }
+        }
+        else
+        {
+            // ---- rim cells and their robust delta
+            lsdtt_array2d<uint8_t> rim(nrows, ncols, uint8_t{0});
+            for (int r = 0; r < nrows; ++r)
+                for (int c = 0; c < ncols; ++c)
+                {
+                    if (is_void(r, c)) continue;
+                    for (int n = 0; n < 8; ++n)
+                    {
+                        const int nr = r + k_nd_dr[n];
+                        const int nc = c + k_nd_dc[n];
+                        if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                        if (target(nr, nc)) { rim(r, c) = 1; break; }
+                    }
+                }
+
+            const int k = options.delta_ring_pixels;
+            lsdtt_array2d<double>  delta(nrows, ncols, 0.0);
+            lsdtt_array2d<uint8_t> has_delta(nrows, ncols, uint8_t{0});
+            std::vector<double> ring;
+            for (int r = 0; r < nrows; ++r)
+                for (int c = 0; c < ncols; ++c)
+                {
+                    if (!rim(r, c)) continue;
+                    ++res.n_rim;
+                    ring.clear();
+                    for (int rr = std::max(0, r - k); rr <= std::min(nrows - 1, r + k); ++rr)
+                        for (int cc = std::max(0, c - k); cc <= std::min(ncols - 1, c + k); ++cc)
+                            if (!is_void(rr, cc) && svalid(rr, cc))
+                                ring.push_back(static_cast<double>(dem(rr, cc)) - sval(rr, cc));
+                    if (ring.empty()) { ++res.n_rim_no_delta; continue; }
+                    delta(r, c)     = compute_median_in_place(ring);
+                    has_delta(r, c) = 1;
+                }
+
+            // ---- outliers, per component of target voids
+            lsdtt_array2d<int> tcomp;
+            const int n_tcomp = label_components(nrows, ncols,
+                [&](int r, int c) { return target(r, c) != 0; }, tcomp);
+            auto bordering = [&](int r, int c, int* ids) {
+                int n_ids = 0;
+                for (int n = 0; n < 8; ++n)
+                {
+                    const int nr = r + k_nd_dr[n];
+                    const int nc = c + k_nd_dc[n];
+                    if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                    const int id = tcomp(nr, nc);
+                    if (id < 0) continue;
+                    if (std::find(ids, ids + n_ids, id) == ids + n_ids) ids[n_ids++] = id;
+                }
+                return n_ids;
+            };
+            lsdtt_array2d<uint8_t> accepted = has_delta;
+            if (options.delta_outlier_mads > 0.0)
+            {
+                // Windowed cut (Simon, 2026-12-06): each rim delta is compared
+                // with the median and MAD of the rim deltas of the same void
+                // component within window_px (Euclidean, in cells) of it, so a
+                // delta that trends along a long void is not cut as a whole.
+                const int window_px = delta_outlier_window_pixels(meta, options);
+                struct rim_entry { int r, c; double d; };
+                std::vector<std::vector<rim_entry>> comp_rim(n_tcomp);
+                int ids[8];
+                for (int r = 0; r < nrows; ++r)
+                    for (int c = 0; c < ncols; ++c)
+                    {
+                        if (!has_delta(r, c)) continue;
+                        const int n_ids = bordering(r, c, ids);
+                        for (int j = 0; j < n_ids; ++j)
+                            comp_rim[ids[j]].push_back({r, c, delta(r, c)});
+                    }
+                lsdtt_array2d<uint8_t> reject(nrows, ncols, uint8_t{0});
+                const long long w2 = static_cast<long long>(window_px) * window_px;
+                const int bucket = std::max(1, window_px);
+                std::vector<double> local;
+                for (int j = 0; j < n_tcomp; ++j)
+                {
+                    const std::vector<rim_entry>& e = comp_rim[j];
+                    if (e.empty()) continue;
+                    // Bucket the component's rim cells on a window_px grid.
+                    std::unordered_map<long long, std::vector<int>> grid;
+                    auto key = [](int br, int bc) {
+                        return (static_cast<long long>(br) << 32) ^ static_cast<unsigned int>(bc);
+                    };
+                    for (int i = 0; i < static_cast<int>(e.size()); ++i)
+                        grid[key(e[i].r / bucket, e[i].c / bucket)].push_back(i);
+                    for (const rim_entry& x : e)
+                    {
+                        local.clear();
+                        const int br = x.r / bucket, bc = x.c / bucket;
+                        for (int dr = -1; dr <= 1; ++dr)
+                            for (int dc = -1; dc <= 1; ++dc)
+                            {
+                                const auto it = grid.find(key(br + dr, bc + dc));
+                                if (it == grid.end()) continue;
+                                for (int i : it->second)
+                                {
+                                    const long long rr = e[i].r - x.r, cc = e[i].c - x.c;
+                                    if (rr * rr + cc * cc <= w2) local.push_back(e[i].d);
+                                }
+                            }
+                        const double m   = compute_median(local);
+                        const double cut = options.delta_outlier_mads *
+                                           std::max(compute_mad(local), k_delta_mad_floor_m);
+                        if (std::abs(x.d - m) > cut) reject(x.r, x.c) = 1;
+                    }
+                }
+                for (int r = 0; r < nrows; ++r)
+                    for (int c = 0; c < ncols; ++c)
+                        if (reject(r, c)) { accepted(r, c) = 0; ++res.n_rim_rejected; }
+            }
+            {
+                std::vector<double> acc;
+                for (int r = 0; r < nrows; ++r)
+                    for (int c = 0; c < ncols; ++c)
+                        if (accepted(r, c)) acc.push_back(delta(r, c));
+                if (!acc.empty())
+                {
+                    res.rim_delta_median = compute_median(acc);
+                    res.rim_delta_mad    = compute_mad(acc);
+                }
+            }
+
+            // ---- node classes of the delta solve
+            lsdtt_array2d<uint8_t> node(nrows, ncols, k_node_excluded);
+            for (int r = 0; r < nrows; ++r)
+                for (int c = 0; c < ncols; ++c)
+                {
+                    if (target(r, c) && svalid(r, c)) node(r, c) = k_node_unknown;
+                    else if (rim(r, c))
+                        node(r, c) = accepted(r, c) ? k_node_known : k_node_unknown;
+                }
+            lsdtt_array2d<uint8_t> unanchored;
+            exclude_unanchored(node, unanchored, nrows, ncols);
+
+            // Unanchored components: delta = 0, the secondary pasted in.
+            for (int r = 0; r < nrows; ++r)
+                for (int c = 0; c < ncols; ++c)
+                    if (unanchored(r, c) && target(r, c))
+                    {
+                        dem(r, c)      = static_cast<float>(sval(r, c));
+                        res.code(r, c) = void_fill_code::secondary_direct;
+                        ++res.n_secondary_no_anchor;
+                    }
+
+            // m0 per unknown component: median of the accepted deltas bordering it.
+            lsdtt_array2d<int> ucomp;
+            const int n_ucomp = label_components(nrows, ncols,
+                [&](int r, int c) { return node(r, c) == k_node_unknown; }, ucomp);
+            std::vector<std::vector<double>> anchors(n_ucomp);
+            {
+                lsdtt_array2d<int> last_comp(nrows, ncols, -1);  // de-duplicate per component
+                for (int r = 0; r < nrows; ++r)
+                    for (int c = 0; c < ncols; ++c)
+                    {
+                        const int id = ucomp(r, c);
+                        if (id < 0) continue;
+                        for (int n = 0; n < 8; ++n)
+                        {
+                            const int nr = r + k_nd_dr[n];
+                            const int nc = c + k_nd_dc[n];
+                            if (nr < 0 || nr >= nrows || nc < 0 || nc >= ncols) continue;
+                            if (node(nr, nc) != k_node_known || last_comp(nr, nc) == id) continue;
+                            last_comp(nr, nc) = id;
+                            anchors[id].push_back(delta(nr, nc));
+                        }
+                    }
+            }
+            std::vector<double> m0(n_ucomp, 0.0);
+            for (int j = 0; j < n_ucomp; ++j) m0[j] = compute_median(anchors[j]);
+
+            lsdtt_array2d<int> void_id(nrows, ncols, -1);
+            std::vector<int>   rows, cols;
+            const int n_unk = index_void_pixels(node, void_id, rows, cols, nrows, ncols);
+            if (n_unk > 0)
+            {
+                std::vector<double> row_offset(n_unk);
+                for (int i = 0; i < n_unk; ++i) row_offset[i] = m0[ucomp(rows[i], cols[i])];
+                std::cout << "lsdtt::fill_voids (delta_surface): solving for " << n_unk
+                          << " cells (" << (options.solver_detail.use_double ? "double" : "float")
+                          << ", restart " << options.solver_detail.restart_interval << ").\n";
+                lsdtt_array2d<double> delta_out(nrows, ncols, 0.0);
+                const cg_report rep = options.solver_detail.use_double
+                    ? solve_delta<double>(delta, node, void_id, rows, cols, row_offset,
+                                          nrows, ncols, options, delta_out)
+                    : solve_delta<float>(delta, node, void_id, rows, cols, row_offset,
+                                         nrows, ncols, options, delta_out);
+                res.solver_iterations = rep.iterations;
+                res.solver_residual   = rep.relative_residual;
+                for (int i = 0; i < n_unk; ++i)
+                {
+                    const int r = rows[i], c = cols[i];
+                    if (!target(r, c)) continue;  // an unknown rim cell: primary kept
+                    dem(r, c) = static_cast<float>(sval(r, c) + delta_out(r, c));
+                    res.code(r, c) = void_fill_code::secondary_delta;
+                }
+            }
+            if (res.n_secondary_no_anchor > 0)
+                note = "; " + std::to_string(res.n_secondary_no_anchor) +
+                       " cell(s) in voids with no usable rim delta took the secondary directly";
+        }
+
+        // ---- targets the secondary also misses: Laplacian if interior, else left
+        lsdtt_array2d<uint8_t> candidate(nrows, ncols, uint8_t{0});
+        lsdtt_array2d<uint8_t> has_value(nrows, ncols, uint8_t{0});
+        bool any = false;
+        for (int r = 0; r < nrows; ++r)
+            for (int c = 0; c < ncols; ++c)
+            {
+                const uint8_t code = res.code(r, c);
+                has_value(r, c) = (code == void_fill_code::valid ||
+                                   code == void_fill_code::secondary_delta ||
+                                   code == void_fill_code::secondary_direct) ? 1 : 0;
+                if (code == k_pending)
+                {
+                    if (interior(r, c) != 0) { candidate(r, c) = 1; any = true; }
+                    else res.code(r, c) = void_fill_code::left_nodata;
+                }
+            }
+        if (any)
+        {
+            lsdtt_array2d<uint8_t> solved;
+            const cg_report rep = solve_elevation_laplacian_double(
+                dem, candidate, has_value, solved, nrows, ncols,
+                options.max_iter, options.tolerance);
+            res.elevation_solver_iterations = rep.iterations;
+            for (int r = 0; r < nrows; ++r)
+                for (int c = 0; c < ncols; ++c)
+                    if (candidate(r, c))
+                        res.code(r, c) = solved(r, c) ? void_fill_code::algorithmic
+                                                      : void_fill_code::left_nodata;
+        }
+    }
+
+    // ---- output raster and counts
+    lsdtt_array2d<uint8_t> out_mask(nrows, ncols, uint8_t{0});
+    for (int r = 0; r < nrows; ++r)
+        for (int c = 0; c < ncols; ++c)
+        {
+            const uint8_t code = res.code(r, c);
+            switch (code)
+            {
+            case void_fill_code::valid:
+                out_mask(r, c) = pmask(r, c);
+                continue;
+            case void_fill_code::algorithmic:      ++res.n_filled_algorithmic; break;
+            case void_fill_code::secondary_delta:  ++res.n_secondary_delta;    break;
+            case void_fill_code::secondary_direct: ++res.n_secondary_direct;   break;
+            case void_fill_code::flat_minimum:     ++res.n_flat_minimum;       break;
+            case void_fill_code::left_nodata:      ++res.n_left;               break;
+            case void_fill_code::sea:              ++res.n_sea;                break;
+            default:
+                throw std::logic_error("lsdtt::fill_voids: unclassified void cell");
+            }
+            ++res.n_void;
+            if (code == void_fill_code::left_nodata || code == void_fill_code::sea)
+                dem(r, c) = nodata_f;
+            else
+                out_mask(r, c) = 1;
+        }
+    res.n_filled_secondary = res.n_secondary_delta + res.n_secondary_direct;
+
+    std::ostringstream os;
+    os << "Void fill (" << options.method << ", scope " << options.scope << "): "
+       << res.n_void << " void cell(s); filled " << res.n_filled_algorithmic
+       << " algorithmic, " << res.n_secondary_delta << " secondary+delta, "
+       << res.n_secondary_direct << " secondary direct, " << res.n_flat_minimum
+       << " flat minimum; " << res.n_sea << " sea; " << res.n_left << " left nodata";
+    if (method == void_fill_method::delta_surface)
+        os << "; rim " << res.n_rim << " (" << res.n_rim_no_delta << " no delta, "
+           << res.n_rim_rejected << " rejected), median delta " << res.rim_delta_median
+           << " m, MAD " << res.rim_delta_mad << " m; CG " << res.solver_iterations
+           << " iterations, relative residual " << res.solver_residual;
+    os << note;
+    res.summary = os.str();
+
+    res.filled = lsdtt_raster_cpu(std::move(dem.get_vector()),
+                                  std::move(out_mask.get_vector()), meta);
+    return res;
 }
 
 } // namespace lsdtt

@@ -108,6 +108,31 @@ struct lsdtt_flowinfo_options
     // entries are harmless and are silently ignored. Default: empty, in which
     // case routing is bit-for-bit identical to before this option existed.
     std::vector<std::int64_t> forced_outlet_flats;
+
+    // Imposed D8 routing. Empty (the default): receivers are the steepest
+    // descent on the DEM, bit-for-bit as before this option existed.
+    // Non-empty: n_rows * n_cols direction codes (flat, row-major), each a
+    // d8_clockwise direction 0..7 (N, NE, E, SE, S, SW, W, NW) or
+    // k_no_direction (255) for an outlet. The DEM then does not enter the
+    // routing at all (its mask still defines the valid cells); typically the
+    // codes come from a flow-direction raster written by another program or by
+    // lsdtt-synthetic-networks (imposed_d8_directions_from_arcmap_raster).
+    //
+    // Each valid cell's step is resolved with the boundary conditions exactly
+    // as a steepest-descent step would be:
+    //   - 255                                  -> outlet
+    //   - off the grid through an 'o' or 'b' edge -> outlet
+    //   - off the grid through a 'p' edge      -> the wrapped neighbour
+    //   - off the grid through an 'n' edge     -> error
+    //   - into a masked (nodata) cell          -> outlet if
+    //                                            interior_nodata_is_outlet,
+    //                                            otherwise error
+    //   - any other code                       -> error
+    // 'b' edge cells and forced_outlet_flats remain outlets whatever their
+    // code, as with steepest descent. Errors throw std::invalid_argument naming
+    // the first offending cell (row-major); a cyclic graph is caught by the
+    // usual acyclicity check (require_acyclic_graph).
+    std::vector<std::uint8_t> imposed_d8_directions;
 };
 
 // -----------------------------------------------------------------------------

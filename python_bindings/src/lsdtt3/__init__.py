@@ -12,11 +12,14 @@ What it does, and the functions to start with
 Rasters, terrain      Raster.read, Raster.from_numpy, Raster.write, hillshade,
                       multidirectional_hillshade, slope, polyfit_metrics
                       (gradient, curvatures), classify_surface_shape,
-                      mask_to_nodata, reproject, mosaic, spectral_analysis
+                      mask_to_nodata, reproject, mosaic, spectral_analysis,
+                      holder_exponent, holder_hypsometry
 Depressions           fill_pits, breach_depressions, breach_least_cost,
                       depression_hierarchy, find_internal_drainage
 Fetching data         fetch_dem, fetch_dem_for_outlets, bounds_from_vector,
-                      utm_epsg_for_point
+                      utm_epsg_for_point, run_source_link_check
+Filling holes         fill_interior_nodata, fill_raster_voids (from a second
+                      DEM, also an option of fetch_dem)
 Oblique frames        RotationFrame (a grid aligned with a fault, river or
                       range), fetch_dem(frame=...), rotate_to_frame,
                       rotate_back
@@ -24,6 +27,10 @@ Flow, channels,       FlowInfo (D8), FlowGraph (MFD, D-infinity),
 basins, outlets       FlowInfo.channel_scope, FlowInfo.channel_network,
                       FlowInfo.snap_points (lat/lon or x/y to (row, col)),
                       FlowInfo.basins, junction_basins, extract_channel_heads
+Slope-area            slope_area_bins, FlowInfo.d8_flow_path_gradient,
+                      conditioned_pixel_mask, FlowInfo.low_concavity
+                      (threshold slopes, debris-flow channels, fans),
+                      FlowInfo.low_concavity_segments
 Chi and ksn           ChannelNetwork.chi -> ChiCollection.fit -> ChiFit
                       (nodes, segments, summary), ChiFit.invert_ksn,
                       ChannelNetwork.chi_sweep
@@ -34,6 +41,18 @@ GraphFlood            run_graphflood, run_graphflood_optimised_v2,
                       fill_hydraulic_surface
 Hillslopes, LEM       hillslope_transport_implicit, hillslope_steady_state,
                       LandscapeModel, route_sediment, trigger_landslides
+Slope stability       sinmap, FlowInfo.rupture_planes -> RupturePlanes,
+                      RupturePlanes.failure_probability,
+                      RupturePlanes.landslide_catalogues,
+                      RupturePlanes.slip_surfaces -> SlipSurfaces,
+                      coseismic_hazard_area, dem_change_landslides,
+                      landslide_frequency_area,
+                      GroundwaterDupuit (water
+                      table for pore pressure)
+Hillslope tagging     FlowInfo.hillslope_relief, FlowInfo.hillslope_chi_tags,
+                      FlowInfo.channel_attributes_to_raster,
+                      tag_hillslopes_from_channel,
+                      summarise_hillslopes_by_channel_pixel
 Synthetic landscapes  synthetic_noise, synthetic_mountain_range,
                       synthetic_network
 Statistics            BasinCollection.statistics, basin_surface_metrics,
@@ -106,13 +125,15 @@ profiles for ksn::
 
 Help for AI assistants
 ----------------------
-For a compact guide with exact signatures, this workflow and the common
-mistakes, run print(lsdtt3.helper_for_llm("all")). Single topics:
-helper_for_llm("workflow"), and likewise "gotchas", "terrain", "fetch",
-"flow", "channel", "basin", "chi", "vector", "hydraulic", "landscape",
-"cosmo", "drainage", "synthetic" and "stats"; helper_for_llm("symbol:ChiFit")
-gives one symbol's documentation and helper_for_llm("search:chi ksn")
-searches names and docstrings.
+Start with print(lsdtt3.helper_for_llm()), the "index": how to use the guide,
+the notation and rules, and the topics: "workflow", "gotchas", "terrain",
+"fetch", "flow", "channel", "basin", "chi", "vector", "water", "hydraulic",
+"landscape", "sediment", "cosmo", "drainage", "synthetic" and "stats". Each
+topic gives guidance and one line per export. helper_for_llm("symbol:ChiFit")
+or helper_for_llm("symbol:FlowInfo.basins") gives one symbol's documentation,
+and helper_for_llm("search:chi ksn") searches names and docstrings.
+helper_for_llm("all") puts the guidance and the name of every export in one
+text for pasting into a chat; helper_for_llm("catalogue") lists every export.
 
 Authors
 -------
@@ -273,7 +294,7 @@ from ._core import (
     DepressionHierarchyResult,
     HillslopeSteadyStateResult,
     HillslopeTransportResult,
-    HillslopeCellularResult,
+    HillslopeExplicitFvResult,
     LandscapeModel,
     LandscapeStepResult,
     SedimentRoutingResult,
@@ -310,14 +331,19 @@ from ._core import (
     fill_depth,
     fill_hydraulic_surface,
     fill_pits,
+    conditioned_pixel_mask,
+    slope_area_bins,
     fill_pits_priority_flood,
     fill_pits_boundary_aware,
     fill_pits_with_outlets,
     fill_pits_with_sinks,
     fundamental_form_principal_curvatures,
     fill_interior_nodata,
+    fill_raster_voids,
+    VoidFillResult,
     fetch_dem,
     fetch_dem_for_outlets,
+    run_source_link_check,
     junction_basins,
     side_tributary_basins,
     line_crossing_basins,
@@ -381,6 +407,16 @@ from ._core import (
     run_landslide_series,
     landslide_crn_concentration,
     landslide_crn_concentrations,
+    tag_hillslopes_from_channel,
+    summarise_hillslopes_by_channel_pixel,
+    sinmap,
+    sinmap_slope_area_curves,
+    coseismic_hazard_area,
+    dem_change_landslides,
+    landslide_frequency_area,
+    RupturePlanes,
+    SlipSurfaces,
+    GroundwaterDupuit,
     synthetic_noise,
     synthetic_mountain_range,
     synthetic_hillslope_strip,
@@ -389,6 +425,8 @@ from ._core import (
     analyse_tidal_skeleton,
     spectral_analysis,
     spectral_available,
+    holder_exponent,
+    holder_hypsometry,
     soil_topographic_index,
     swath_distances,
     swath_profile,
@@ -419,7 +457,7 @@ from ._core import (
     hillslope_transport_explicit,
     hillslope_transport_implicit,
     hillslope_transport_adi,
-    hillslope_transport_cellular,
+    hillslope_transport_explicit_fv,
     opentopography_datasets,
     dem_sources,
     select_threshold,
@@ -532,7 +570,7 @@ __all__ = [
     "DepressionHierarchyResult",
     "HillslopeSteadyStateResult",
     "HillslopeTransportResult",
-    "HillslopeCellularResult",
+    "HillslopeExplicitFvResult",
     "LandscapeModel",
     "LandscapeStepResult",
     "SedimentRoutingResult",
@@ -569,14 +607,19 @@ __all__ = [
     "fill_depth",
     "fill_hydraulic_surface",
     "fill_pits",
+    "conditioned_pixel_mask",
+    "slope_area_bins",
     "fill_pits_priority_flood",
     "fill_pits_boundary_aware",
     "fill_pits_with_outlets",
     "fill_pits_with_sinks",
     "fundamental_form_principal_curvatures",
     "fill_interior_nodata",
+    "fill_raster_voids",
+    "VoidFillResult",
     "fetch_dem",
     "fetch_dem_for_outlets",
+    "run_source_link_check",
     "junction_basins",
     "side_tributary_basins",
     "line_crossing_basins",
@@ -642,6 +685,16 @@ __all__ = [
     "run_landslide_series",
     "landslide_crn_concentration",
     "landslide_crn_concentrations",
+    "tag_hillslopes_from_channel",
+    "summarise_hillslopes_by_channel_pixel",
+    "sinmap",
+    "sinmap_slope_area_curves",
+    "coseismic_hazard_area",
+    "dem_change_landslides",
+    "landslide_frequency_area",
+    "RupturePlanes",
+    "SlipSurfaces",
+    "GroundwaterDupuit",
     "synthetic_noise",
     "synthetic_mountain_range",
     "synthetic_hillslope_strip",
@@ -650,6 +703,8 @@ __all__ = [
     "analyse_tidal_skeleton",
     "spectral_analysis",
     "spectral_available",
+    "holder_exponent",
+    "holder_hypsometry",
     "soil_topographic_index",
     "swath_distances",
     "swath_profile",
@@ -680,7 +735,7 @@ __all__ = [
     "hillslope_transport_explicit",
     "hillslope_transport_implicit",
     "hillslope_transport_adi",
-    "hillslope_transport_cellular",
+    "hillslope_transport_explicit_fv",
     "opentopography_datasets",
     "dem_sources",
     "select_threshold",
@@ -718,19 +773,24 @@ def helper_for_llm(topic="index"):
     Parameters
     ----------
     topic : str, default="index"
-        ``"index"`` (the default) lists the topics and the notation;
-        ``"workflow"`` is a runnable core analysis; ``"gotchas"`` lists common
-        mistakes; ``"all"`` is every topic, sized for pasting into an
-        assistant. ``"symbol:<name>"`` gives the documentation of one public
-        symbol and ``"search:<words>"`` ranks public symbols by how many of
-        the words their names and docstrings contain.
+        ``"index"`` (the default) says how to use the guide and lists the
+        topics, the notation and the rules; ``"workflow"`` is a runnable core
+        analysis; ``"gotchas"`` lists common mistakes; a topic name gives its
+        guidance and one line per export. ``"symbol:<name>"`` (or
+        ``"symbol:<Class>.<method>"``) gives one symbol's documentation and
+        ``"search:<words>"`` ranks exports and methods by the words in their
+        names and docstrings. ``"all"`` is the index, every topic's guidance and
+        every export's name in one text, for pasting into an assistant;
+        ``"catalogue"`` is one line per export. Experimental exports are left
+        out of the topics, ``all`` and ``catalogue``, and marked by ``symbol``
+        and ``search``.
 
     Returns
     -------
     str
         Plain text with exact public identifiers. It is a ``str`` subclass
         that notebooks display as text rather than as an escaped literal, so
-        ``lsdtt3.helper_for_llm("all")`` as the last line of a cell reads
+        ``lsdtt3.helper_for_llm()`` as the last line of a cell reads
         well; ``print()`` works too.
 
     Authors

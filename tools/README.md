@@ -26,9 +26,11 @@ and the top entry of `debian/changelog`. Never edit them by hand:
 tools/set_version.py 0.5.1        # rewrites all six, adds the changelog entry
 ```
 
-It also resets the conda build number and runs the check that the CTest test
-`unit_version_consistency` runs. `make_release.sh` and `make_all_packages.sh`
-run that check too, and refuse to build if the copies disagree.
+It also resets the conda build number, checks and updates any stale generated
+Python API pages, regenerates the test inventory, and runs the check that the
+CTest test `unit_version_consistency` runs. `make_release.sh` and
+`make_all_packages.sh` run that check too, and refuse to build if the copies
+disagree.
 
 Read it before quoting a version anywhere. Documentation that spells out a
 version in an example command is a snapshot and drifts; this line does not.
@@ -888,7 +890,7 @@ wrong names what is wrong instead of shipping a broken bundle.
 - copies GDAL/PROJ data; writes `setenv.sh` (PATH + data dirs only; sourced
   from bash or zsh, and sets no shell options),
   end-user `README.md` (including the Gatekeeper quarantine step:
-  `xattr -dr com.apple.quarantine <bundle>`), `manifest.json`,
+  `xattr -drs com.apple.quarantine <bundle>`), `manifest.json`,
   `THIRD_PARTY_NOTICES.txt`; builds the tar.gz
 
 ### Requirements

@@ -1,0 +1,14 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_vf_bad_scope
+
+west: 6.17
+south: 45.82
+east: 6.21
+north: 45.85
+dem_source: gem15
+
+# scope all needs a secondary method: refused before any download.
+run_fetched_nodata_fill: true
+nodata_fill_method_choice: laplacian
+nodata_fill_scope_choice: all

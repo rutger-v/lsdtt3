@@ -1,0 +1,169 @@
+{
+  "type": "Collection",
+  "stac_version": "1.0.0",
+  "stac_extensions": [
+    "https://stac-extensions.github.io/item-assets/v1.0.0/schema.json",
+    "https://stac-extensions.github.io/projection/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/raster/v1.1.0/schema.json"
+  ],
+  "id": "gem-15",
+  "title": "GEM-15: Google Elevation Models at 15 m",
+  "description": "GEM-15 satellite-derived surface elevation (DSM) and terrain elevation (DTM) at 15 m resolution, distributed as Cloud-Optimized GeoTIFFs in local UTM projections, one item per 1x1 degree cell. Pixels outside valid data are NaN. [lsdtt3 test fixture: trimmed copy of the live file, 2026-12-05; child links kept: m10_m100, m20_p170, p40_m10, p40_p0; proj:epsg summary trimmed]",
+  "keywords": [
+    "elevation",
+    "DSM",
+    "DTM",
+    "DEM",
+    "terrain",
+    "satellite",
+    "COG"
+  ],
+  "license": "CC-BY-4.0",
+  "providers": [
+    {
+      "name": "Google",
+      "roles": [
+        "producer",
+        "processor",
+        "host",
+        "licensor"
+      ],
+      "url": "https://www.google.com"
+    }
+  ],
+  "extent": {
+    "spatial": {
+      "bbox": [
+        [
+          -179.0,
+          -61.0,
+          180.0,
+          84.0
+        ]
+      ]
+    },
+    "temporal": {
+      "interval": [
+        [
+          "2025-01-01T00:00:00Z",
+          "2025-01-01T00:00:00Z"
+        ]
+      ]
+    }
+  },
+  "summaries": {
+    "gsd": [
+      15.0
+    ],
+    "proj:epsg": [
+      32631,
+      32632
+    ]
+  },
+  "item_assets": {
+    "dsm": {
+      "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+      "title": "Digital Surface Model (DSM)",
+      "description": "GEM-15 surface elevation at 15 m, aggregated from native 0.5 m surface elevation: primary DSM, 5th/50th/95th percentiles and standard deviation of native cells within each 15 m pixel.",
+      "roles": [
+        "data"
+      ],
+      "raster:bands": [
+        {
+          "name": "dsm",
+          "description": "Surface elevation.",
+          "data_type": "float32",
+          "nodata": "nan",
+          "spatial_resolution": 15.0,
+          "unit": "m"
+        },
+        {
+          "name": "dsm_percentile_5",
+          "description": "5th percentile of native surface elevation.",
+          "data_type": "float32",
+          "nodata": "nan",
+          "spatial_resolution": 15.0,
+          "unit": "m"
+        },
+        {
+          "name": "dsm_percentile_50",
+          "description": "50th percentile of native surface elevation.",
+          "data_type": "float32",
+          "nodata": "nan",
+          "spatial_resolution": 15.0,
+          "unit": "m"
+        },
+        {
+          "name": "dsm_percentile_95",
+          "description": "95th percentile of native surface elevation.",
+          "data_type": "float32",
+          "nodata": "nan",
+          "spatial_resolution": 15.0,
+          "unit": "m"
+        },
+        {
+          "name": "dsm_std",
+          "description": "Standard deviation of native surface elevation.",
+          "data_type": "float32",
+          "nodata": "nan",
+          "spatial_resolution": 15.0,
+          "unit": "m"
+        }
+      ]
+    },
+    "dtm": {
+      "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+      "title": "Digital Terrain Model (DTM)",
+      "description": "Bare-earth terrain elevation at 15 m.",
+      "roles": [
+        "data"
+      ],
+      "raster:bands": [
+        {
+          "name": "dtm",
+          "description": "Terrain elevation.",
+          "data_type": "float32",
+          "nodata": "nan",
+          "spatial_resolution": 15.0,
+          "unit": "m"
+        }
+      ]
+    }
+  },
+  "links": [
+    {
+      "rel": "root",
+      "href": "../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "parent",
+      "href": "../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "child",
+      "href": "./m10_m100/catalog.json",
+      "type": "application/json",
+      "title": "m10_m100"
+    },
+    {
+      "rel": "child",
+      "href": "./m20_p170/catalog.json",
+      "type": "application/json",
+      "title": "m20_p170"
+    },
+    {
+      "rel": "child",
+      "href": "./p40_m10/catalog.json",
+      "type": "application/json",
+      "title": "p40_m10"
+    },
+    {
+      "rel": "child",
+      "href": "./p40_p0/catalog.json",
+      "type": "application/json",
+      "title": "p40_p0"
+    }
+  ]
+}

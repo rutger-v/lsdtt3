@@ -19,6 +19,17 @@
 //   3. Estimate rollover frequency and beta
 //   4. Write selected outputs
 //
+// Optional analyses (each off by default):
+//   run_valley_spacing   characteristic valley spacing (Perron 2008 / Bonetti 2020)
+//   run_holder_exponent  pointwise Hölder exponent, the local counterpart of
+//                        the spectral slope, by the oscillation estimator
+//                        (default) or the second-difference estimator
+//                        (holder_estimator_algorithm_choice)
+//   run_holder_hypsometry  Holder-conditioned hypsometry over the whole DEM
+//                        (Keylock et al. 2020): I_hyp, I_alpha and the two
+//                        conditional profiles from the alpha raster;
+//                        needs run_holder_exponent
+//
 // Usage:
 //   lsdtt-spectral-analysis <path> <parameter_file>
 //   lsdtt-spectral-analysis <parameter_file>   (path assumed to be ./)
@@ -32,8 +43,10 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../src/core/lsdtt_param_parser.hpp"
@@ -43,6 +56,10 @@
 #include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_spectral_cpu.hpp"
+#include "../src/cpu/lsdtt_holder_exponent_cpu.hpp"
+#include "../src/cpu/lsdtt_holder_hypsometry_cpu.hpp"
+#include "../src/utils/lsdtt_nested_extrema.hpp"
+#include "../src/utils/lsdtt_string_utils.hpp"
 #include "../src/cpu/lsdtt_valley_spacing_cpu.hpp"
 
 static const std::string k_status   = "stable";
@@ -99,13 +116,22 @@ int main(int argc, char* argv[])
     std::map<std::string, std::string> string_default_map;
     lsdtt::lsdtt_help_registry help_map;
 
-    // --- Threading ---
-    int_default_map["n_threads"] = 0;
-    help_map["n_threads"] = {"int","0",
-        "Number of OpenMP threads.",
-        "0 = use all hardware threads (default). 1 = serial. In shared "
-        "environments, set an explicit limit no greater than the physical-core allocation.",
-        "Threading", "io", ""};
+    // --- Threading and boundaries (shared declaration) ---
+    // boundary_conditions is read only for periodicity here: it sets which
+    // axes the Hölder windows wrap across and which edges they may not cross.
+    lsdtt::declare_routing_core_parameters(
+        int_default_map, string_default_map, help_map);
+    help_map["boundary_conditions"][2] =
+        "Boundary conditions (north, east, south, west); only periodicity is used.";
+    help_map["boundary_conditions"][3] =
+        "Four-character string for north, east, south, west: o = open, "
+        "n = no-flux, p = periodic, b = forced outlet. Here only periodicity "
+        "matters: the Holder exponent's windows wrap across a periodic pair "
+        "(north and south, or east and west, must agree) and may not cross any "
+        "other edge, so cells within a window radius of a non-periodic edge lose "
+        "that scale.";
+    help_map["boundary_conditions"][4] = "Threading and boundaries";
+    help_map["n_threads"][4]           = "Threading and boundaries";
 
     // --- Output format ---
     string_default_map["write_output_format"] = "cog";
@@ -127,6 +153,20 @@ int main(int argc, char* argv[])
         "Controls the width of each frequency bin in log10 space. "
         "Smaller values give finer frequency resolution. Default is 0.05.",
         "Spectral options", "param", ""};
+
+    bool_default_map["run_spectral_analysis"] = true;
+    help_map["run_spectral_analysis"] = {"bool","true",
+        "Run the full spectral analysis (periodogram, background, rollover).",
+        "The periodogram, the Monte Carlo background spectrum, the rollover and "
+        "spectral slopes, and every output that depends on them "
+        "(write_2d_spectrum_rasters, write_radial_spectrum, "
+        "write_significant_frequencies, write_significant_frequencies_2d, the "
+        "spectral_slope band fit). Most of the run time is the background "
+        "spectrum (n_background_iterations synthetic surfaces, each FFT'd on the "
+        "padded grid). Set false to run only the Holder exponent, the "
+        "Holder-conditioned hypsometry or the valley spacing; the spectral "
+        "output toggles are then ignored.",
+        "Spectral options", "switch", ""};
 
     int_default_map["n_background_iterations"] = 100;
     help_map["n_background_iterations"] = {"int","100",
@@ -150,6 +190,36 @@ int main(int argc, char* argv[])
         "realisation - record the value alongside results to reproduce them exactly.",
         "Spectral options", "param", ""};
 
+    // 0 (the default) = unset. An explicit 0 is the same as unset: the ingested
+    // parameter file writes every default, so a re-run from it supplies both
+    // keys, and parameter_supplied() cannot tell a request from the default.
+    float_default_map["spectral_slope_min_wavelength_metres"] = 0.0f;
+    help_map["spectral_slope_min_wavelength_metres"] = {"float","0",
+        "Shortest wavelength (m) of an optional spectral-slope fit over a band; unset = no band fit.",
+        "Set together with spectral_slope_max_wavelength_metres to fit beta = "
+        "-(slope of log10 PSD against log10 frequency) over the log-binned "
+        "observed radial spectrum (the rows of _radial_spectrum.csv) whose "
+        "wavelength lies in [min, max], ends included. The fitted beta, its "
+        "standard error, r^2, the number of bins and the frequency and "
+        "wavelength range they cover are printed, recorded in the run summary "
+        "and written as # lines of _significant_frequencies.csv, with the Hurst "
+        "exponent H = (beta - 2)/2 and fractal dimension D_f = 3 - H (valid for "
+        "a self-affine surface, 2 < beta < 4; reported as computed outside it). "
+        "Use it to compare the spectral slope with the Holder exponent over the "
+        "same scales: the Holder windows span radii (pixels) times the cell "
+        "size. 0 (the default) means unset; both 0 = no band fit. Otherwise "
+        "both must be set, finite and > 0, with the minimum less than the "
+        "maximum; one set and the other 0 is refused. Fewer than 3 bins in the "
+        "band gives a warning and NaN values, not an error.",
+        "Spectral options", "param", ""};
+
+    float_default_map["spectral_slope_max_wavelength_metres"] = 0.0f;
+    help_map["spectral_slope_max_wavelength_metres"] = {"float","0",
+        "Longest wavelength (m) of an optional spectral-slope fit over a band; unset = no band fit.",
+        "See spectral_slope_min_wavelength_metres. 0 (the default) means "
+        "unset; when set, must be finite, > 0 and greater than the minimum.",
+        "Spectral options", "param", ""};
+
     // --- Output toggles ---
     bool_default_map["write_2d_spectrum_rasters"] = true;
     help_map["write_2d_spectrum_rasters"] = {"bool","true",
@@ -163,7 +233,9 @@ int main(int argc, char* argv[])
         "Write the log-binned radial spectrum as a CSV.",
         "Writes _radial_spectrum.csv with columns: "
         "frequency, wavelength, psd, background_psd, normalised_psd, "
-        "beta_by_bin, r_sq_by_bin.",
+        "beta_by_bin, r_sq_by_bin, hurst_exponent_by_bin, "
+        "fractal_dimension_by_bin (H = (beta - 2)/2 and D_f = 3 - H from "
+        "beta_by_bin; valid for a self-affine surface, 2 < beta < 4).",
         "Output toggles", "switch", ""};
 
     bool_default_map["run_valley_spacing"] = false;
@@ -227,8 +299,13 @@ int main(int argc, char* argv[])
         "Writes _significant_frequencies.csv. A frequency is significant if "
         "its normalised PSD exceeds the chi-squared 95% CI threshold (2.9955). "
         "Lines starting with # give the rollover summary, the threshold and "
-        "n_significant_frequencies; when that is 0 a line under the column "
-        "header says no significant frequencies were found.",
+        "n_significant_frequencies, then the Hurst exponent and fractal "
+        "dimension from the rollover and sub-rollover beta, where the "
+        "sub-rollover beta came from (sub_rollover_fit, or a fallback: "
+        "rollover_beta or default_value), and the band fit when "
+        "spectral_slope_min/max_wavelength_metres are set; when "
+        "n_significant_frequencies is 0 a line under the column header says no "
+        "significant frequencies were found.",
         "Output toggles", "switch", ""};
 
     bool_default_map["write_significant_frequencies_2d"] = true;
@@ -262,6 +339,96 @@ int main(int argc, char* argv[])
         "2.9957. Must lie strictly between 0 and 1. The spectrum has thousands of "
         "cells, so at 0.95 hundreds pass by chance alone.",
         "Spectral options", "param", ""};
+
+    // --- Hölder exponent ---
+    bool_default_map["run_holder_exponent"] = false;
+    help_map["run_holder_exponent"] = {"bool","false",
+        "Compute the pointwise Holder exponent alpha.",
+        "With the default oscillation estimator, O = max z - min z over square "
+        "windows of half-width delta (pixels, or metres converted to pixels: "
+        "holder_min_window_radius_metres) at several scales, and alpha is "
+        "the least-squares slope of log O against log delta (Kolwankar and Levy "
+        "Vehel 2002; Keylock et al.). Any surface with a gradient at the window "
+        "scale (planar, convex or concave) gives alpha near 1; cliffs, "
+        "knickpoints, sharp crests and grid-scale roughness give alpha below 1; "
+        "stationary points (summits, pits, saddles, flat crests and floors) give "
+        "alpha near 2. A scale is skipped at a cell when its window crosses a "
+        "non-periodic edge, contains nodata, or has O <= "
+        "holder_min_oscillation_metres; cells with fewer than "
+        "holder_min_valid_scales usable scales are nodata. "
+        "holder_estimator_algorithm_choice selects the second-difference "
+        "estimator instead.",
+        "Holder exponent", "switch", ""};
+
+    // The shared Hölder options (radii in pixels or metres, scales, floor,
+    // estimator), declared once for every CLI that computes alpha.
+    lsdtt::declare_holder_exponent_parameters(
+        int_default_map, float_default_map, string_default_map, help_map);
+
+    bool_default_map["write_holder_exponent_raster"] = true;
+    help_map["write_holder_exponent_raster"] = {"bool","true",
+        "Write the Holder exponent raster (with run_holder_exponent).",
+        "Writes _holder_exponent.<ext>; write_output_format selects the extension.",
+        "Holder exponent", "switch", ""};
+
+    bool_default_map["write_holder_fit_r2_raster"] = false;
+    help_map["write_holder_fit_r2_raster"] = {"bool","false",
+        "Write the r^2 of each cell's log O against log delta fit.",
+        "Writes _holder_fit_r2.<ext>, to see where the scaling is poor; nodata "
+        "where alpha is nodata.",
+        "Holder exponent", "switch", ""};
+
+    bool_default_map["write_holder_planar_mask_raster"] = false;
+    help_map["write_holder_planar_mask_raster"] = {"bool","false",
+        "Write a 0/1 raster of cells whose alpha is nodata only because of the floor.",
+        "Writes _holder_planar_mask.<ext> (byte; 255 = nodata where the DEM is "
+        "nodata). 1 where at least holder_min_valid_scales scales are free of "
+        "edges and nodata but fewer than that many exceed "
+        "holder_min_oscillation_metres: planar cells under second_difference "
+        "(D = 0 on any plane), flat windows under oscillation. 0 at every other "
+        "cell with data, so nodata alpha from an edge or from nodata in the DEM "
+        "reads 0. The count is printed and recorded either way.",
+        "Holder exponent", "switch", ""};
+
+    // --- Hölder-conditioned hypsometry (needs run_holder_exponent) ---
+    bool_default_map["run_holder_hypsometry"] = false;
+    help_map["run_holder_hypsometry"] = {"bool","false",
+        "Compute Holder-conditioned hypsometry over the whole DEM (needs run_holder_exponent).",
+        "After Keylock et al. (2020). Uses every cell with both an elevation and "
+        "an alpha. z and alpha are normalised to z* and alpha* in [0, 1] "
+        "(holder_hypsometry_normalisation_choice), then split into equal-count "
+        "bands (holder_hypsometry_n_bands). I_hyp = mean z* (the hypsometric "
+        "integral), I_alpha = mean alpha*. The profile I_hyp|alpha* is the mean "
+        "z* in each alpha* band, at the band's median alpha*; I_alpha|z* is the "
+        "mean alpha* in each z* band. For each profile the residuals (band mean "
+        "minus the integral, each band weighted equally) give a standard "
+        "deviation, skewness and excess kurtosis, and theta is the least-squares "
+        "slope of band mean against band median. Cells tied on a band edge "
+        "(including the tails clamped to 0 and 1) are split between the bands by "
+        "cell order. Writes _holder_hypsometry.csv (one summary row). Exits with "
+        "an error if fewer than 3 cells are usable or either variable has equal "
+        "lower and upper bounds.",
+        "Holder hypsometry", "switch", ""};
+
+    lsdtt::declare_holder_hypsometry_parameters(
+        int_default_map, float_default_map, string_default_map, help_map);
+
+    bool_default_map["write_holder_hypsometry_profiles_csv"] = false;
+    help_map["write_holder_hypsometry_profiles_csv"] = {"bool","false",
+        "Write both conditional profiles, one row per band (with run_holder_hypsometry).",
+        "Writes _holder_hypsometry_profiles.csv in long format with columns "
+        "profile (hyp_given_alpha or alpha_given_z), band_index, band_median, "
+        "band_mean, n_cells.",
+        "Holder hypsometry", "switch", ""};
+
+    bool_default_map["write_holder_joint_histogram_csv"] = false;
+    help_map["write_holder_joint_histogram_csv"] = {"bool","false",
+        "Write the 50 x 50 joint histogram of (alpha*, z*) (with run_holder_hypsometry).",
+        "Writes _holder_joint_histogram.csv in long format, every bin including "
+        "empty ones, with columns alpha_bin_index, z_bin_index, alpha_star_lower, "
+        "alpha_star_upper, z_star_lower, z_star_upper, n_cells. Bins are equal "
+        "width on [0, 1]; a value of exactly 1 is in the last bin.",
+        "Holder hypsometry", "switch", ""};
 
     lsdtt::declare_true_north_bearing_parameters(bool_default_map, help_map);
 
@@ -347,6 +514,137 @@ int main(int argc, char* argv[])
         }
     }
 
+    // Float options typed as decimals: rounding to 7 decimals restores the
+    // value the user typed (0.1, not 0.100000001), as for the 2D confidence.
+    const auto typed_value = [](float v)
+    { return std::round(static_cast<double>(v) * 1.0e7) / 1.0e7; };
+
+    // Validate the boundary conditions and Hölder options before any analysis.
+    lsdtt::lsdtt_holder_exponent_options hopts;
+    hopts.boundary_conditions      = sf["boundary_conditions"];
+    hopts.min_window_radius_pixels = ifs["holder_min_window_radius_pixels"];
+    hopts.max_window_radius_pixels = ifs["holder_max_window_radius_pixels"];
+    hopts.n_window_scales          = ifs["holder_n_window_scales"];
+    hopts.min_valid_scales         = ifs["holder_min_valid_scales"];
+    hopts.min_oscillation_metres   =
+        static_cast<double>(ff["holder_min_oscillation_metres"]);
+    hopts.compute_fit_r2           = bf["write_holder_fit_r2_raster"];
+    hopts.compute_below_floor_mask = bf["write_holder_planar_mask_raster"];
+    hopts.n_threads                = ifs["n_threads"];
+    // Window radii in metres: 0 = unset, as for the spectral-slope band.
+    const double holder_min_radius_metres =
+        typed_value(ff["holder_min_window_radius_metres"]);
+    const double holder_max_radius_metres =
+        typed_value(ff["holder_max_window_radius_metres"]);
+    bool holder_radii_in_metres = false;
+    try
+    {
+        hopts.estimator_choice = lsdtt::holder_estimator_from_name(
+            lsdtt::to_lower_ascii(sf["holder_estimator_algorithm_choice"]));
+        (void)lsdtt::nested_extrema_wrap_from_boundary_conditions(
+            hopts.boundary_conditions);
+        if (bf["run_holder_exponent"])
+        {
+            holder_radii_in_metres = lsdtt::validate_holder_window_radius_metres_options(
+                hopts.min_window_radius_pixels, hopts.max_window_radius_pixels,
+                hopts.n_window_scales, holder_min_radius_metres,
+                holder_max_radius_metres);
+            // With radii in metres the pixel options are at their defaults
+            // (1 to 16, room for any 2 to 16 scales), so this checks the other
+            // options; the radii themselves are checked once the DEM is read.
+            (void)lsdtt::validate_holder_exponent_options(hopts);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "\nFATAL: " << e.what() << "\n";
+        return 1;
+    }
+
+    // Hölder-conditioned hypsometry options, validated before any analysis.
+    // The percentiles are read as floats; rounding to 7 decimals restores the
+    // value the user typed (0.1, not 0.100000001), as for the 2D confidence.
+    lsdtt::lsdtt_holder_hypsometry_options hyopts;
+    hyopts.min_percentile =
+        typed_value(ff["holder_hypsometry_normalisation_min_percentile"]);
+    hyopts.max_percentile =
+        typed_value(ff["holder_hypsometry_normalisation_max_percentile"]);
+    hyopts.n_bands                 = ifs["holder_hypsometry_n_bands"];
+    hyopts.compute_profiles        = bf["write_holder_hypsometry_profiles_csv"];
+    hyopts.compute_joint_histogram = bf["write_holder_joint_histogram_csv"];
+    hyopts.n_threads               = ifs["n_threads"];
+    if (bf["run_holder_hypsometry"] && !bf["run_holder_exponent"])
+    {
+        std::cerr << "\nFATAL: run_holder_hypsometry requires run_holder_exponent: true\n";
+        return 1;
+    }
+    // As for the Holder estimator: the choice is always checked, the numeric
+    // options only when the stage runs.
+    try
+    {
+        hyopts.normalisation_choice = lsdtt::holder_hypsometry_normalisation_from_name(
+            lsdtt::to_lower_ascii(sf["holder_hypsometry_normalisation_choice"]));
+        if (bf["run_holder_hypsometry"])
+            lsdtt::validate_holder_hypsometry_options(hyopts);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "\nFATAL: " << e.what() << "\n";
+        return 1;
+    }
+
+    // Validate the optional spectral-slope band before any analysis. 0 (the
+    // default) means unset: both 0 = no band fit; one 0 and the other not is
+    // refused; when both are set they must form a valid band. Anything not 0
+    // (negative, NaN) counts as set and is then refused by the validation.
+    const double band_min_wavelength =
+        static_cast<double>(ff["spectral_slope_min_wavelength_metres"]);
+    const double band_max_wavelength =
+        static_cast<double>(ff["spectral_slope_max_wavelength_metres"]);
+    const bool band_min_set = (band_min_wavelength != 0.0);
+    const bool band_max_set = (band_max_wavelength != 0.0);
+    const bool run_band_fit = band_min_set || band_max_set;
+    if (band_min_set != band_max_set)
+    {
+        std::cerr << "\nFATAL: spectral_slope_min_wavelength_metres and "
+                     "spectral_slope_max_wavelength_metres must be set together: both > 0 "
+                     "for a band fit, or both 0 (unset) for none (got "
+                  << band_min_wavelength << " and " << band_max_wavelength << ")\n";
+        return 1;
+    }
+    if (run_band_fit)
+    {
+        try
+        {
+            lsdtt::validate_spectral_slope_band(band_min_wavelength, band_max_wavelength);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "\nFATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
+
+    // Without the spectral analysis there must be something else to do, and the
+    // band fit (which reads the observed spectrum) cannot run.
+    if (!bf["run_spectral_analysis"])
+    {
+        if (run_band_fit)
+        {
+            std::cerr << "\nFATAL: spectral_slope_min_wavelength_metres and "
+                         "spectral_slope_max_wavelength_metres need "
+                         "run_spectral_analysis: true\n";
+            return 1;
+        }
+        if (!bf["run_holder_exponent"] && !bf["run_valley_spacing"])
+        {
+            std::cerr << "\nFATAL: run_spectral_analysis is false and no other "
+                         "analysis is switched on (run_holder_exponent, "
+                         "run_valley_spacing)\n";
+            return 1;
+        }
+    }
+
     std::cout << "Output format       : " << sf["write_output_format"] << "\n";
     std::cout << "Log bin width       : " << ff["spectral_log_bin_width"] << "\n";
     std::cout << "Background iterations: " << ifs["n_background_iterations"] << "\n";
@@ -396,6 +694,30 @@ int main(int argc, char* argv[])
     {
         std::cerr << "FATAL: bearings_relative_to_true_north: " << e.what() << "\n";
         return 1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hölder window radii in metres -> pixels. An exception to validating every
+    // option before the DEM is read: the conversion needs the DEM's cell size
+    // (x cell size; x and y must agree to 1e-4 relative). It runs before any
+    // analysis, so a refusal leaves no outputs.
+    // -------------------------------------------------------------------------
+    double holder_cell_size = std::fabs(dem.get_meta().cell_size);
+    if (bf["run_holder_exponent"] && holder_radii_in_metres)
+    {
+        try
+        {
+            holder_cell_size = lsdtt::holder_cell_size_metres(dem.get_meta());
+            hopts.window_radii_pixels = lsdtt::holder_window_radii_from_metres(
+                holder_min_radius_metres, holder_max_radius_metres,
+                hopts.n_window_scales, holder_cell_size);
+            (void)lsdtt::validate_holder_exponent_options(hopts);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "\nFATAL: " << e.what() << "\n";
+            return 1;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -492,6 +814,323 @@ int main(int argc, char* argv[])
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Hölder exponent. Independent of the spectral analysis below, so it runs
+    // first and reports even if that fails.
+    // -------------------------------------------------------------------------
+    if (bf["run_holder_exponent"])
+    {
+        const std::string estimator_name =
+            lsdtt::holder_estimator_name(hopts.estimator_choice);
+        std::cout << "\n--- Holder exponent (" << estimator_name << " estimator) ---\n";
+        lsdtt::lsdtt_holder_exponent_result hr;
+        try
+        {
+            hr = lsdtt::compute_holder_exponent(dem, hopts);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Error computing the Holder exponent: " << e.what() << "\n";
+            return 1;
+        }
+
+        const lsdtt::lsdtt_holder_exponent_diagnostics& hd = hr.diagnostics;
+        // Radii in pixels and in metres (radius x the x cell size): comma
+        // separated for the console and run summary, ';' separated for the CSV.
+        std::ostringstream radii_text, radii_metres_text;
+        std::ostringstream radii_csv, radii_metres_csv;
+        for (std::size_t k = 0; k < hd.radii_pixels.size(); ++k)
+        {
+            const std::string metres = lsdtt::csv_number(
+                static_cast<double>(hd.radii_pixels[k]) * holder_cell_size);
+            radii_text        << (k ? "," : "") << hd.radii_pixels[k];
+            radii_metres_text << (k ? "," : "") << metres;
+            radii_csv         << (k ? ";" : "") << hd.radii_pixels[k];
+            radii_metres_csv  << (k ? ";" : "") << metres;
+        }
+        std::ostringstream chain_text;
+        for (std::size_t k = 0; k < hd.chain_radii_pixels.size(); ++k)
+            chain_text << (k ? "," : "") << hd.chain_radii_pixels[k];
+
+        std::cout << "  Window radii (pixels)   : " << radii_text.str() << "\n";
+        std::cout << "  Window radii (metres)   : " << radii_metres_text.str() << "\n";
+        if (holder_radii_in_metres)
+            std::cout << "  Radii from              : holder_min/max_window_radius_metres ("
+                      << lsdtt::csv_number(holder_min_radius_metres) << " to "
+                      << lsdtt::csv_number(holder_max_radius_metres)
+                      << " m at cell size " << lsdtt::csv_number(holder_cell_size)
+                      << " m)\n";
+        else
+            std::cout << "  Radii from              : holder_min/max_window_radius_pixels\n";
+        if (hd.chain_radii_pixels.size() != hd.radii_pixels.size())
+            std::cout << "  Dilation chain (pixels) : " << chain_text.str()
+                      << "  (intermediate radii not fitted)\n";
+        std::cout << "  Boundary conditions     : " << hopts.boundary_conditions << "\n";
+        std::cout << "  Cells with data         : " << hd.n_input_valid_cells << "\n";
+        std::cout << "  Cells given alpha       : " << hd.n_alpha_cells
+                  << "  (" << hd.n_full_mask_cells << " with all scales usable)\n";
+        std::cout << "  Cells below the floor   : " << hd.n_below_floor_cells
+                  << (hopts.estimator_choice ==
+                              lsdtt::lsdtt_holder_exponent_options::estimator::second_difference
+                          ? "  (planar: D <= floor at too many scales)\n"
+                          : "  (flat: O <= floor at too many scales)\n");
+        std::cout << "  Wall time               : " << hd.total_seconds << " s\n";
+
+        lsdtt::lsdtt_run_record::add_provenance("holder_estimator_algorithm_choice",
+                                                estimator_name);
+        lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_pixels",
+                                                radii_text.str());
+        lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_metres",
+                                                radii_metres_text.str());
+        if (holder_radii_in_metres)
+        {
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_min_window_radius_metres",
+                lsdtt::csv_number(holder_min_radius_metres));
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_max_window_radius_metres",
+                lsdtt::csv_number(holder_max_radius_metres));
+        }
+        lsdtt::lsdtt_run_record::add_provenance("holder_n_alpha_cells",
+                                                std::to_string(hd.n_alpha_cells));
+        lsdtt::lsdtt_run_record::add_provenance("holder_n_below_floor_cells",
+                                                std::to_string(hd.n_below_floor_cells));
+
+        if (bf["write_holder_exponent_raster"])
+        {
+            const std::string o = pp.make_output_path("_holder_exponent" + output_ext);
+            std::cout << "Writing: " << o << "\n";
+            try
+            {
+                loader.write_full(hr.holder_exponent.get_data(),
+                                  hr.holder_exponent.get_meta(), o, out_fmt);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error writing " << o << ": " << e.what() << "\n";
+                return 1;
+            }
+        }
+        if (bf["write_holder_fit_r2_raster"])
+        {
+            const std::string o = pp.make_output_path("_holder_fit_r2" + output_ext);
+            std::cout << "Writing: " << o << "\n";
+            try
+            {
+                loader.write_full(hr.fit_r2.get_data(), hr.fit_r2.get_meta(),
+                                  o, out_fmt);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error writing " << o << ": " << e.what() << "\n";
+                return 1;
+            }
+        }
+        if (bf["write_holder_planar_mask_raster"])
+        {
+            // Byte raster: 0/1, with 255 as nodata where the DEM is nodata.
+            lsdtt::lsdtt_raster_meta pm_meta = hr.below_floor_mask.get_meta();
+            pm_meta.no_data_value = 255.0;
+            std::vector<float> pm(hr.below_floor_mask.get_data());
+            const std::vector<std::uint8_t>& pm_mask = hr.below_floor_mask.get_mask();
+            for (std::size_t i = 0; i < pm.size(); ++i)
+                if (pm_mask[i] == 0) pm[i] = 255.0f;
+            const std::string o = pp.make_output_path("_holder_planar_mask" + output_ext);
+            std::cout << "Writing: " << o << "\n";
+            try
+            {
+                loader.write_full(pm, pm_meta, o, out_fmt,
+                                  lsdtt::lsdtt_pixel_type::uint8);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error writing " << o << ": " << e.what() << "\n";
+                return 1;
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Hölder-conditioned hypsometry over the whole DEM, from the alpha
+        // raster just computed.
+        // ---------------------------------------------------------------------
+        if (bf["run_holder_hypsometry"])
+        {
+            const std::string norm_name =
+                lsdtt::holder_hypsometry_normalisation_name(hyopts.normalisation_choice);
+            const bool percentile_norm = hyopts.normalisation_choice ==
+                lsdtt::lsdtt_holder_hypsometry_options::normalisation::percentile;
+            std::cout << "\n--- Holder-conditioned hypsometry ---\n";
+            lsdtt::lsdtt_holder_hypsometry_result hy;
+            try
+            {
+                hy = lsdtt::compute_holder_hypsometry(dem, hr.holder_exponent, {}, hyopts);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error computing the Holder hypsometry: " << e.what() << "\n";
+                return 1;
+            }
+
+            // Every below-floor cell has data and a nodata alpha, so it is among
+            // the alpha exclusions; the rest are edge or nodata windows.
+            const std::int64_t n_below_floor = hd.n_below_floor_cells;
+            const std::int64_t n_alpha_other = hy.n_excluded_alpha_invalid - n_below_floor;
+            const char* floor_kind =
+                (hopts.estimator_choice ==
+                 lsdtt::lsdtt_holder_exponent_options::estimator::second_difference)
+                    ? "planar" : "flat";
+
+            std::cout << "  Cells used              : " << hy.n_cells << "\n";
+            std::cout << "  Excluded, DEM nodata    : " << hy.n_excluded_z_invalid << "\n";
+            std::cout << "  Excluded, alpha below the floor (" << floor_kind << "): "
+                      << n_below_floor << "\n";
+            std::cout << "  Excluded, alpha nodata (edge or nodata windows): "
+                      << n_alpha_other << "\n";
+            if (!hy.valid)
+            {
+                std::cerr << "\nError: Holder hypsometry cannot be computed on this DEM: "
+                          << hy.message << "\n";
+                return 1;
+            }
+            std::cout << "  Normalisation           : " << norm_name;
+            if (percentile_norm)
+                std::cout << " (percentiles " << hyopts.min_percentile << " to "
+                          << hyopts.max_percentile << ")";
+            std::cout << "\n";
+            std::cout << "  z bounds                : " << hy.z_lower_bound << " to "
+                      << hy.z_upper_bound << "\n";
+            std::cout << "  alpha bounds            : " << hy.alpha_lower_bound << " to "
+                      << hy.alpha_upper_bound << "\n";
+            std::cout << "  Bands                   : " << hy.n_bands
+                      << (hy.n_bands_automatic ? "  (automatic)" : "") << "\n";
+            std::cout << "  I_hyp, I_alpha          : " << hy.I_hyp << ", " << hy.I_alpha << "\n";
+            const auto print_profile = [](const char* label,
+                                          const lsdtt::lsdtt_holder_hypsometry_profile& p)
+            {
+                std::cout << "  " << label << " residual sd " << p.residual_sd
+                          << ", skewness " << p.residual_skewness
+                          << ", excess kurtosis " << p.residual_excess_kurtosis
+                          << ", theta " << p.theta
+                          << "; single-value bands " << p.n_single_value_bands << "\n";
+            };
+            print_profile("I_hyp|alpha*  :", hy.hyp_given_alpha);
+            print_profile("I_alpha|z*    :", hy.alpha_given_z);
+            std::cout << "  Wall time               : " << hy.total_seconds << " s\n";
+
+            using lsdtt::csv_number;
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_normalisation_choice",
+                                                    norm_name);
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_n_cells",
+                                                    std::to_string(hy.n_cells));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_n_bands",
+                                                    std::to_string(hy.n_bands));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_I_hyp",
+                                                    csv_number(hy.I_hyp));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_I_alpha",
+                                                    csv_number(hy.I_alpha));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_hyp_residual_sd",
+                                                    csv_number(hy.hyp_given_alpha.residual_sd));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_hyp_theta",
+                                                    csv_number(hy.hyp_given_alpha.theta));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_alpha_residual_sd",
+                                                    csv_number(hy.alpha_given_z.residual_sd));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_alpha_theta",
+                                                    csv_number(hy.alpha_given_z.theta));
+
+            // Summary: header and one row.
+            {
+                const std::string o = pp.make_output_path("_holder_hypsometry", ".csv");
+                std::ofstream f(o);
+                if (!f)
+                {
+                    std::cerr << "Error writing " << o << "\n";
+                    return 1;
+                }
+                const auto& ha = hy.hyp_given_alpha;
+                const auto& az = hy.alpha_given_z;
+                f << "estimator,normalisation_choice,min_percentile,max_percentile,"
+                     "z_lower_bound,z_upper_bound,alpha_lower_bound,alpha_upper_bound,"
+                     "n_cells,n_excluded_dem_nodata,n_excluded_alpha_below_floor,"
+                     "n_excluded_alpha_other,n_bands,I_hyp,I_alpha,"
+                     "hyp_residual_sd,hyp_residual_skewness,hyp_residual_excess_kurtosis,"
+                     "hyp_theta,alpha_residual_sd,alpha_residual_skewness,"
+                     "alpha_residual_excess_kurtosis,alpha_theta,"
+                     "n_single_value_alpha_bands,n_single_value_z_bands,"
+                     "holder_window_radii_pixels,holder_window_radii_metres\n";
+                f << estimator_name << "," << norm_name << ","
+                  << (percentile_norm ? csv_number(hyopts.min_percentile) : "") << ","
+                  << (percentile_norm ? csv_number(hyopts.max_percentile) : "") << ","
+                  << csv_number(hy.z_lower_bound) << "," << csv_number(hy.z_upper_bound) << ","
+                  << csv_number(hy.alpha_lower_bound) << ","
+                  << csv_number(hy.alpha_upper_bound) << ","
+                  << hy.n_cells << "," << hy.n_excluded_z_invalid << ","
+                  << n_below_floor << "," << n_alpha_other << "," << hy.n_bands << ","
+                  << csv_number(hy.I_hyp) << "," << csv_number(hy.I_alpha) << ","
+                  << csv_number(ha.residual_sd) << "," << csv_number(ha.residual_skewness) << ","
+                  << csv_number(ha.residual_excess_kurtosis) << "," << csv_number(ha.theta) << ","
+                  << csv_number(az.residual_sd) << "," << csv_number(az.residual_skewness) << ","
+                  << csv_number(az.residual_excess_kurtosis) << "," << csv_number(az.theta) << ","
+                  << ha.n_single_value_bands << "," << az.n_single_value_bands << ","
+                  << radii_csv.str() << "," << radii_metres_csv.str() << "\n";
+                std::cout << "Wrote: " << o << "\n";
+            }
+
+            if (bf["write_holder_hypsometry_profiles_csv"])
+            {
+                const std::string o =
+                    pp.make_output_path("_holder_hypsometry_profiles", ".csv");
+                std::ofstream f(o);
+                if (!f)
+                {
+                    std::cerr << "Error writing " << o << "\n";
+                    return 1;
+                }
+                f << "profile,band_index,band_median,band_mean,n_cells\n";
+                const auto write_profile = [&f](const char* name,
+                                                const lsdtt::lsdtt_holder_hypsometry_profile& p)
+                {
+                    for (std::size_t b = 0; b < p.band_mean.size(); ++b)
+                        f << name << "," << b << "," << csv_number(p.band_median[b]) << ","
+                          << csv_number(p.band_mean[b]) << "," << p.band_n_cells[b] << "\n";
+                };
+                write_profile("hyp_given_alpha", hy.hyp_given_alpha);
+                write_profile("alpha_given_z", hy.alpha_given_z);
+                std::cout << "Wrote: " << o << "\n";
+            }
+
+            if (bf["write_holder_joint_histogram_csv"])
+            {
+                const std::string o = pp.make_output_path("_holder_joint_histogram", ".csv");
+                std::ofstream f(o);
+                if (!f)
+                {
+                    std::cerr << "Error writing " << o << "\n";
+                    return 1;
+                }
+                f << "alpha_bin_index,z_bin_index,alpha_star_lower,alpha_star_upper,"
+                     "z_star_lower,z_star_upper,n_cells\n";
+                const std::size_t nbin = static_cast<std::size_t>(hy.joint_histogram_bins);
+                for (std::size_t ia = 0; ia < nbin; ++ia)
+                    for (std::size_t iz = 0; iz < nbin; ++iz)
+                        f << ia << "," << iz << ","
+                          << csv_number(hy.joint_alpha_edges[ia]) << ","
+                          << csv_number(hy.joint_alpha_edges[ia + 1]) << ","
+                          << csv_number(hy.joint_z_edges[iz]) << ","
+                          << csv_number(hy.joint_z_edges[iz + 1]) << ","
+                          << hy.joint_counts[ia * nbin + iz] << "\n";
+                std::cout << "Wrote: " << o << "\n";
+            }
+        }
+    }
+
+    if (!bf["run_spectral_analysis"])
+    {
+        std::cout << "\nrun_spectral_analysis is false: periodogram, background "
+                     "spectrum and spectral outputs skipped.\n";
+        lsdtt::lsdtt_run_record::add_provenance("run_spectral_analysis", "false");
+        return run_record.succeed();
+    }
+
     lsdtt::lsdtt_spectral_analysis_result result;
     try
     {
@@ -511,6 +1150,98 @@ int main(int argc, char* argv[])
     }
     std::cout << "Rollover beta      : " << result.rollover_beta << "\n";
     std::cout << "Sub-rollover beta  : " << result.sub_rollover_beta << "\n";
+
+    // H and D_f from each beta (self-affine surface: H = (beta - 2)/2,
+    // D_f = 3 - H), reported as computed; values outside H in (0, 1) say the
+    // spectrum is not self-affine over the fitted range. sub_rollover_beta is
+    // the background exponent, which falls back to rollover_beta or 2 when the
+    // sub-rollover fit is unusable; the source says which.
+    const double rollover_hurst =
+        lsdtt::spectral_hurst_from_beta(result.rollover_beta);
+    const double rollover_fractal_dimension =
+        lsdtt::spectral_fractal_dimension_from_beta(result.rollover_beta);
+    const double sub_rollover_hurst =
+        lsdtt::spectral_hurst_from_beta(result.sub_rollover_beta);
+    const double sub_rollover_fractal_dimension =
+        lsdtt::spectral_fractal_dimension_from_beta(result.sub_rollover_beta);
+    const std::string sub_rollover_source =
+        lsdtt::spectral_sub_rollover_beta_source_name(result.sub_rollover_beta_source);
+    std::cout << "Sub-rollover beta source: " << sub_rollover_source << "\n";
+    std::cout << "Rollover H, D_f    : " << rollover_hurst << ", "
+              << rollover_fractal_dimension
+              << "  (self-affine: H = (beta - 2)/2, D_f = 3 - H)\n";
+    std::cout << "Sub-rollover H, D_f: " << sub_rollover_hurst << ", "
+              << sub_rollover_fractal_dimension << "\n";
+
+    // Numbers are formatted as in the CSV outputs, so the run summary and
+    // _significant_frequencies.csv carry the same text.
+    const auto num_text = [](double v)
+    {
+        std::ostringstream os;
+        os << v;
+        return os.str();
+    };
+    lsdtt::lsdtt_run_record::add_provenance("rollover_beta", num_text(result.rollover_beta));
+    lsdtt::lsdtt_run_record::add_provenance("rollover_hurst_exponent", num_text(rollover_hurst));
+    lsdtt::lsdtt_run_record::add_provenance("rollover_fractal_dimension",
+                                            num_text(rollover_fractal_dimension));
+    lsdtt::lsdtt_run_record::add_provenance("sub_rollover_beta", num_text(result.sub_rollover_beta));
+    lsdtt::lsdtt_run_record::add_provenance("sub_rollover_beta_source", sub_rollover_source);
+    lsdtt::lsdtt_run_record::add_provenance("sub_rollover_hurst_exponent",
+                                            num_text(sub_rollover_hurst));
+    lsdtt::lsdtt_run_record::add_provenance("sub_rollover_fractal_dimension",
+                                            num_text(sub_rollover_fractal_dimension));
+
+    // Optional spectral-slope fit over a wavelength band, on the log-binned
+    // observed radial PSD (the rows of _radial_spectrum.csv).
+    lsdtt::lsdtt_spectral_band_fit_result band_fit;
+    std::vector<std::pair<std::string, std::string>> band_fit_items;
+    if (run_band_fit)
+    {
+        band_fit = lsdtt::fit_spectral_slope_in_wavelength_band(
+            result.binned, band_min_wavelength, band_max_wavelength);
+
+        std::cout << "\n--- Spectral slope over a wavelength band ---\n";
+        std::cout << "  Band requested      : " << band_fit.min_wavelength_metres
+                  << " to " << band_fit.max_wavelength_metres << " m\n";
+        std::cout << "  Bins in band        : " << band_fit.n_bins << "\n";
+        std::cout << "  Wavelengths covered : " << band_fit.min_wavelength_used
+                  << " to " << band_fit.max_wavelength_used << " m\n";
+        std::cout << "  Frequencies covered : " << band_fit.min_frequency_used
+                  << " to " << band_fit.max_frequency_used << " cycles/m\n";
+        std::cout << "  Band beta           : " << band_fit.beta
+                  << " +- " << band_fit.beta_standard_error
+                  << " (standard error), r^2 " << band_fit.r_squared << "\n";
+        std::cout << "  Band H, D_f         : " << band_fit.hurst_exponent << ", "
+                  << band_fit.fractal_dimension << "\n";
+        if (band_fit.n_bins < lsdtt::k_spectral_band_fit_min_bins)
+        {
+            std::cerr << "\nWARNING: only " << band_fit.n_bins
+                      << " radial-spectrum bin(s) have a wavelength between "
+                      << band_fit.min_wavelength_metres << " and "
+                      << band_fit.max_wavelength_metres << " m; the band fit needs "
+                      << lsdtt::k_spectral_band_fit_min_bins
+                      << ", so its values are NaN. Widen the band or reduce "
+                         "spectral_log_bin_width.\n\n";
+        }
+
+        band_fit_items = {
+            {"spectral_slope_min_wavelength_metres", num_text(band_fit.min_wavelength_metres)},
+            {"spectral_slope_max_wavelength_metres", num_text(band_fit.max_wavelength_metres)},
+            {"spectral_slope_band_n_bins", std::to_string(band_fit.n_bins)},
+            {"spectral_slope_band_min_wavelength_used_m", num_text(band_fit.min_wavelength_used)},
+            {"spectral_slope_band_max_wavelength_used_m", num_text(band_fit.max_wavelength_used)},
+            {"spectral_slope_band_min_frequency_used_cycles_per_m", num_text(band_fit.min_frequency_used)},
+            {"spectral_slope_band_max_frequency_used_cycles_per_m", num_text(band_fit.max_frequency_used)},
+            {"spectral_slope_band_beta", num_text(band_fit.beta)},
+            {"spectral_slope_band_beta_standard_error", num_text(band_fit.beta_standard_error)},
+            {"spectral_slope_band_r_squared", num_text(band_fit.r_squared)},
+            {"spectral_slope_band_hurst_exponent", num_text(band_fit.hurst_exponent)},
+            {"spectral_slope_band_fractal_dimension", num_text(band_fit.fractal_dimension)},
+        };
+        for (const auto& item : band_fit_items)
+            lsdtt::lsdtt_run_record::add_provenance(item.first, item.second);
+    }
 
     // -------------------------------------------------------------------------
     // Step 1 - 2D PSD rasters
@@ -619,8 +1350,11 @@ int main(int argc, char* argv[])
             // normalised_psd: dimensionless (psd / background_psd)
             // beta_by_bin: spectral slope estimate from rollover-fit suffix regression
             // r_sq_by_bin: R^2 of that regression
+            // hurst_exponent_by_bin, fractal_dimension_by_bin: H = (beta - 2)/2
+            //   and D_f = 3 - H from beta_by_bin (self-affine surface)
             ofs << "frequency_cycles_per_m,wavelength_m,psd,background_psd,"
-                   "normalised_psd,beta_by_bin,r_sq_by_bin\n";
+                   "normalised_psd,beta_by_bin,r_sq_by_bin,"
+                   "hurst_exponent_by_bin,fractal_dimension_by_bin\n";
 
             const std::size_t n = result.binned.frequency.size();
             for (std::size_t i = 0; i < n; ++i)
@@ -631,7 +1365,10 @@ int main(int argc, char* argv[])
                     << result.binned.background_psd[i] << ","
                     << result.binned.normalised_psd[i] << ","
                     << result.binned.beta_by_bin[i]    << ","
-                    << result.binned.r_sq_by_bin[i]    << "\n";
+                    << result.binned.r_sq_by_bin[i]    << ","
+                    << lsdtt::spectral_hurst_from_beta(result.binned.beta_by_bin[i]) << ","
+                    << lsdtt::spectral_fractal_dimension_from_beta(
+                           result.binned.beta_by_bin[i]) << "\n";
             }
         }
         catch (const std::exception& e)
@@ -682,6 +1419,18 @@ int main(int argc, char* argv[])
             }
             ofs << "# normalised_psd_threshold," << norm_ci95 << "\n";
             ofs << "# n_significant_frequencies," << significant.size() << "\n";
+
+            // H and D_f from the rollover and sub-rollover beta, where the
+            // sub-rollover beta came from, and the optional band fit. Added
+            // after the original lines so their text and order are unchanged.
+            ofs << "# rollover_hurst_exponent," << rollover_hurst << "\n";
+            ofs << "# rollover_fractal_dimension," << rollover_fractal_dimension << "\n";
+            ofs << "# sub_rollover_beta_source," << sub_rollover_source << "\n";
+            ofs << "# sub_rollover_hurst_exponent," << sub_rollover_hurst << "\n";
+            ofs << "# sub_rollover_fractal_dimension,"
+                << sub_rollover_fractal_dimension << "\n";
+            for (const auto& item : band_fit_items)
+                ofs << "# " << item.first << "," << item.second << "\n";
 
             // frequency: cycles/m   wavelength: m
             ofs << "frequency_cycles_per_m,wavelength_m,normalised_psd\n";

@@ -138,6 +138,15 @@ struct lsdtt_river_line_fetch_options
     std::string os_downloads_api_url =
         "https://api.os.uk/downloads/v1/products/OpenRivers/downloads";
     lsdtt_http_request_options http;
+    // The national zip is the only download (OS publishes Open Rivers only as a
+    // national file). Its size, from the API listing, is checked against this
+    // BEFORE downloading (megabytes, 10^6 bytes; 0 disables).
+    double max_download_megabytes = 2048.0;
+    // Link health (B3): when the API or the listed file fails, probe the link
+    // to tell a stale link from being offline. The CLI sets it; the library
+    // default makes no extra request. link_prober: tests.
+    bool diagnose_link_failures = false;
+    lsdtt_link_prober link_prober;
 
     // outputs (used by fetch_river_lines in lsdtt_river_line_prepare_cpu)
     std::string out_lines_path;
@@ -201,6 +210,13 @@ struct lsdtt_os_download_entry
     long long size = 0;
 };
 lsdtt_os_download_entry parse_os_downloads_geopackage(const std::string& json);
+
+// Link health (B3). The API probe is the Open Rivers product document (JSON
+// id "OpenRivers"), next to the downloads listing; the listed zip is probed
+// by its first 4096 bytes (a zip starts "PK").
+lsdtt_link_probe_spec os_open_rivers_api_link_probe();
+lsdtt_link_probe_spec os_open_rivers_file_link_probe(const std::string& zip_url);
+lsdtt_link_product    os_open_rivers_product();
 
 // Lower-case hex MD5 of a byte string (RFC 1321).
 std::string md5_hex(const std::string& bytes);

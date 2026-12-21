@@ -162,4 +162,47 @@ struct lsdtt_lem_erodibility_summary
 [[nodiscard]] lsdtt_lem_erodibility_summary summarise_lem_erodibility_field(
     const std::vector<float>& field, const std::vector<std::uint8_t>& dem_mask);
 
+// -----------------------------------------------------------------------------
+// Uplift field values
+//
+// A field holds ABSOLUTE rock uplift rates (m/yr), flat on the model grid. On
+// every DEM-valid pixel it must be finite. Zero and negative (subsidence) are
+// allowed; subsidence gives a warning, because the fluvial step only erodes and
+// so never fills the basins it makes. DEM-nodata pixels are stored as 0.
+// -----------------------------------------------------------------------------
+struct lsdtt_lem_uplift_field
+{
+    std::vector<float> values;                // m/yr; DEM-nodata pixels = 0
+    std::size_t n_valid = 0, n_negative = 0;
+    float  min_value = 0.0f, max_value = 0.0f;
+    double mean_value = 0.0;
+    std::vector<std::string> notes, warnings;
+};
+
+// Values already on the DEM grid. values_valid empty = every value is data.
+// Throws std::invalid_argument if a DEM-valid pixel is nodata in the source or
+// not finite. A largest rate above 0.1 m/yr gives a warning (a units mistake,
+// e.g. mm/yr). Never prints.
+lsdtt_lem_uplift_field validate_lem_uplift_values(
+    const std::vector<float>&        values,
+    const std::vector<std::uint8_t>& values_valid,
+    const lsdtt_raster_cpu&          dem,
+    const std::string&               source_label = "uplift_rate raster");
+
+// From disk: prepare_lem_input_raster, then the strict grid alignment check,
+// then validate_lem_uplift_values.
+lsdtt_lem_uplift_field load_lem_uplift_field(
+    const std::string&                              path,
+    const lsdtt_raster_cpu&                         dem,
+    const lsdtt_lem_input_raster_placement_options& placement,
+    const std::string&                              source_label = "uplift_rate raster");
+
+// The per-step safety check run_lem_step applies to opts.uplift_field.
+void check_lem_uplift_field(const std::vector<float>& field, const lsdtt_raster_cpu& dem);
+
+// out = base * applied_U / reference_U (the forcing-history rule). The reference
+// must be > 0; the applied rate any finite value.
+void scale_lem_uplift_field(const std::vector<float>& base, float reference_U,
+                            float applied_U, std::vector<float>& out);
+
 } // namespace lsdtt

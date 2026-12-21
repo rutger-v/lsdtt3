@@ -213,6 +213,72 @@ void declare_interior_nodata_parameters(
     lsdtt_help_registry&                help_map,
     const std::string&                  prefix = "");
 
+// Void filling with a secondary DEM (fill_voids, lsdtt_raster_nodata_filling_cpu;
+// the stage in lsdtt_raster_fetch_void_fill_cpu). Only lsdtt-fetch-raster and
+// lsdtt-raster-preprocessing take these; every other CLI keeps
+// declare_interior_nodata_parameters unchanged, and its nodata_fill_method_choice
+// still refuses the secondary methods.
+//
+//   nodata_fill_method_choice        string  method_default  laplacian |
+//                                    iterative_weighted_average | delta_surface |
+//                                    secondary_direct | flat_minimum
+//   nodata_fill_scope_choice         string  "all" (fetch) / "interior" (preprocessing)
+//   nodata_fill_sea_tolerance_metres float   0.5             the sea band around 0 m
+//   nodata_fill_allow_datum_mismatch bool    false
+//   write_nodata_fill_code_raster    bool    false           <prefix>_nodata_fill_code.tif
+// raster_preprocessing (call AFTER declare_interior_nodata_parameters, whose
+// nodata_fill_method_choice entry this replaces in place):
+//   nodata_fill_secondary_raster_fname string ""
+// fetch_raster:
+//   run_fetched_nodata_fill          bool    false           the stage switch (D2)
+//   nodata_fill_secondary_source     string  "cop30_aws"     any dem_source
+//   nodata_fill_max_iter             int     10000
+//   nodata_fill_min_elevation        float   -9999           -9999 = off; else the flood's sea
+//                                                            is secondary < this
+enum class void_fill_parameter_context
+{
+    fetch_raster,
+    raster_preprocessing
+};
+
+void declare_void_fill_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, int>&         int_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context,
+    const std::string&                  method_default = "laplacian");
+
+// max_download_megabytes (float, 2048; 0 disables), shared by the fetch CLIs
+// that can download a lot (raster, river lines). how_it_is_checked: what is
+// estimated or read before the download, in this CLI.
+void declare_max_download_megabytes_parameter(
+    std::map<std::string, float>& float_default_map,
+    lsdtt_help_registry&          help_map,
+    const std::string&            how_it_is_checked,
+    const std::string&            group);
+
+// run_source_link_check (bool, false), shared by the fetch CLIs (raster,
+// lithology, erosion rates, river lines). what_is_checked: one sentence naming
+// the links this CLI checks.
+void declare_source_link_check_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           what_is_checked);
+
+// The sea from a vector: sea_mask_fname, sea_mask_layer, sea_mask_side_choice,
+// sea_mask_max_distance_metres (both CLIs) and write_sea_mask_raster
+// (raster_preprocessing only). In raster_preprocessing the sea becomes nodata
+// (lsdtt_sea_mask_cpu); in fetch_raster it decides only which voids the fill
+// leaves as sea (every other void is land), under run_fetched_nodata_fill.
+void declare_sea_mask_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context);
+
 // Channel-initiation threshold.
 void declare_channel_initiation_parameters(
     std::map<std::string, int>& int_default_map,
@@ -440,6 +506,35 @@ void declare_basin_outlet_parameters(
     lsdtt_help_registry&                help_map,
     const std::string&                  prefix = "");
 
+// sample_basin_keep_incomplete (bool, false), group "Sample basins": keep a
+// cosmogenic sample whose basin reaches an open DEM edge or nodata (by default
+// it is reported as incomplete_basin and not inverted). For synthetic DEMs
+// whose samples sit at the DEM outlet.
+void declare_sample_basin_keep_incomplete_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix = "");
+
+// write_basin_outlet_snap_csv (bool, false), group "Basin outlets": the
+// per-point snap report (write_outlet_snap_csv) of the CLIs that snap
+// basin_outlet_fname points and skip the ones that fail.
+void declare_basin_outlet_snap_csv_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix = "");
+
+// -----------------------------------------------------------------------------
+// Carve before fill: breach_before_fill (bool, true), breach_algorithm_choice
+// (least_cost | lindsay2016) and the breach_lc_* options, group "DEM preparation".
+// -----------------------------------------------------------------------------
+void declare_breach_before_fill_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, int>&         int_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    int                                 default_max_dist);  // k_breach_lc_default_max_dist_outlet
+
 // -----------------------------------------------------------------------------
 // Polynomial surface fitting.
 //
@@ -606,6 +701,44 @@ void declare_true_north_bearing_parameters(
     lsdtt_help_registry&         help_map);
 
 // -----------------------------------------------------------------------------
+// Imposed D8 routing from a flow-direction raster (ArcMap codes):
+//   arcmap_d8_flowdirection_fname (string "" = steepest descent on the DEM).
+// Read with imposed_d8_directions_from_arcmap_raster
+// (src/cpu/lsdtt_arcmap_d8_cpu.hpp) into
+// lsdtt_flowinfo_options::imposed_d8_directions.
+// -----------------------------------------------------------------------------
+void declare_arcmap_d8_flowdirection_input_parameter(
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map);
+
+// -----------------------------------------------------------------------------
+// Pointwise Hölder exponent and Hölder-conditioned hypsometry (the estimator in
+// lsdtt_holder_exponent_cpu, the hypsometry in lsdtt_holder_hypsometry_cpu;
+// used by lsdtt-spectral-analysis and lsdtt-basin-stats). The run_* switches
+// and write_* outputs stay with each CLI.
+//
+// declare_holder_exponent_parameters (group "Holder exponent"):
+//   holder_min_window_radius_pixels (int 1), holder_max_window_radius_pixels
+//   (int 16), holder_min_window_radius_metres (float 0 = unset),
+//   holder_max_window_radius_metres (float 0 = unset), holder_n_window_scales
+//   (int 8), holder_min_valid_scales (int 4), holder_min_oscillation_metres
+//   (float 1e-6), holder_estimator_algorithm_choice (string "oscillation").
+// declare_holder_hypsometry_parameters (group "Holder hypsometry"):
+//   holder_hypsometry_normalisation_choice (string "percentile"),
+//   holder_hypsometry_normalisation_min_percentile (float 1),
+//   holder_hypsometry_normalisation_max_percentile (float 99),
+//   holder_hypsometry_n_bands (int 0 = automatic).
+// -----------------------------------------------------------------------------
+void declare_holder_exponent_parameters(std::map<std::string, int>&         int_default_map,
+                                        std::map<std::string, float>&       float_default_map,
+                                        std::map<std::string, std::string>& string_default_map,
+                                        lsdtt_help_registry&                help_map);
+void declare_holder_hypsometry_parameters(std::map<std::string, int>&         int_default_map,
+                                          std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map);
+
+// -----------------------------------------------------------------------------
 // Lithology input (lsdtt-lithology-erodibility and analyses by lithologic unit)
 //
 // declare_lithology_map_parameters: lithology_fname, lithology_source,
@@ -671,11 +804,10 @@ void declare_lithology_bootstrap_parameters(std::map<std::string, int>& int_defa
 //   erosion_rate_sample_id_column, erosion_rate_latitude_column,
 //   erosion_rate_longitude_column, erosion_rate_column,
 //   erosion_rate_uncertainty_column, erosion_rate_units (required, no
-//   default), erosion_rate_reported_area_column, erosion_rate_snapping_method,
-//   erosion_rate_snap_max_distance_metres, erosion_rate_area_mismatch_tolerance,
-//   erosion_rate_area_mismatch_action, erosion_rate_nested_basins.
+//   default), erosion_rate_reported_area_column. (float_default_map is no
+//   longer written; the snapping keys moved to declare_sample_basin_parameters.)
 // declare_erodibility_calibration_parameters (group "Erodibility calibration"):
-//   erosion_rate_ksn_statistic, erosion_rate_min_reach_pixels,
+//   erosion_rate_ksn_statistic,
 //   erosion_rate_min_reaches_per_basin, erosion_rate_fit_n,
 //   erosion_rate_min_groups_for_n_fit, erosion_rate_min_ksn_range_ratio,
 //   erosion_rate_mono_lithology_min_area_fraction,
@@ -687,6 +819,22 @@ void declare_lithology_bootstrap_parameters(std::map<std::string, int>& int_defa
 //   write_erodibility_calibration_property_table.
 // Every key is effective only with erosion_rate_fname. The list of n values
 // is not declared here.
+//
+// declare_sample_basin_parameters (group "Sample basins"; lsdtt_sample_basins_cpu),
+// shared by erosion_rate_fname and sample_points_fname:
+//   sample_basin_snapping_method, sample_basin_snap_max_search_radius_metres,
+//   sample_basin_area_mismatch_tolerance, sample_basin_area_mismatch_action,
+//   sample_basin_nesting_policy, sample_basin_coarse_coordinate_decimals,
+//   sample_basin_coarse_coordinate_snap_max_search_radius_metres,
+//   sample_basin_min_reach_pixels. The CLI aliases the old erosion_rate_* names
+//   (erosion_rate_snapping_method, erosion_rate_snap_max_distance_metres,
+//   erosion_rate_area_mismatch_tolerance, erosion_rate_area_mismatch_action,
+//   erosion_rate_nested_basins, erosion_rate_min_reach_pixels).
+// declare_sample_points_input_parameters (group "Sample points"):
+//   sample_points_fname, sample_points_layer_name, sample_points_id_columns,
+//   sample_points_latitude_column, sample_points_longitude_column,
+//   sample_points_reported_area_column, sample_points_passthrough_columns,
+//   write_sample_basin_ksn_tables, write_sample_basin_polygons.
 // -----------------------------------------------------------------------------
 // declare_stream_power_n_values_parameter: stream_power_n_values (string "1"),
 // the slope exponent(s) n shared by relative erodibility and the erodibility
@@ -705,6 +853,37 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
                                                 std::map<std::string, std::string>& string_default_map,
                                                 lsdtt_help_registry&                help_map,
                                                 const std::string&                  prefix = "");
+// declare_sample_basin_snap_parameters (group "Sample basins"): the snapping
+//   keys of the sample_basin_* family, sample_basin_snapping_method
+//   ("reported_area") and sample_basin_snap_max_search_radius_metres (300).
+//   declare_sample_basin_parameters calls it; the cosmo CLIs call it alone.
+// declare_sample_snap_pixels_parameter: the deprecated cosmo key
+//   sample_snap_max_search_radius_pixels (int, -1 = not set), a radius in
+//   pixels used in place of the metres one when set.
+void declare_sample_basin_snap_parameters(std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map,
+                                          const std::string&                  prefix = "");
+void declare_sample_snap_pixels_parameter(std::map<std::string, int>& int_default_map,
+                                          lsdtt_help_registry&        help_map,
+                                          const std::string&          prefix = "");
+void declare_sample_basin_parameters(std::map<std::string, int>&         int_default_map,
+                                     std::map<std::string, float>&       float_default_map,
+                                     std::map<std::string, std::string>& string_default_map,
+                                     lsdtt_help_registry&                help_map,
+                                     const std::string&                  prefix = "");
+void declare_sample_points_input_parameters(std::map<std::string, bool>&        bool_default_map,
+                                            std::map<std::string, std::string>& string_default_map,
+                                            lsdtt_help_registry&                help_map,
+                                            const std::string&                  prefix = "");
+
+// declare_dams_input_parameters (group "Dams"; lsdtt_sample_basin_dams_cpu):
+//   dams_fname, dams_layer_name, dams_id_column, dams_catchment_area_column,
+//   dams_capacity_column, dams_latitude_column, dams_longitude_column,
+//   dams_snap_max_search_radius_metres, dams_area_mismatch_tolerance.
+void declare_dams_input_parameters(std::map<std::string, float>&       float_default_map,
+                                   std::map<std::string, std::string>& string_default_map,
+                                   lsdtt_help_registry&                help_map);
 
 // declare_water_line_gap_bridging_parameters: the gates for bridging the gap
 //   between two facing dangling line ends (lsdtt_vector_line_repair_cpu):

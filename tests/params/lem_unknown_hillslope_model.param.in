@@ -4,4 +4,4 @@ read_initial_dem: true
 write_path: __WRITE_PATH__
 write_fname: badmodel
 enable_hillslope_transport: true
-hillslope_model: typo_cellular
+hillslope_model: typo_explicit_fv

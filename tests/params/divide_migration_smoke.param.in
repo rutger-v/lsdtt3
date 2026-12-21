@@ -15,3 +15,6 @@ basin_outlet_snapping_method: none
 
 threshold_contributing_pixels: 40
 m_over_n: 0.45
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

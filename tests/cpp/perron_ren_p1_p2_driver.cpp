@@ -1,6 +1,6 @@
 // Perron/Ren P1-P2 comparison driver. Writes reproducible CSV and GeoTIFF output.
 #include "../../src/core/lsdtt_data_loader.hpp"
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_steady_state_cpu.hpp"
 #include "../../src/cpu/lsdtt_perron_qimp_cpu.hpp"
@@ -144,17 +144,17 @@ lsdtt::lsdtt_hillslope_steady_state_result newton_solve(
     return lsdtt::compute_hillslope_steady_state_auto(initial, fixed, o, false, &report);
 }
 
-lsdtt::lsdtt_hillslope_cellular_result cellular_solve(
+lsdtt::lsdtt_hillslope_explicit_fv_result explicit_fv_solve(
     const lsdtt::lsdtt_raster_cpu& initial,
     const std::vector<std::uint8_t>& fixed,
     const std::string& boundary,
     double r_match)
 {
-    lsdtt::lsdtt_hillslope_cellular_options o;
+    lsdtt::lsdtt_hillslope_explicit_fv_options o;
     o.D = K; o.U = U; o.Sc = SC; o.r_match = r_match; o.cfl_safety = 0.8;
     o.boundary_conditions = boundary; o.max_substeps = 2000000; o.n_threads = 1;
-    lsdtt::lsdtt_hillslope_cellular_workspace workspace;
-    return lsdtt::compute_hillslope_cellular_transport(
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace workspace;
+    return lsdtt::compute_hillslope_explicit_fv_transport(
         initial, fixed, TOTAL_TIME, o, &workspace);
 }
 
@@ -202,7 +202,7 @@ int run_p1(const std::filesystem::path& root)
     const double relief = *std::max_element(exact.begin(), exact.end());
     const auto initial_raster = raster_from(initial, nr, nc);
     std::vector<std::pair<std::string, metrics>> rows;
-    std::vector<std::vector<double>> cellular_fields;
+    std::vector<std::vector<double>> explicit_fv_fields;
 
     lsdtt::lsdtt_perron_qimp_options qo;
     qo.K = K; qo.U = U; qo.Sc = SC; qo.dx = DX; qo.dt = DT;
@@ -232,28 +232,28 @@ int run_p1(const std::filesystem::path& root)
     for (double match : {0.99, 0.85})
     {
         start = clock_type::now();
-        const auto result = cellular_solve(initial_raster, fixed, "popo", match);
+        const auto result = explicit_fv_solve(initial_raster, fixed, "popo", match);
         metrics cm = compare(doubles(result.elevation), exact, fixed, buffered, relief);
         cm.converged = result.completed; cm.elapsed_s = elapsed(start);
         cm.max_slope_ratio = result.final_max_slope_ratio;
         cm.regularization_active = result.final_max_slope_ratio > match;
         cm.substeps = result.n_substeps; cm.face_evaluations = result.n_face_evaluations;
-        const std::string name = match > 0.9 ? "cellular_c99" : "cellular_c85";
+        const std::string name = match > 0.9 ? "explicit_fv_c99" : "explicit_fv_c85";
         rows.push_back({name, cm});
-        cellular_fields.push_back(doubles(result.elevation));
-        write_raster(root / ("p1_" + name + ".tif"), cellular_fields.back(), nr, nc);
+        explicit_fv_fields.push_back(doubles(result.elevation));
+        write_raster(root / ("p1_" + name + ".tif"), explicit_fv_fields.back(), nr, nc);
     }
     write_raster(root / "p1_analytical.tif", exact, nr, nc);
     write_summary(root / "p1_summary.csv", rows);
 
     std::ofstream profile(root / "p1_profile.csv");
-    profile << std::setprecision(17) << "x_m,analytical_m,perron_qimp_m,newton_m,cellular_c99_m,cellular_c85_m\n";
+    profile << std::setprecision(17) << "x_m,analytical_m,perron_qimp_m,newton_m,explicit_fv_c99_m,explicit_fv_c85_m\n";
     for (int c = 0; c < nc; ++c)
         profile << c * DX - lh << ',' << exact[static_cast<std::size_t>(2 * nc + c)] << ','
                 << q[static_cast<std::size_t>(2 * nc + c)] << ','
                 << nresult.elevation.get_data()[static_cast<std::size_t>(2 * nc + c)] << ','
-                << cellular_fields[0][static_cast<std::size_t>(2 * nc + c)] << ','
-                << cellular_fields[1][static_cast<std::size_t>(2 * nc + c)] << '\n';
+                << explicit_fv_fields[0][static_cast<std::size_t>(2 * nc + c)] << ','
+                << explicit_fv_fields[1][static_cast<std::size_t>(2 * nc + c)] << '\n';
     const bool completed = std::all_of(
         rows.begin(), rows.end(), [](const auto& row) { return row.second.converged; });
     const bool accuracy = rows[0].second.rmse_relief < 5e-4
@@ -327,13 +327,13 @@ int run_p2(const std::filesystem::path& root)
     for (double match : {0.99, 0.85})
     {
         start = clock_type::now();
-        const auto result = cellular_solve(initial_raster, fixed, "nnnn", match);
+        const auto result = explicit_fv_solve(initial_raster, fixed, "nnnn", match);
         metrics cm = compare(doubles(result.elevation), exact, fixed, buffered, relief);
         cm.converged = result.completed; cm.elapsed_s = elapsed(start);
         cm.max_slope_ratio = result.final_max_slope_ratio;
         cm.regularization_active = result.final_max_slope_ratio > match;
         cm.substeps = result.n_substeps; cm.face_evaluations = result.n_face_evaluations;
-        const std::string name = match > 0.9 ? "cellular_c99" : "cellular_c85";
+        const std::string name = match > 0.9 ? "explicit_fv_c99" : "explicit_fv_c85";
         rows.push_back({name, cm});
         write_raster(root / ("p2_" + name + ".tif"), doubles(result.elevation), nr, nc);
     }

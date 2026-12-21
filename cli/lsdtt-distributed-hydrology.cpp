@@ -82,6 +82,7 @@
 #include "../src/cpu/lsdtt_canopy_interception_cpu.hpp"
 #include "../src/cpu/lsdtt_channel_extent_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_flowgraph_cpu.hpp"
 #include "../src/cpu/lsdtt_hydro_roughness_cpu.hpp"
 #include "../src/cpu/lsdtt_hydro_routing_cpu.hpp"
@@ -285,36 +286,50 @@ static std::vector<std::int64_t> read_and_snap_hype_outlets(
     const std::string&                   outlet_path,
     const lsdtt::lsdtt_raster_meta&      meta,
     const std::string&                   snapping_method,
-    std::map<std::string, int>&          ifs)
+    std::map<std::string, int>&          ifs,
+    const std::string&                   snap_report_path)
 {
     const std::vector<lsdtt::lsdtt_input_point> points =
         lsdtt::load_points_in_raster_crs(outlet_path, meta);
     std::cout << "Read " << points.size() << " basin outlet point(s) from "
               << outlet_path << "\n";
 
-    lsdtt::lsdtt_square_snap_options square_opts;
-    square_opts.contributing_pixels_threshold = static_cast<std::uint64_t>(
+    lsdtt::outlet_resolution_options snap_opts;
+    snap_opts.snapping_method = snapping_method;
+    snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(
         ifs["basin_outlet_contributing_pixels_threshold"]);
-    square_opts.min_search_radius_pixels =
+    snap_opts.square_snap.min_search_radius_pixels =
         ifs["basin_outlet_snap_min_search_radius_pixels"];
-    square_opts.max_search_radius_pixels =
+    snap_opts.square_snap.max_search_radius_pixels =
         ifs["basin_outlet_snap_max_search_radius_pixels"];
-
-    lsdtt::lsdtt_downstream_snap_options downstream_opts;
-    downstream_opts.contributing_pixels_threshold = static_cast<std::uint64_t>(
-        ifs["basin_outlet_contributing_pixels_threshold"]);
+    snap_opts.downstream_snap.contributing_pixels_threshold =
+        snap_opts.square_snap.contributing_pixels_threshold;
+    const std::vector<lsdtt::lsdtt_snap_result> snaps =
+        lsdtt::snap_outlet_points(flow, points, snap_opts);
+    if (!snap_report_path.empty())
+    {
+        try
+        {
+            lsdtt::write_outlet_snap_csv(snap_report_path, flow, points, snaps, snapping_method);
+            std::cout << "Writing: " << snap_report_path << "\n";
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Warning: " << e.what() << "\n";
+        }
+    }
 
     std::vector<std::int64_t> flats;
-    for (const auto& pt : points)
+    for (std::size_t i = 0; i < points.size(); ++i)
     {
+        const lsdtt::lsdtt_input_point& pt = points[i];
         if (pt.status != lsdtt::lsdtt_point_input_status::success)
         {
             std::cerr << "Warning: basin outlet " << pt.point_id
                       << " did not map to an in-bounds raster pixel; skipping.\n";
             continue;
         }
-        const lsdtt::lsdtt_snap_result snapped = lsdtt::snap_pixel_by_method(
-            flow, pt.row, pt.col, snapping_method, square_opts, downstream_opts);
+        const lsdtt::lsdtt_snap_result& snapped = snaps[i];
         if (snapped.status != lsdtt::lsdtt_snap_status::success)
         {
             std::cerr << "Warning: basin outlet " << pt.point_id
@@ -714,7 +729,9 @@ static int run_hype_model(
                       << snapping_method << " snapping)\n";
             const std::vector<std::int64_t> snapped = read_and_snap_hype_outlets(
                 *flow, pp.add_read_path_if_needed(sf["basin_outlet_fname"]),
-                dem.get_meta(), snapping_method, ifs);
+                dem.get_meta(), snapping_method, ifs,
+                bf["write_basin_outlet_snap_csv"] ? pp.make_output_path("_basin_outlet_snap.csv")
+                                                  : std::string());
             // A sub-basin outlet must sit on the channel network. With snapping
             // 'none' a point is used as given, so a gauge a few pixels off the
             // channel would otherwise fail deep in the junction code.
@@ -1915,6 +1932,7 @@ int main(int argc, char* argv[])
     lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
                                            float_default_map, string_default_map,
                                            help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
     lsdtt::declare_channel_initiation_parameters(int_default_map, help_map);
 
     // --- HYPE outputs ---

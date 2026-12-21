@@ -16,6 +16,7 @@
 
 #include "lsdtt_basin_cpu.hpp"
 #include "lsdtt_channel_network_analysis_cpu.hpp"
+#include "lsdtt_outlet_resolution_cpu.hpp"
 
 namespace lsdtt
 {
@@ -49,8 +50,29 @@ std::vector<basin_stats_outlet_result> compute_basin_stats(
     std::vector<basin_stats_outlet_result> results;
     results.reserve(outlets.size());
 
-    for (const lsdtt_input_point& outlet : outlets)
+    // Snapping is snap_outlet_points (the sample-basin layer's snap stage,
+    // plan_sample_basin_consolidation S3); its statuses become this module's
+    // outcomes below. Any other method name means no snapping, as before.
+    const std::string& method = options.snapping_method;
+    const bool snapping = method == "expanding_square" || method == "downstream" || method == "largest_area";
+    outlet_resolution_options ro;
+    ro.snapping_method = snapping ? method : "none";
+    ro.square_snap     = options.square_snap;
+    ro.downstream_snap = options.downstream_snap;
+    std::vector<lsdtt_snap_result> snapped;
+    std::string snap_error;   // bad snap options: every outlet on the grid fails, as before
+    try
     {
+        snapped = snap_outlet_points(flow, outlets, ro);
+    }
+    catch (const std::exception& e)
+    {
+        snap_error = e.what();
+    }
+
+    for (std::size_t i_outlet = 0; i_outlet < outlets.size(); ++i_outlet)
+    {
+        const lsdtt_input_point& outlet = outlets[i_outlet];
         basin_stats_outlet_result out;
         out.point_id = outlet.point_id;
 
@@ -63,35 +85,33 @@ std::vector<basin_stats_outlet_result> compute_basin_stats(
                 continue;
             }
 
-            int          row  = outlet.row;
-            int          col  = outlet.col;
-            std::int64_t flat = outlet.flat;
+            if (!snap_error.empty())
+            {
+                out.outcome = basin_stats_outcome::failed;
+                out.message = snap_error;
+                results.push_back(std::move(out));
+                continue;
+            }
+            const lsdtt_snap_result& sr = snapped[i_outlet];
+            const bool   ok   = sr.status == lsdtt_snap_status::success;
+            int          row  = sr.snapped_row;
+            int          col  = sr.snapped_col;
+            std::int64_t flat = ok ? sr.snapped_flat : -1;
             lsdtt_xy     xy{outlet.x, outlet.y};
 
-            if (options.snapping_method == "expanding_square" ||
-                options.snapping_method == "downstream" ||
-                options.snapping_method == "largest_area")
+            if (snapping)
             {
-                const lsdtt_snap_result snapped = snap_pixel_by_method(
-                    flow, row, col, options.snapping_method,
-                    options.square_snap, options.downstream_snap);
-
                 out.snap_ran = true;
-                out.snap     = snapped;
-
-                if (snapped.status != lsdtt_snap_status::success)
+                out.snap     = sr;
+                if (flat < 0)
                 {
                     out.outcome = basin_stats_outcome::snap_failed;
                     results.push_back(std::move(out));
                     continue;
                 }
-
-                row  = snapped.snapped_row;
-                col  = snapped.snapped_col;
-                flat = snapped.snapped_flat;
-                xy   = cell_center_from_row_col(meta, row, col);
+                xy = cell_center_from_row_col(meta, row, col);
             }
-            else if (!flow.is_valid_cell(flat))
+            else if (flat < 0)
             {
                 out.outcome = basin_stats_outcome::invalid_flow_pixel;
                 results.push_back(std::move(out));
@@ -206,6 +226,56 @@ std::vector<basin_stats_outlet_result> compute_basin_stats(
 
             const lsdtt_descriptive_stats elev_stats =
                 compute_descriptive_stats(elev_values);
+
+            // Hölder-conditioned hypsometry on this basin's slice, as a cell
+            // list. Not fatal: an invalid basin (too few cells for its bands,
+            // equal bounds) or a throw is recorded on the record and the basin
+            // is still returned.
+            if (options.holder_hypsometry != nullptr && options.holder_alpha != nullptr)
+            {
+                basin_stats_record& hrec = out.record;
+                hrec.holder_hypsometry_computed = true;
+                try
+                {
+                    hrec.holder_hypsometry = compute_holder_hypsometry(
+                        dem, *options.holder_alpha, upslope.begin(), upslope.end(),
+                        *options.holder_hypsometry);
+
+                    // Below-floor cells have data and a nodata alpha, so each
+                    // is among the alpha exclusions. Counted with the same DEM
+                    // validity rule as the hypsometry (the slice holds no
+                    // duplicates; negative entries are padding).
+                    if (options.holder_below_floor_mask != nullptr)
+                    {
+                        const std::vector<float>&        zd = dem.get_data();
+                        const std::vector<std::uint8_t>& zm = dem.get_mask();
+                        const std::vector<float>&        bd =
+                            options.holder_below_floor_mask->get_data();
+                        const std::vector<std::uint8_t>& bm =
+                            options.holder_below_floor_mask->get_mask();
+                        std::int64_t n_bf = 0;
+                        for (const std::int64_t* it = upslope.begin();
+                             it != upslope.end(); ++it)
+                        {
+                            if (*it < 0) continue;
+                            const std::size_t i = static_cast<std::size_t>(*it);
+                            if (i >= zd.size() || i >= bd.size()) continue;
+                            const float z = zd[i];
+                            if ((!zm.empty() && zm[i] == 0) || !std::isfinite(z) ||
+                                meta.is_nodata(z))
+                                continue;
+                            if ((bm.empty() || bm[i] != 0) && bd[i] == 1.0f) ++n_bf;
+                        }
+                        hrec.holder_n_excluded_alpha_below_floor = n_bf;
+                    }
+                }
+                catch (const std::exception& e)
+                {
+                    hrec.holder_hypsometry       = lsdtt_holder_hypsometry_result{};
+                    hrec.holder_hypsometry.valid = false;
+                    hrec.holder_hypsometry.message = e.what();
+                }
+            }
 
             double s25 = 0.0, s50 = 0.0, s75 = 0.0;
             if (!slope_values.empty())

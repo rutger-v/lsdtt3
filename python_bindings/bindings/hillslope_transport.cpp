@@ -9,7 +9,7 @@
 #include <nanobind/stl/string.h>
 
 #include <cpu/lsdtt_hillslope_implicit_cpu.hpp>
-#include <cpu/lsdtt_hillslope_cellular_cpu.hpp>
+#include <cpu/lsdtt_hillslope_explicit_fv_cpu.hpp>
 #include <cpu/lsdtt_hillslope_newton_cpu.hpp>
 #include <cpu/lsdtt_hillslope_steady_state_cpu.hpp>
 #include <cpu/lsdtt_hillslope_transport_cpu.hpp>
@@ -108,10 +108,10 @@ private:
     bool limiter_fired_;
 };
 
-class HillslopeCellularResult
+class HillslopeExplicitFvResult
 {
 public:
-    explicit HillslopeCellularResult(lsdtt::lsdtt_hillslope_cellular_result result)
+    explicit HillslopeExplicitFvResult(lsdtt::lsdtt_hillslope_explicit_fv_result result)
         : elevation_(std::move(result.elevation)), n_substeps_(result.n_substeps),
           n_face_events_(result.n_face_events), max_slope_ratio_(result.final_max_slope_ratio),
           exported_volume_(result.net_dirichlet_export_volume), completed_(result.completed),
@@ -222,7 +222,7 @@ Raster hillslope_transport_adi(const Raster& dem, float diffusivity,
         validate_boundaries(boundary_conditions)));
 }
 
-HillslopeCellularResult hillslope_transport_cellular(
+HillslopeExplicitFvResult hillslope_transport_explicit_fv(
     const Raster& dem, const Raster& channels, double duration_years,
     double diffusivity, double uplift_rate, double critical_slope,
     double r_match, double cfl_safety, double nonlocal_fraction,
@@ -236,8 +236,8 @@ HillslopeCellularResult hillslope_transport_cellular(
         !(nonlocal_activation_ratio >= 0.0 && nonlocal_activation_ratio < 1.0) ||
         !(nonlocal_deposition_probability > 0.0 && nonlocal_deposition_probability <= 1.0) ||
         nonlocal_max_hops < 1)
-        throw std::invalid_argument("invalid cellular hillslope controls");
-    lsdtt::lsdtt_hillslope_cellular_options options;
+        throw std::invalid_argument("invalid explicit finite-volume hillslope controls");
+    lsdtt::lsdtt_hillslope_explicit_fv_options options;
     options.D = diffusivity; options.U = uplift_rate; options.Sc = critical_slope;
     options.r_match = r_match; options.cfl_safety = cfl_safety;
     options.nonlocal_fraction = nonlocal_fraction;
@@ -246,7 +246,7 @@ HillslopeCellularResult hillslope_transport_cellular(
     options.nonlocal_max_hops = nonlocal_max_hops;
     options.boundary_conditions = validate_boundaries(boundary_conditions);
     options.n_threads = n_threads;
-    return HillslopeCellularResult(lsdtt::compute_hillslope_cellular_transport(
+    return HillslopeExplicitFvResult(lsdtt::compute_hillslope_explicit_fv_transport(
         dem.native(), channel_mask(dem, channels), duration_years, options));
 }
 
@@ -281,20 +281,20 @@ B. Gailleton
         .def_prop_ro("max_slope_ratio", &HillslopeTransportResult::max_slope_ratio, "Largest S / S_c in the final surface.")
         .def_prop_ro("limiter_fired", &HillslopeTransportResult::limiter_fired);
 
-    nb::class_<HillslopeCellularResult>(module, "HillslopeCellularResult", R"doc(
-Conservative cellular hillslope-transport result and mass-transfer diagnostics.
+    nb::class_<HillslopeExplicitFvResult>(module, "HillslopeExplicitFvResult", R"doc(
+Conservative explicit finite-volume hillslope-transport result and mass-transfer diagnostics.
 
 Authors
 -------
 B. Gailleton
 )doc")
-        .def_prop_ro("elevation", &HillslopeCellularResult::elevation, "Elevation Raster (m) after the run.")
-        .def_prop_ro("n_substeps", &HillslopeCellularResult::n_substeps)
-        .def_prop_ro("n_face_events", &HillslopeCellularResult::n_face_events)
-        .def_prop_ro("max_slope_ratio", &HillslopeCellularResult::max_slope_ratio, "Largest S / S_c reached.")
-        .def_prop_ro("exported_volume_m3", &HillslopeCellularResult::exported_volume_m3, "Net volume (m^3) exported through fixed-elevation (Dirichlet) cells.")
-        .def_prop_ro("completed", &HillslopeCellularResult::completed)
-        .def_prop_ro("message", &HillslopeCellularResult::message);
+        .def_prop_ro("elevation", &HillslopeExplicitFvResult::elevation, "Elevation Raster (m) after the run.")
+        .def_prop_ro("n_substeps", &HillslopeExplicitFvResult::n_substeps)
+        .def_prop_ro("n_face_events", &HillslopeExplicitFvResult::n_face_events)
+        .def_prop_ro("max_slope_ratio", &HillslopeExplicitFvResult::max_slope_ratio, "Largest S / S_c reached.")
+        .def_prop_ro("exported_volume_m3", &HillslopeExplicitFvResult::exported_volume_m3, "Net volume (m^3) exported through fixed-elevation (Dirichlet) cells.")
+        .def_prop_ro("completed", &HillslopeExplicitFvResult::completed)
+        .def_prop_ro("message", &HillslopeExplicitFvResult::message);
 
     module.def("hillslope_steady_state", &hillslope_steady_state,
         nb::arg("dem"), nb::arg("channels"), nb::arg("model") = "roering",
@@ -431,7 +431,7 @@ Authors
 B. Gailleton
 )doc");
 
-    module.def("hillslope_transport_cellular", &hillslope_transport_cellular,
+    module.def("hillslope_transport_explicit_fv", &hillslope_transport_explicit_fv,
         nb::arg("dem"), nb::arg("channels"), nb::arg("duration_years"),
         nb::arg("diffusivity") = 1.0e-3, nb::arg("uplift_rate") = 0.0,
         nb::arg("critical_slope") = 0.8, nb::arg("r_match") = 0.85,
@@ -440,7 +440,7 @@ B. Gailleton
         nb::arg("nonlocal_deposition_probability") = 0.5,
         nb::arg("nonlocal_max_hops") = 4, nb::arg("boundary_conditions") = "oooo",
         nb::arg("n_threads") = 0, R"doc(
-Advance conservative face-transfer cellular hillslope transport.
+Advance conservative face-transfer explicit finite-volume hillslope transport.
 
 Parameters
 ----------
@@ -468,7 +468,7 @@ n_threads : int, optional
 
 Returns
 -------
-HillslopeCellularResult
+HillslopeExplicitFvResult
     Updated elevation and conservative transfer diagnostics.
 
 Authors

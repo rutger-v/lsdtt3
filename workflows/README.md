@@ -9,6 +9,7 @@ environment, running, and changing parameters), with one page per module:
 | `valley_widths` | `config/valley_widths.yaml` | `docs/what_is_lsdtt3/workflow_valley_widths.md` |
 | `chi_region` | `config/chi_region.yaml` | `docs/what_is_lsdtt3/workflow_chi_region.md` |
 | `lithology_channels` | `config/lithology_channels.yaml` | `docs/what_is_lsdtt3/workflow_lithology_channels.md` |
+| `gauged_basins` | `config/gauged_basins.yaml` | comments in the config |
 | `check_basins` | `config/config.yaml` (the default module) | `docs/what_is_lsdtt3/workflows.md` |
 | `cosmo_landslides`, `cosmo_step_change_random_network`, `cosmo_landslides_synthetic`, `cosmo_transient_landslides` | `config/config.yaml`, `config/cosmo_landslides_synthetic.yaml` | below |
 

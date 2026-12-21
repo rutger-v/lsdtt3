@@ -21,7 +21,7 @@
 # A checked copy of project(lsdtt3 VERSION ...) in CMakeLists.txt, the single
 # source of truth. Change it with tools/set_version.py; the CTest test
 # unit_version_consistency fails if the two differ.
-{% set version = "0.9.5" %}
+{% set version = "0.11.1" %}
 
 package:
   name: lsdtt3

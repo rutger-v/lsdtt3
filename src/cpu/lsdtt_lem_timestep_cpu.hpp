@@ -315,6 +315,81 @@ private:
 };
 
 
+// -----------------------------------------------------------------------------
+// Float rounding: the LOWER limit on the timestep.
+//
+// The LEM stores elevation in single precision between steps. Each of the (up to)
+// three operations of a step -- fluvial, hillslope, uplift -- can therefore shift a
+// cell by half the spacing between adjacent floats, Delta(z). Over a step dt that is
+// a spurious vertical rate of up to 3 Delta / (2 dt). The landscape adjusts to it as
+// to real uplift, so relative to the rate R that erosion must balance (uplift plus
+// base-level fall) the error in, e.g., ridgetop curvature (-U/D) is bounded by about
+//
+//     bound = 3 Delta(z_max) / (2 R dt)
+//
+// It does not grow with time once the landscape has responded, but it grows as dt
+// SHRINKS and doubles at every power of two in elevation. Measured on a strip
+// (uplift stepped to 1.5e-4 m/yr, explicit finite-volume): at dt = 1 yr and 950 m the step change
+// never registers at all.
+//
+// The bound is a worst case for models that work in double within a step. The adi
+// model also does its internal arithmetic in float and can exceed it.
+// -----------------------------------------------------------------------------
+
+//: Rounding bound above which a run is warned about.
+constexpr double k_lem_float_rounding_tolerance = 0.01;
+
+struct lsdtt_lem_rounding_diagnosis
+{
+    double max_abs_elevation_m = 0.0;  // largest |z| of the valid cells
+    double float_spacing_m     = 0.0;  // spacing of adjacent floats there
+    double rate_m_per_yr       = 0.0;  // |uplift + base-level fall|
+    double bound               = 0.0;  // worst-case relative error (0 if rate is 0)
+    double minimum_dt_yr       = 0.0;  // smallest dt whose bound meets the tolerance
+    bool   too_small           = false;
+    std::string warning;               // empty unless too_small
+};
+
+// Returns an untriggered diagnosis when rate or timestep is not positive (there is
+// then no signal to compare the rounding with) or when dem has no valid finite cell.
+[[nodiscard]] lsdtt_lem_rounding_diagnosis diagnose_lem_float_rounding(
+    const lsdtt_raster_cpu& dem,
+    double                  uplift_rate,
+    double                  baselevel_fall_rate,
+    double                  timestep_yr,
+    double                  tolerance = k_lem_float_rounding_tolerance);
+
+// Decides when a running model should (re)issue the warning. Call it before every
+// step. The surface is scanned on the first call, whenever a rate or the timestep
+// changes, and every `rescan_interval` calls; a warning is due the first time the
+// bound exceeds the tolerance. It is due again only when the rate or the elevation
+// has made the bound 1.5 times worse since the last warning, or the bound is ten
+// times worse for any reason, so an adaptive timestep cannot flood the output.
+class lsdtt_lem_rounding_monitor
+{
+public:
+    explicit lsdtt_lem_rounding_monitor(int rescan_interval = 100)
+        : rescan_interval_(rescan_interval) {}
+
+    // Returns true when diagnosis().warning should be shown now.
+    bool update(const lsdtt_raster_cpu& dem, double uplift_rate,
+                double baselevel_fall_rate, double timestep_yr);
+
+    [[nodiscard]] const lsdtt_lem_rounding_diagnosis& diagnosis() const noexcept
+    { return diagnosis_; }
+    [[nodiscard]] long n_scans() const noexcept { return n_scans_; }
+
+private:
+    int    rescan_interval_;
+    int    calls_since_scan_ = 0;
+    long   n_scans_          = 0;
+    double uplift_ = 0.0, fall_ = 0.0, dt_ = 0.0;
+    double last_warned_bound_    = 0.0;
+    double last_warned_physical_ = 0.0;   // bound * dt at the last warning
+    lsdtt_lem_rounding_diagnosis diagnosis_;
+};
+
+
 // Median gradient of the valid interior. Exposed because both the diagnosis and
 // the controller need it and it must not drift between them.
 [[nodiscard]] double median_interior_gradient(const lsdtt_raster_cpu& dem);

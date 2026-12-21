@@ -1,0 +1,25 @@
+# The OCN's own flow graph as an ArcMap D8 raster
+# (write_arcmap_d8_flowdirection_raster), with the DEM. Read back by
+# smoke_channel_network_analysis_imposed_ocn (arcmap_d8_flowdirection_fname).
+# 48 x 48, single south outlet, fixed seed and anneal length.
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: ocnfd
+
+n_rows: 48
+n_cols: 48
+cell_size_metres: 30.0
+
+domain_type: rectangle
+outlet_mode: single
+
+energy_exponent_gamma: 0.5
+n_iter: 40000
+temperature_scale: 0.0
+random_seed: 7
+
+write_dem_raster: true
+write_drainage_area_raster: false
+write_arcmap_d8_flowdirection_raster: true
+verify_routing: true
+write_output_format: gtiff

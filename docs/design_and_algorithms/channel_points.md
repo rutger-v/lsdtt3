@@ -15,6 +15,9 @@ Both use one definition of the channel slope, the same one
 [`lsdtt-bankfull-width`](../cli_reference/cli_reference_lsdtt_bankfull_width.md)
 uses.
 
+To build the drainage basin of each point instead, see
+[From points to basins](points_to_basins.md).
+
 ---
 
 ## A parameter file

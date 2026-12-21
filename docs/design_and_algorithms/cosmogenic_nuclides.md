@@ -675,6 +675,10 @@ from another; read the emitting test before combining any two numbers.
 
 ## 9. The four command-line tools
 
+A fifth, experimental tool, `lsdtt-cosmo-storage`, models how sediment
+storage in valleys changes these concentrations; see
+[Cosmogenic tracing of sand through fluvial storage](cosmo_fluvial_tracing.md).
+
 ### 9.0 Units, and the one conversion that has already caused a bug
 
 Everything internal is in **effective** (mass) units, because that is what the
@@ -713,7 +717,8 @@ additionally asserts the two differ by exactly 1000.
 The inverse tool, and the direct descendant of CAIRN. Loads a DEM, builds D8
 flow routing, computes a production raster, snaps sample points to the channel
 network, and inverts each basin-averaged concentration to an effective erosion
-rate with uncertainty bounds.
+rate with uncertainty bounds. How samples are snapped, and which are left out, is in
+[From points to basins](points_to_basins.md).
 
 Pipeline: load DEM (projected CRS required) → pit fill → flow routing →
 pressure raster → production raster (Stone or LSDn) → load and snap sample

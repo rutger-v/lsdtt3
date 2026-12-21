@@ -1,0 +1,21 @@
+# lsdtt-channel-network-analysis: junction angles upstream of the outlets in a
+# file, snapped downstream. Pins the outlet path (the snapped outlets decide
+# which junctions are analysed).
+read_path: __READ_PATH__
+read_fname: basin_stats_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: cnao
+
+n_threads: 1
+threshold_contributing_pixels: 100
+analyse_upstream_of_outlet_csv: true
+
+basin_outlet_fname: basin_stats_outlets.csv
+basin_outlet_snapping_method: downstream
+basin_outlet_contributing_pixels_threshold: 100
+
+write_junction_angles: true
+calculate_spatial_index: false
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

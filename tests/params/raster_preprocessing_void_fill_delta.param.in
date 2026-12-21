@@ -1,0 +1,17 @@
+# Void fill from a local secondary DEM (nodata_fill_secondary_raster_fname) with
+# delta_surface. vf_primary: 20 x 20 at 10 m, a plane with an interior void
+# (9 cells) and a void touching the south edge (16 cells). vf_secondary: the
+# same plane + 5 m on a 15 m grid with another origin, so it is warped onto
+# the DEM grid first. Scope interior: the 9 cells are filled (code 2), the
+# 16 left (code 4).
+read_path: __READ_PATH__
+read_fname: void_fill/vf_primary.asc
+write_path: __WRITE_PATH__
+write_fname: vfd
+enforce_projection: false
+write_output_format: gtiff
+write_hillshade_raster: false
+write_filled_nodata_raster: true
+nodata_fill_method_choice: delta_surface
+nodata_fill_secondary_raster_fname: void_fill/vf_secondary.asc
+write_nodata_fill_code_raster: true

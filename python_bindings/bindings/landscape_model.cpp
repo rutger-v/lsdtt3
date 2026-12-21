@@ -197,6 +197,8 @@ public:
     float p999_local_elevation_change() const noexcept { return stats_.p999_local_elevation_change; }
     float mean_erosion_rate() const noexcept { return stats_.mean_erosion_rate; }
     float max_erosion_rate() const noexcept { return stats_.max_erosion_rate; }
+    double fluvial_max_courant_number() const noexcept { return stats_.fluvial_max_courant_number; }
+    int fluvial_n_substeps() const noexcept { return stats_.fluvial_n_substeps; }
     nb::object erosion_rate() const
     {
         if (stats_.erosion_rate.empty()) return nb::none();
@@ -221,12 +223,17 @@ public:
                    const std::string& coupling_regime, const std::string& boundary_conditions,
                    const std::string& fluvial_method, nb::object channel_mask,
                    bool hold_channel_mask_fixed, nb::object fixed_pixels, int n_threads,
-                   float baselevel_fall_rate, double cellular_r_match,
-                   double cellular_cfl_safety, double cellular_nonlocal_fraction,
-                   double cellular_nonlocal_activation_ratio,
-                   double cellular_nonlocal_deposition_probability,
-                   int cellular_nonlocal_max_hops, nb::object erodibility_field,
-                   nb::object erodibility_m_exponent, nb::object erodibility_area_convention)
+                   float baselevel_fall_rate, double explicit_fv_r_match,
+                   double explicit_fv_cfl_safety, double explicit_fv_nonlocal_fraction,
+                   double explicit_fv_nonlocal_activation_ratio,
+                   double explicit_fv_nonlocal_deposition_probability,
+                   int explicit_fv_nonlocal_max_hops, nb::object erodibility_field,
+                   nb::object erodibility_m_exponent, nb::object erodibility_area_convention,
+                   const std::string& explicit_fv_integrator, int explicit_fv_rkl2_max_stages,
+                   double explicit_fv_rkl2_error_tolerance_metres,
+                   const std::string& hillslope_coupling_scheme,
+                   const std::string& fluvial_incision_algorithm_choice, double fluvial_cfl_safety,
+                   const std::string& fluvial_flux_limiter_algorithm_choice)
         : elevation_(dem.native())
     {
         if (!(erodibility > 0.0f))
@@ -240,24 +247,41 @@ public:
         const std::string bc = boundaries(boundary_conditions);
         if (fluvial_method != "d8" && fluvial_method != "dinf" && fluvial_method != "none")
             throw std::invalid_argument("fluvial_method must be 'd8', 'dinf', or 'none'");
-        if (hillslope_model != "none" && hillslope_model != "linear" &&
+        if (hillslope_model != "none" && hillslope_model != "auto" && hillslope_model != "linear" &&
             hillslope_model != "roering" && hillslope_model != "roering_implicit" &&
-            hillslope_model != "cidre" && hillslope_model != "adi" && hillslope_model != "cellular")
-            throw std::invalid_argument("hillslope_model must be 'none', 'linear', 'roering', 'roering_implicit', 'cidre', 'adi', or 'cellular'");
-        if (baselevel_fall_rate < 0.0f || !(cellular_r_match > 0.0 && cellular_r_match < 1.0) ||
-            !(cellular_cfl_safety > 0.0 && cellular_cfl_safety <= 1.0) ||
-            !(cellular_nonlocal_fraction >= 0.0 && cellular_nonlocal_fraction <= 1.0) ||
-            !(cellular_nonlocal_activation_ratio >= 0.0 && cellular_nonlocal_activation_ratio < 1.0) ||
-            !(cellular_nonlocal_deposition_probability > 0.0 && cellular_nonlocal_deposition_probability <= 1.0) ||
-            cellular_nonlocal_max_hops < 1)
-            throw std::invalid_argument("invalid base-level or cellular-hillslope controls");
+            hillslope_model != "linear_implicit" &&
+            hillslope_model != "cidre" && hillslope_model != "adi" && hillslope_model != "roering_explicit_fv")
+            throw std::invalid_argument("hillslope_model must be 'auto', 'none', 'linear_implicit', 'roering_explicit_fv', "
+                                        "'roering_implicit', 'adi', 'cidre', 'linear' or 'roering'");
+        // The same rule as lsdtt-lem: auto is linear_implicit, or roering_explicit_fv
+        // for the nonlinear law.
+        const std::string model = hillslope_model == "none" ? std::string("none")
+            : lsdtt::resolve_hillslope_transport_model(hillslope_model, nonlinear_hillslopes);
+        const lsdtt::explicit_fv_integrator integrator =
+            lsdtt::parse_explicit_fv_integrator(explicit_fv_integrator);
+        if (explicit_fv_rkl2_max_stages < 3 || !(explicit_fv_rkl2_error_tolerance_metres >= 0.0))
+            throw std::invalid_argument("explicit_fv_rkl2_max_stages must be >= 3 and "
+                                        "explicit_fv_rkl2_error_tolerance_metres >= 0");
+        if (integrator == lsdtt::explicit_fv_integrator::rkl2 && model != "roering_explicit_fv")
+            throw std::invalid_argument("explicit_fv_integrator 'rkl2' needs hillslope_model "
+                                        "'roering_explicit_fv'");
+        if (integrator == lsdtt::explicit_fv_integrator::rkl2 && explicit_fv_nonlocal_fraction > 0.0)
+            throw std::invalid_argument("explicit_fv_integrator 'rkl2' is not available with "
+                                        "nonlocal transport");
+        if (baselevel_fall_rate < 0.0f || !(explicit_fv_r_match > 0.0 && explicit_fv_r_match < 1.0) ||
+            !(explicit_fv_cfl_safety > 0.0 && explicit_fv_cfl_safety <= 1.0) ||
+            !(explicit_fv_nonlocal_fraction >= 0.0 && explicit_fv_nonlocal_fraction <= 1.0) ||
+            !(explicit_fv_nonlocal_activation_ratio >= 0.0 && explicit_fv_nonlocal_activation_ratio < 1.0) ||
+            !(explicit_fv_nonlocal_deposition_probability > 0.0 && explicit_fv_nonlocal_deposition_probability <= 1.0) ||
+            explicit_fv_nonlocal_max_hops < 1)
+            throw std::invalid_argument("invalid base-level or explicit finite-volume hillslope controls");
         options_.timestep = timestep;
         options_.erodibility = erodibility;
         options_.m_exponent = m_exponent;
         options_.n_exponent = n_exponent;
         options_.uplift_rate = uplift_rate;
         options_.hillslope_diffusivity = hillslope_diffusivity;
-        options_.hillslope_transport_model = hillslope_model;
+        options_.hillslope_transport_model = model == "none" ? std::string("linear_implicit") : model;
         options_.enable_nonlinear_hillslopes = nonlinear_hillslopes;
         options_.critical_hillslope_slope = critical_hillslope_slope;
         options_.incision_threshold_area = incision_threshold_area;
@@ -265,16 +289,36 @@ public:
         options_.coupling_regime = lsdtt::parse_hillslope_coupling_regime(coupling_regime);
         options_.boundary_conditions = bc;
         options_.enable_d8_fluvial_erosion = fluvial_method == "d8";
+        // Same names, values and refusals as lsdtt-lem.
+        options_.fluvial_incision_algorithm_choice =
+            lsdtt::parse_fluvial_incision_algorithm(fluvial_incision_algorithm_choice);
+        options_.fluvial_flux_limiter = lsdtt::parse_flux_limiter(fluvial_flux_limiter_algorithm_choice);
+        if (!(fluvial_cfl_safety > 0.0 && fluvial_cfl_safety <= 1.0))
+            throw std::invalid_argument("fluvial_cfl_safety must be in (0, 1]");
+        options_.fluvial_cfl_safety = fluvial_cfl_safety;
+        if (options_.fluvial_incision_algorithm_choice == lsdtt::fluvial_incision_algorithm::tvd
+            && fluvial_method == "dinf")
+            throw std::invalid_argument("fluvial_incision_algorithm_choice 'tvd' needs fluvial_method 'd8' "
+                                        "(D-infinity splits each knickpoint over two receivers)");
         options_.enable_dinf_fluvial_erosion = fluvial_method == "dinf";
-        options_.enable_hillslope_transport = hillslope_model != "none";
+        options_.enable_hillslope_transport = model != "none";
+        options_.coupling_scheme = lsdtt::parse_hillslope_coupling_scheme(hillslope_coupling_scheme);
+        if (options_.coupling_scheme == lsdtt::hillslope_coupling_scheme::source
+            && model != "none" && model != "roering_explicit_fv"
+            && !lsdtt::is_backward_euler_hillslope_model(model))
+            throw std::invalid_argument("hillslope_coupling_scheme 'source' needs hillslope_model "
+                                        "'roering_explicit_fv', 'roering_implicit' or 'linear_implicit'");
+        options_.explicit_fv_time_integrator = integrator;
+        options_.explicit_fv_rkl2_max_stages = explicit_fv_rkl2_max_stages;
+        options_.explicit_fv_rkl2_error_tolerance_metres = explicit_fv_rkl2_error_tolerance_metres;
         options_.enable_uplift = uplift_rate != 0.0f;
         options_.n_threads = n_threads;
-        options_.cellular_r_match = cellular_r_match;
-        options_.cellular_cfl_safety = cellular_cfl_safety;
-        options_.cellular_nonlocal_fraction = cellular_nonlocal_fraction;
-        options_.cellular_nonlocal_activation_ratio = cellular_nonlocal_activation_ratio;
-        options_.cellular_nonlocal_deposition_probability = cellular_nonlocal_deposition_probability;
-        options_.cellular_nonlocal_max_hops = cellular_nonlocal_max_hops;
+        options_.explicit_fv_r_match = explicit_fv_r_match;
+        options_.explicit_fv_cfl_safety = explicit_fv_cfl_safety;
+        options_.explicit_fv_nonlocal_fraction = explicit_fv_nonlocal_fraction;
+        options_.explicit_fv_nonlocal_activation_ratio = explicit_fv_nonlocal_activation_ratio;
+        options_.explicit_fv_nonlocal_deposition_probability = explicit_fv_nonlocal_deposition_probability;
+        options_.explicit_fv_nonlocal_max_hops = explicit_fv_nonlocal_max_hops;
         if (!channel_mask.is_none())
         {
             const auto& channels = nb::cast<const Raster&>(channel_mask);
@@ -329,7 +373,15 @@ public:
             options_.coupling_regime, options_.incision_threshold_area,
             !options_.explicit_channel_mask.empty()));
     }
-    std::string hillslope_model() const { return options_.hillslope_transport_model; }
+    std::string hillslope_model() const
+    {
+        return options_.enable_hillslope_transport ? options_.hillslope_transport_model : std::string("none");
+    }
+    std::string hillslope_coupling_scheme() const
+    {
+        if (!options_.enable_hillslope_transport) return "split";
+        return lsdtt::name_of(lsdtt::resolve_hillslope_coupling_scheme(options_, false));
+    }
     void set_forcing(float uplift_rate, float baselevel_fall_rate)
     {
         if (uplift_rate < 0.0f || baselevel_fall_rate < 0.0f)
@@ -348,7 +400,7 @@ public:
     LandscapeStepResult step(bool compute_erosion_rate = false)
     {
         options_.compute_erosion_rate_field = compute_erosion_rate;
-        auto [next, stats] = lsdtt::run_lem_step(elevation_, options_, fixed_, &hillslope_ws_, &cellular_ws_);
+        auto [next, stats] = lsdtt::run_lem_step(elevation_, options_, fixed_, &hillslope_ws_, &explicit_fv_ws_);
         elevation_ = std::move(next);
         ++iteration_;
         time_years_ += options_.timestep;
@@ -366,7 +418,7 @@ private:
     lsdtt::lsdtt_lem_options options_;
     std::vector<std::int64_t> fixed_;
     lsdtt::lsdtt_hillslope_newton_workspace hillslope_ws_;
-    lsdtt::lsdtt_hillslope_cellular_workspace cellular_ws_;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace explicit_fv_ws_;
     int iteration_ = 0;
     float time_years_ = 0.0f;
     nb::object stated_m_ = nb::none();
@@ -422,6 +474,12 @@ B. Gailleton
         .def_prop_ro("p999_local_elevation_change", &LandscapeStepResult::p999_local_elevation_change, "99.9th percentile of the absolute per-pixel elevation change (m); a robust steady-state measure.")
         .def_prop_ro("mean_erosion_rate", &LandscapeStepResult::mean_erosion_rate, "Mean erosion rate over the last step (m/yr, before uplift).")
         .def_prop_ro("max_erosion_rate", &LandscapeStepResult::max_erosion_rate, "Largest erosion rate over the last step (m/yr, before uplift).")
+        .def_prop_ro("fluvial_max_courant_number", &LandscapeStepResult::fluvial_max_courant_number,
+                     "Courant number C = c dt / L of the last D8 fluvial step (0 without one); "
+                     "the implicit scheme spreads a knickpoint to about sqrt(dx (1 + C) X) after "
+                     "travelling X.")
+        .def_prop_ro("fluvial_n_substeps", &LandscapeStepResult::fluvial_n_substeps,
+                     "Substeps the tvd fluvial scheme took in the last step (0 for implicit).")
         .def_prop_ro("erosion_rate", &LandscapeStepResult::erosion_rate, nb::sig("def erosion_rate(self) -> Raster | None"), "Per-pixel erosion rate Raster (m/yr, positive = erosion, uplift removed) if requested, else None.");
 
     nb::class_<LandscapeModel>(module, "LandscapeModel", R"doc(
@@ -453,14 +511,20 @@ uplift_rate : float, default=0.0001
     Uniform rock uplift rate in m/yr.
 hillslope_diffusivity : float, default=0.001
     Hillslope diffusivity D in m^2/yr.
-hillslope_model : {"none", "linear", "roering", "roering_implicit", "cidre", "adi", "cellular"}, default="cidre"
-    Hillslope process model: ``linear`` explicit diffusion, ``roering``
-    explicit nonlinear flux (Roering et al. 1999), ``roering_implicit``
-    backward-Euler nonlinear solver, ``cidre`` Carretier et al. (2016),
-    ``adi`` implicit linear diffusion, ``cellular`` cellular transport;
-    ``none`` disables hillslope transport.
+hillslope_model : {"auto", "none", "linear_implicit", "roering_explicit_fv", "roering_implicit", "adi", "cidre", "linear", "roering"}, default="auto"
+    Hillslope process model. ``auto`` is ``linear_implicit`` (linear diffusion
+    by backward Euler), or ``roering_explicit_fv`` (the Roering et al. 1999 law
+    by explicit finite volumes, ``rkl2`` integrator by default) when
+    ``nonlinear_hillslopes`` is True. ``roering_implicit`` is the backward-Euler
+    Roering solver, ``adi`` implicit linear diffusion, ``cidre`` Carretier et
+    al. (2016); ``linear`` and ``roering`` are explicit solvers kept for
+    testing. ``none`` disables hillslope transport. The same names as
+    lsdtt-lem's ``hillslope_model``.
 nonlinear_hillslopes : bool, default=False
-    Use the Roering nonlinear flux law where the model supports it.
+    Use the Roering nonlinear flux law (lsdtt-lem ``enable_nonlinear_hillslopes``).
+    It chooses the model under ``auto`` and the law for ``cidre``; models named
+    after a law ignore it (``roering_*`` always nonlinear, ``linear_implicit``
+    and ``adi`` always linear).
 critical_hillslope_slope : float, default=0.8
     Critical gradient S_c (m/m) of the nonlinear flux law.
 incision_threshold_specific_area : float, default=0.0
@@ -490,23 +554,23 @@ n_threads : int, default=0
     OpenMP thread count; zero uses the runtime default.
 baselevel_fall_rate : float, default=0.0
     Downward motion of fixed base-level cells in m/yr.
-cellular_r_match : float, default=0.85
-    ``cellular`` only: slope ratio r = S / S_c (0 < r < 1) above which the
+explicit_fv_r_match : float, default=0.99
+    ``roering_explicit_fv`` only: slope ratio r = S / S_c (0 < r < 1) above which the
     nonlinear mobility ``1 / (1 - r**2)`` is continued linearly, avoiding
     the singularity at S_c.
-cellular_cfl_safety : float, default=0.8
-    ``cellular`` only: stability safety factor on the substep (0 < f <= 1).
-cellular_nonlocal_fraction : float, default=0.0
-    ``cellular`` only: fraction of near-critical excess flux moved
+explicit_fv_cfl_safety : float, default=0.9
+    ``roering_explicit_fv`` only: stability safety factor on the substep (0 < f <= 1).
+explicit_fv_nonlocal_fraction : float, default=0.0
+    ``roering_explicit_fv`` only: fraction of near-critical excess flux moved
     non-locally (0 keeps the local solver exactly).
-cellular_nonlocal_activation_ratio : float, default=0.8
-    ``cellular`` only: slope / S_c ratio (0-1) above which non-local
+explicit_fv_nonlocal_activation_ratio : float, default=0.8
+    ``roering_explicit_fv`` only: slope / S_c ratio (0-1) above which non-local
     transfer starts.
-cellular_nonlocal_deposition_probability : float, default=0.5
-    ``cellular`` only: probability (0-1] that non-local material deposits at
+explicit_fv_nonlocal_deposition_probability : float, default=0.5
+    ``roering_explicit_fv`` only: probability (0-1] that non-local material deposits at
     each hop.
-cellular_nonlocal_max_hops : int, default=4
-    ``cellular`` only: largest number of cells non-local material travels.
+explicit_fv_nonlocal_max_hops : int, default=4
+    ``roering_explicit_fv`` only: largest number of cells non-local material travels.
 erodibility_field : Raster or numpy.ndarray or None, default=None
     Per-pixel absolute erodibility K replacing ``erodibility`` in the fluvial
     step: a Raster strictly on the DEM grid or a ``(n_rows, n_cols)`` array
@@ -515,6 +579,35 @@ erodibility_m_exponent : float or None, default=None
     The m the field was calibrated for; a different m raises ``ValueError``.
 erodibility_area_convention : {"map_area", "specific_area"} or None, default=None
     Area convention of the field; ``map_area`` K is converted by dx**m.
+explicit_fv_integrator : {"auto", "ftcs", "rkl2"}, default="auto"
+    ``roering_explicit_fv`` only: time integrator. ``ftcs`` forward Euler
+    subcycled at its stability limit; ``rkl2`` second-order
+    Runge-Kutta-Legendre super-time-stepping with error control (Meyer et al.
+    2014); ``auto`` uses ``rkl2`` except where ``ftcs`` needs at most three
+    substeps, and with nonlocal transport, where ``rkl2`` is not available.
+explicit_fv_rkl2_max_stages : int, default=81
+    ``rkl2`` only: most stages in one superstep (>= 3).
+explicit_fv_rkl2_error_tolerance_metres : float, default=0.001
+    ``rkl2`` only: largest estimated error of one superstep at any cell (m);
+    0 disables error control.
+hillslope_coupling_scheme : {"auto", "split", "source"}, default="auto"
+    How uplift and incision reach the hillslope step. ``split``: rivers cut,
+    then hillslopes respond. ``source``: uplift and incision enter the
+    hillslope solve as a steady rate over the step (``roering_explicit_fv``,
+    ``roering_implicit`` and ``linear_implicit`` only). ``auto``: ``source``
+    where the model can take it, else ``split``.
+fluvial_incision_algorithm_choice : {"implicit", "tvd"}, default="implicit"
+    D8 fluvial scheme (lsdtt-lem names). ``implicit``: the Braun & Willett
+    (2013) sweep, stable at any timestep but first order, so knickpoints spread
+    to about sqrt(dx (1 + C) X) after travelling X (C is
+    ``LandscapeStepResult.fluvial_max_courant_number``). ``tvd``: an explicit
+    flux-limited scheme (after Campforts et al. 2017) in an
+    erodibility-weighted chi coordinate, substepped within the timestep;
+    knickpoints stay a few cells wide. Needs ``fluvial_method='d8'``.
+fluvial_cfl_safety : float, default=0.9
+    ``tvd`` only: Courant number of each substep, in (0, 1].
+fluvial_flux_limiter_algorithm_choice : {"van_leer", "minmod", "mc", "superbee", "upwind"}, default="van_leer"
+    ``tvd`` only: the flux limiter; ``upwind`` is first order.
 
 Authors
 -------
@@ -524,26 +617,33 @@ B. Gailleton
                       const std::string&, bool, float, float, const std::string&,
                       const std::string&, const std::string&, nb::object, bool,
                       nb::object, int, float, double, double, double, double, double, int,
-                      nb::object, nb::object, nb::object>(),
+                      nb::object, nb::object, nb::object, const std::string&, int, double,
+                      const std::string&, const std::string&, double, const std::string&>(),
              nb::arg("dem"), nb::arg("timestep_years") = 100.0f,
              nb::arg("erodibility") = 1.0e-3f, nb::arg("m_exponent") = 0.45f,
              nb::arg("n_exponent") = 1.0f, nb::arg("uplift_rate") = 1.0e-4f,
              nb::arg("hillslope_diffusivity") = 1.0e-3f,
-             nb::arg("hillslope_model") = "cidre", nb::arg("nonlinear_hillslopes") = false,
+             nb::arg("hillslope_model") = "auto", nb::arg("nonlinear_hillslopes") = false,
               nb::arg("critical_hillslope_slope") = 0.8f,
               nb::arg("incision_threshold_specific_area") = 0.0f,
              nb::arg("coupling_regime") = "automatic", nb::arg("boundary_conditions") = "oooo",
              nb::arg("fluvial_method") = "d8", nb::arg("channel_mask") = nb::none(),
              nb::arg("hold_channel_mask_fixed") = false, nb::arg("fixed_pixels") = nb::none(),
              nb::arg("n_threads") = 0, nb::arg("baselevel_fall_rate") = 0.0f,
-             nb::arg("cellular_r_match") = 0.85, nb::arg("cellular_cfl_safety") = 0.8,
-             nb::arg("cellular_nonlocal_fraction") = 0.0,
-             nb::arg("cellular_nonlocal_activation_ratio") = 0.8,
-             nb::arg("cellular_nonlocal_deposition_probability") = 0.5,
-             nb::arg("cellular_nonlocal_max_hops") = 4,
+             nb::arg("explicit_fv_r_match") = 0.99, nb::arg("explicit_fv_cfl_safety") = 0.9,
+             nb::arg("explicit_fv_nonlocal_fraction") = 0.0,
+             nb::arg("explicit_fv_nonlocal_activation_ratio") = 0.8,
+             nb::arg("explicit_fv_nonlocal_deposition_probability") = 0.5,
+             nb::arg("explicit_fv_nonlocal_max_hops") = 4,
              nb::arg("erodibility_field") = nb::none(),
              nb::arg("erodibility_m_exponent") = nb::none(),
-             nb::arg("erodibility_area_convention") = nb::none(), R"doc(
+             nb::arg("erodibility_area_convention") = nb::none(),
+             nb::arg("explicit_fv_integrator") = "auto", nb::arg("explicit_fv_rkl2_max_stages") = 81,
+             nb::arg("explicit_fv_rkl2_error_tolerance_metres") = 1.0e-3,
+             nb::arg("hillslope_coupling_scheme") = "auto",
+             nb::arg("fluvial_incision_algorithm_choice") = "implicit",
+             nb::arg("fluvial_cfl_safety") = 0.9,
+             nb::arg("fluvial_flux_limiter_algorithm_choice") = "van_leer", R"doc(
 Create a coupled landscape-evolution model from an in-memory DEM.
 
 Parameters
@@ -557,10 +657,11 @@ erodibility, m_exponent, n_exponent : float, optional
     reference K for ``erodibility_field``.
 uplift_rate, hillslope_diffusivity : float, optional
     Uniform uplift in m yr⁻¹ and hillslope diffusivity in m² yr⁻¹.
-hillslope_model : {"none", "linear", "roering", "roering_implicit", "cidre", "adi", "cellular"}, optional
-    Hillslope process model. ``none`` disables hillslope transport.
+hillslope_model : {"auto", "none", "linear_implicit", "roering_explicit_fv", "roering_implicit", "adi", "cidre", "linear", "roering"}, optional
+    Hillslope process model (lsdtt-lem names). ``auto`` is ``linear_implicit``, or
+    ``roering_explicit_fv`` when ``nonlinear_hillslopes``. ``none`` disables hillslope transport.
 nonlinear_hillslopes, critical_hillslope_slope : bool, float, optional
-    Roering nonlinear-flux controls.
+    Roering nonlinear-flux controls; models named after a law ignore the flag.
 incision_threshold_specific_area : float, optional
     Channel threshold in specific catchment area A/dx (metres); zero supports fully coupled runs.
 coupling_regime : {"automatic", "coupled", "channels_as_boundaries"}, optional
@@ -579,8 +680,8 @@ n_threads : int, optional
     OpenMP thread count; zero uses the runtime default.
 baselevel_fall_rate : float, optional
     Downward motion of fixed base-level cells in m yr⁻¹.
-cellular_r_match, cellular_cfl_safety, cellular_nonlocal_fraction : float, optional
-    Cellular-hillslope calibration, stability, and optional nonlocal-transfer controls.
+explicit_fv_r_match, explicit_fv_cfl_safety, explicit_fv_nonlocal_fraction : float, optional
+    Explicit finite-volume calibration, stability, and optional nonlocal-transfer controls.
 erodibility_field : Raster or numpy.ndarray, optional
     Per-pixel absolute erodibility K replacing ``erodibility`` in the fluvial step: a
     Raster strictly on the DEM grid or a ``(n_rows, n_cols)`` array (NaN only on DEM
@@ -589,6 +690,13 @@ erodibility_m_exponent : float, optional
     The m the field was calibrated for; a different m raises ``ValueError``.
 erodibility_area_convention : {"map_area", "specific_area"}, optional
     Area convention of the field; ``map_area`` K is converted by dx**m.
+explicit_fv_integrator, explicit_fv_rkl2_max_stages, explicit_fv_rkl2_error_tolerance_metres : str, int, float, optional
+    Time integration of ``roering_explicit_fv``: ``auto`` (rkl2 where available), ``ftcs`` or ``rkl2``,
+    with the rkl2 stage limit and error tolerance (m).
+hillslope_coupling_scheme : {"auto", "split", "source"}, optional
+    How uplift and incision reach the hillslope step.
+fluvial_incision_algorithm_choice, fluvial_cfl_safety, fluvial_flux_limiter_algorithm_choice : str, float, str, optional
+    D8 fluvial scheme (``implicit`` or ``tvd``), and the substep Courant number and limiter of ``tvd``.
 
 Returns
 -------
@@ -607,12 +715,17 @@ B. Gailleton
               const std::string& coupling_regime, const std::string& boundary_conditions,
               const std::string& fluvial_method, nb::object channel_mask,
               bool hold_channel_mask_fixed, nb::object fixed_pixels, int n_threads,
-              float baselevel_fall_rate, double cellular_r_match,
-              double cellular_cfl_safety, double cellular_nonlocal_fraction,
-              double cellular_nonlocal_activation_ratio,
-              double cellular_nonlocal_deposition_probability,
-              int cellular_nonlocal_max_hops, nb::object erodibility_field,
-              nb::object erodibility_m_exponent, nb::object erodibility_area_convention)
+              float baselevel_fall_rate, double explicit_fv_r_match,
+              double explicit_fv_cfl_safety, double explicit_fv_nonlocal_fraction,
+              double explicit_fv_nonlocal_activation_ratio,
+              double explicit_fv_nonlocal_deposition_probability,
+              int explicit_fv_nonlocal_max_hops, nb::object erodibility_field,
+              nb::object erodibility_m_exponent, nb::object erodibility_area_convention,
+              const std::string& explicit_fv_integrator, int explicit_fv_rkl2_max_stages,
+              double explicit_fv_rkl2_error_tolerance_metres,
+              const std::string& hillslope_coupling_scheme,
+              const std::string& fluvial_incision_algorithm_choice, double fluvial_cfl_safety,
+              const std::string& fluvial_flux_limiter_algorithm_choice)
         {
             if (PyErr_WarnEx(PyExc_DeprecationWarning,
                     "'incision_threshold_area' is deprecated; use "
@@ -624,29 +737,39 @@ B. Gailleton
                 critical_hillslope_slope, incision_threshold_area, coupling_regime,
                 boundary_conditions, fluvial_method, channel_mask,
                 hold_channel_mask_fixed, fixed_pixels, n_threads,
-                baselevel_fall_rate, cellular_r_match, cellular_cfl_safety,
-                cellular_nonlocal_fraction, cellular_nonlocal_activation_ratio,
-                cellular_nonlocal_deposition_probability, cellular_nonlocal_max_hops,
-                erodibility_field, erodibility_m_exponent, erodibility_area_convention);
+                baselevel_fall_rate, explicit_fv_r_match, explicit_fv_cfl_safety,
+                explicit_fv_nonlocal_fraction, explicit_fv_nonlocal_activation_ratio,
+                explicit_fv_nonlocal_deposition_probability, explicit_fv_nonlocal_max_hops,
+                erodibility_field, erodibility_m_exponent, erodibility_area_convention,
+                explicit_fv_integrator, explicit_fv_rkl2_max_stages,
+                explicit_fv_rkl2_error_tolerance_metres, hillslope_coupling_scheme,
+                fluvial_incision_algorithm_choice, fluvial_cfl_safety,
+                fluvial_flux_limiter_algorithm_choice);
         }, nb::arg("dem"), nb::arg("timestep_years") = 100.0f,
            nb::arg("erodibility") = 1.0e-3f, nb::arg("m_exponent") = 0.45f,
            nb::arg("n_exponent") = 1.0f, nb::arg("uplift_rate") = 1.0e-4f,
            nb::arg("hillslope_diffusivity") = 1.0e-3f,
-           nb::arg("hillslope_model") = "cidre", nb::arg("nonlinear_hillslopes") = false,
+           nb::arg("hillslope_model") = "auto", nb::arg("nonlinear_hillslopes") = false,
            nb::arg("critical_hillslope_slope") = 0.8f,
            nb::arg("incision_threshold_area") = 0.0f,
            nb::arg("coupling_regime") = "automatic", nb::arg("boundary_conditions") = "oooo",
            nb::arg("fluvial_method") = "d8", nb::arg("channel_mask") = nb::none(),
            nb::arg("hold_channel_mask_fixed") = false, nb::arg("fixed_pixels") = nb::none(),
            nb::arg("n_threads") = 0, nb::arg("baselevel_fall_rate") = 0.0f,
-           nb::arg("cellular_r_match") = 0.85, nb::arg("cellular_cfl_safety") = 0.8,
-           nb::arg("cellular_nonlocal_fraction") = 0.0,
-           nb::arg("cellular_nonlocal_activation_ratio") = 0.8,
-           nb::arg("cellular_nonlocal_deposition_probability") = 0.5,
-           nb::arg("cellular_nonlocal_max_hops") = 4,
+           nb::arg("explicit_fv_r_match") = 0.99, nb::arg("explicit_fv_cfl_safety") = 0.9,
+           nb::arg("explicit_fv_nonlocal_fraction") = 0.0,
+           nb::arg("explicit_fv_nonlocal_activation_ratio") = 0.8,
+           nb::arg("explicit_fv_nonlocal_deposition_probability") = 0.5,
+           nb::arg("explicit_fv_nonlocal_max_hops") = 4,
            nb::arg("erodibility_field") = nb::none(),
            nb::arg("erodibility_m_exponent") = nb::none(),
-           nb::arg("erodibility_area_convention") = nb::none())
+           nb::arg("erodibility_area_convention") = nb::none(),
+           nb::arg("explicit_fv_integrator") = "auto", nb::arg("explicit_fv_rkl2_max_stages") = 81,
+           nb::arg("explicit_fv_rkl2_error_tolerance_metres") = 1.0e-3,
+           nb::arg("hillslope_coupling_scheme") = "auto",
+           nb::arg("fluvial_incision_algorithm_choice") = "implicit",
+           nb::arg("fluvial_cfl_safety") = 0.9,
+           nb::arg("fluvial_flux_limiter_algorithm_choice") = "van_leer")
         .def_prop_ro("elevation", &LandscapeModel::elevation, "Current elevation Raster (m).")
         .def_prop_ro("erodibility_field", &LandscapeModel::erodibility_field,
                      "The per-pixel erodibility in use (run convention), or None.")
@@ -673,7 +796,10 @@ B. Gailleton
         .def_prop_ro("time_years", &LandscapeModel::time_years, "Model time (years).")
         .def_prop_ro("coupling_regime", &LandscapeModel::coupling_regime,
                      "Resolved coupling experiment: coupled or channels_as_boundaries.")
-        .def_prop_ro("hillslope_model", &LandscapeModel::hillslope_model, "Name of the hillslope model in use.")
+        .def_prop_ro("hillslope_model", &LandscapeModel::hillslope_model,
+                     "Name of the hillslope model in use (auto resolved), or 'none'.")
+        .def_prop_ro("hillslope_coupling_scheme", &LandscapeModel::hillslope_coupling_scheme,
+                     "Resolved hillslope coupling scheme: split or source.")
         .def("set_forcing", &LandscapeModel::set_forcing,
              nb::arg("uplift_rate"), nb::arg("baselevel_fall_rate") = 0.0f, R"doc(
 Change the uniform tectonic/base-level forcing used by subsequent steps.

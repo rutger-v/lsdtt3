@@ -28,6 +28,8 @@ table : pandas.DataFrame
 
 Methods
 -------
+holder_hypsometry(dem: Raster, alpha: Raster, planar_mask: object | None = None, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, n_threads: int = 0) -> object
+    Return Hölder-conditioned hypsometry for each basin.
 mask(basin_id: int) -> Raster
     Return a 0/1 Raster of one basin.
 membership(row: int, col: int) -> object
@@ -45,6 +47,49 @@ B. Gailleton
 S. M. Mudd
 
 ### Members
+
+#### `holder_hypsometry`
+
+holder_hypsometry(self, dem: lsdtt3.Raster, alpha: lsdtt3.Raster, planar_mask: object | None = None, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, n_threads: int = 0) -> object
+
+Return Hölder-conditioned hypsometry for each basin.
+
+The routine ``lsdtt-basin-stats`` runs with ``run_holder_hypsometry``: alpha
+is computed once on the whole DEM (``holder_exponent``), so windows near a
+basin edge see the neighbouring terrain; then, for each basin, z and alpha
+over its cells are normalised to [0, 1] within the basin and split into
+equal-count bands (see ``holder_hypsometry``). A basin with too few cells for
+its bands is not an error: ``holder_valid`` is 0, the reason is in
+``holder_message`` and the statistics are NaN.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m) on the flow grid.
+alpha : Raster
+    ``holder_exponent(dem)["holder_exponent"]`` on the same grid.
+planar_mask : Raster or None, default=None
+    ``holder_exponent(..., compute_planar_mask=True)["planar_mask"]``; when
+    given, alpha nodata cells are split into planar and other exclusions.
+normalisation : {"percentile", "min_max"}, default="percentile"
+min_percentile, max_percentile : float, default=1.0, 99.0
+n_bands : int, default=0
+    0 = automatic (N / 8000 clamped to 20..500).
+n_threads : int, default=0
+
+Returns
+-------
+pandas.DataFrame
+    ``basin_id`` and the ``holder_`` columns of the ``lsdtt-basin-stats``
+    table: ``holder_valid``, ``holder_message``, ``holder_n_cells``,
+    exclusion counts, ``holder_n_bands``, normalisation bounds,
+    ``holder_I_hyp``, ``holder_I_alpha``, and the residual statistics and
+    theta of both profiles. ``holder_n_excluded_alpha_below_floor`` is NaN
+    without ``planar_mask``.
+
+```python
+def holder_hypsometry(self, dem: lsdtt3.Raster, alpha: lsdtt3.Raster, planar_mask: object | None = None, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, n_threads: int = 0) -> object
+```
 
 #### `labels`
 
@@ -411,6 +456,8 @@ links() -> object
     Return junction-to-junction links as a pandas DataFrame.
 points_geodataframe() -> object
     Return channel pixels as a GeoPandas point layer.
+tokunaga(dem: Raster, reject_incomplete_channels: bool = True) -> dict
+    Strahler channels and Tokunaga self-similarity statistics of the network.
 
 Authors
 -------
@@ -729,6 +776,48 @@ geopandas.GeoDataFrame
 def points_geodataframe(self) -> object
 ```
 
+#### `tokunaga`
+
+tokunaga(self, dem: lsdtt3.Raster, reject_incomplete_channels: bool = True) -> dict
+
+Strahler channels and Tokunaga self-similarity statistics of the network.
+
+The analysis of ``lsdtt-channel-network-analysis``
+(``write_tokunaga_summary_data``). A *Strahler channel* is a maximal run of
+links of one order. A channel of order i ending on a channel of order j > i
+is a side tributary of it, unless it is one of the order j - 1 channels that
+meet at that channel's upstream junction and create it (a lower order
+entering at that junction is a side tributary). With N_j the order-j
+channels and N_ij the order-i side tributaries of order-j channels,
+T_ij = N_ij / N_j; per offset k = j - i, ``mean_t`` is the mean of
+T_{j-k,j} over j (zeros included) and ``pooled_t`` is
+sum N_{j-k,j} / sum N_j. Two fits of T_k = a c^(k-1) are returned: ``ols``
+(least squares of log mean_t on k - 1) and ``poisson`` (maximum-likelihood
+Poisson GLM on the (i, j) cells with log N_j as offset; ``exponent_se`` is
+the standard error of log c). Tokunaga c is unrelated to the discharge-area
+exponent of hydrology.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m) on the flow grid, for channel lengths, drops and slopes.
+reject_incomplete_channels : bool, default=True
+    Leave out channels whose basin touches an open edge or nodata (CLI
+    ``tokunaga_reject_nodata_edge_channels``): their order or side
+    tributaries may be truncated. Set False only for a network known to be
+    whole.
+
+Returns
+-------
+dict
+    ``channels``, ``order_counts``, ``pair_counts``, ``offset_stats`` and
+    ``fits`` (pandas DataFrames with the columns of the CLI's tables),
+    ``n_creator_channels`` and ``rejected_incomplete_channels``.
+
+```python
+def tokunaga(self, dem: lsdtt3.Raster, reject_incomplete_channels: bool = True) -> dict
+```
+
 ---
 
 ## `ChannelScope`
@@ -979,6 +1068,10 @@ Methods
 -------
 accumulate(weights: object | None = None) -> Raster
     Accumulate weights through fractional receivers; default weights are cell areas.
+dinf_contour_width() -> Raster
+    Contour width of each cell for its D-infinity flow direction.
+dinf_edge_contaminated_mask() -> Raster
+    Cells whose D-infinity contributing area reaches the raster edge or nodata.
 direction() -> Raster
 drainage_area() -> Raster
     Return the distributed-flow drainage area (m^2) as a Raster.
@@ -1016,6 +1109,57 @@ Accumulate weights through fractional receivers; default weights are cell areas.
 
 ```python
 def accumulate(self, weights: object | None = None) -> lsdtt3.Raster
+```
+
+#### `dinf_contour_width`
+
+dinf_contour_width(self) -> Raster
+
+Contour width of each cell for its D-infinity flow direction.
+
+lsdtt-slope-stability ``contour_width_method: dinf_flow_direction``:
+w = b max(|sin beta|, |cos beta|) for flow bearing beta and cell size b, the
+width of a D-infinity flow tube on a plane, so A / w is the flow distance
+from the divide there. Cells without a direction get b. Pass the result as
+``contour_width`` to ``sinmap``.
+
+Parameters
+----------
+self : FlowGraph
+    A FlowGraph built with ``method="dinf"``.
+
+Returns
+-------
+Raster
+    Contour width (m); nodata outside the DEM.
+
+```python
+def dinf_contour_width(self) -> Raster
+```
+
+#### `dinf_edge_contaminated_mask`
+
+dinf_edge_contaminated_mask(self) -> Raster
+
+Cells whose D-infinity contributing area reaches the raster edge or nodata.
+
+lsdtt-slope-stability ``exclude_edge_contaminated_cells``: the area of these
+cells may be truncated, so their specific catchment area and SINMAP
+stability index are lower bounds. Pass the result as ``exclude`` to
+``sinmap`` to leave them out.
+
+Parameters
+----------
+self : FlowGraph
+    A FlowGraph built with ``method="dinf"``.
+
+Returns
+-------
+Raster
+    1 contaminated, 0 not; nodata outside the DEM.
+
+```python
+def dinf_edge_contaminated_mask(self) -> Raster
 ```
 
 #### `direction`
@@ -1184,6 +1328,8 @@ accumulate(weights: object | None = None) -> Raster
     Accumulate per-pixel weights downstream; default weights are cell areas.
 basins(outlets: object | None = None, min_upslope_pixels: int = 0) -> BasinCollection
     Create a ``BasinCollection`` from explicit outlet pixels or all qualifying D8 outlets.
+channel_attributes_to_raster(source: str | os.PathLike | pandas.DataFrame, channels: Raster, columns: list[str], *, max_snap_distance_metres: float = 60.0, max_gap_fill_distance_metres: float = 150.0, nodata_value: float = -9999.0) -> dict
+    Join channel attributes from points or lines onto channel pixels.
 channel_mask(threshold_contributing_pixels: int) -> Raster
     Return a 0/1 raster where contributing pixels meet the threshold.
 channel_network(scope: ChannelScope) -> ChannelNetwork
@@ -1198,6 +1344,8 @@ chi_from_outlets_inherited(outlets: object, seed_chi: Raster, m_over_n: float = 
     Integrate chi from supplied outlets using seed-raster base values.
 contributing_pixels() -> Raster
     Return the number of pixels draining through each pixel, including itself.
+d8_flow_path_gradient(routing_dem: Raster, drainage_area: Raster, *, window_metres: float = 150.0, exclude: Raster | None = None, n_threads: int = 0) -> Raster
+    Gradient at every pixel along its D8 flow path, over a window centred on it.
 distance_to_channel(threshold_contributing_pixels: int) -> Raster
     Return the D8 flow-path length from each pixel to the nearest downstream channel.
 distance_to_farthest_ridge() -> Raster
@@ -1214,20 +1362,32 @@ flow_distance_to_outlet() -> Raster
     Return the D8 flow-path length from each pixel to its outlet.
 flow_lines_geodataframe() -> object
     Return all D8 receiver edges as a GeoPandas line layer.
+FlowInfo.from_arcmap_d8(dem: Raster, directions: Raster, boundary_conditions: str = 'oooo', n_threads: int = 0) -> FlowInfo
+    Build flow topology from an ArcMap D8 flow-direction raster.
 height_above_channel(dem: Raster, channels: Raster) -> Raster
     Compute HAND (height above nearest drainage) from an explicit channel raster.
 height_above_channel_with_donor(dem: Raster, channels: Raster) -> dict
     Compute HAND and the channel pixel ("donor") each pixel drains to.
 height_to_farthest_ridge(dem: Raster) -> Raster
     Return the elevation difference to the farthest upslope ridge pixel.
+hillslope_chi_tags(routing_surface: Raster, channel_flat: numpy.ndarray, *, outlet_flats: numpy.ndarray | None = None, chi_max_outlet_elevation_metres: float | None = None, threshold_contributing_pixels: int = 1000, m_over_n: float = 0.45, chi_A0: float = 1.0, fit_critical_divergence_metres: float = 5.0) -> dict
+    Tag hillslope pixels with the chi and k_sn of their channel pixel.
+hillslope_relief(elevation: Raster, channels: Raster, *, ridge_method: str = 'farthest', relief_grouping: str = 'channel_pixel', aspect_surface: Raster | None = None, aspect_method: str = 'polyfit', polyfit_lambda_metres: float = 70.0, n_threads: int = 0) -> dict
+    HAND, ridge relief and relative height of every hillslope pixel.
 is_outlet(row: int, col: int) -> bool
     Return True if the pixel is an outlet (has no downstream receiver).
 is_upslope(candidate_row: int, candidate_col: int, target_row: int, target_col: int) -> bool
     Return True if the candidate pixel drains through the target pixel.
+low_concavity(drainage_area: Raster, gradient: Raster, *, threshold_contributing_pixels: int = 1000, window_pixels: int = 10, min_pixels: int = 5, max_abs_concavity: float = 0.15, exclude: Raster | None = None, n_threads: int = 0) -> pandas.DataFrame
+    Fit log S against log A downstream of every channel pixel: the low-concavity finder.
+low_concavity_segments(drainage_area: Raster, gradient: Raster, *, threshold_contributing_pixels: int = 1000, window_pixels: int = 10, min_pixels: int = 5, max_abs_concavity: float = 0.15, min_run_pixels: int = 1, exclude: Raster | None = None, include: Raster | None = None, n_threads: int = 0) -> geopandas.GeoDataFrame
+    The channel network as segments marked low concavity or not: the CLI's segments file.
 receiver_of(row: int, col: int) -> object
     Return the pixel this pixel drains to.
 row_col(flat_index: int) -> tuple
     Return the ``(row, col)`` of a flat index.
+rupture_planes(geometry: Raster, *, channel: Raster | None = None, threshold_contributing_pixels: int = 1000, cohesion_pa: float = 1000.0, friction_coefficient: float = 0.7002075382097097, density_kg_m3: float = 2600.0, region: Raster | None = None, region_parameters: dict | None = None, water_table_depth: Raster | None = None, peak_ground_acceleration: Raster | None = None, seismic_coefficient_ratio: float = 0.5, n_threads: int = 0) -> RupturePlanes
+    Planar rupture surfaces of every hillslope cell (scaLr, Steer et al.).
 scope_from_heads(heads: ChannelHeads, outlets: object | None = None, outlet_snap_max_distance_metres: float = 0.0) -> ChannelScope
     Resolve ChannelHeads into explicit D8 source paths for channel and chi analysis.
 snap_points(x: object | None = None, y: object | None = None, *, longitude: object | None = None, latitude: object | None = None, points: object | None = None, crs: str | None = None, method: str = 'downstream', threshold_contributing_pixels: int | None = None, threshold_drainage_area_m2: float | None = None, min_search_radius_pixels: int = 0, max_search_radius_pixels: int = 25, max_search_radius_metres: float | None = None) -> object
@@ -1326,6 +1486,48 @@ def basins(self, outlets: object | None = None, min_upslope_pixels: int = 0) -> 
 #### `boundary_conditions`
 
 The four-character NESW boundary-condition string used.
+
+#### `channel_attributes_to_raster`
+
+channel_attributes_to_raster(self, source: str | os.PathLike | pandas.DataFrame, channels: Raster, columns: list[str], *, max_snap_distance_metres: float = 60.0, max_gap_fill_distance_metres: float = 150.0, nodata_value: float = -9999.0) -> dict
+
+Join channel attributes from points or lines onto channel pixels.
+
+lsdtt-hillslope-channel-tagging ``channel_attributes_fname``, the same reader
+and join; the keyword names are the CLI's less the ``channel_attribute_``
+prefix. Records with ``row``, ``col`` and ``flat`` join exactly; others snap to
+the nearest channel pixel. Several records on a pixel give their median. A
+channel pixel with no record takes the nearest record on its own
+junction-to-junction link, and filling never crosses a junction.
+
+Parameters
+----------
+source : str, os.PathLike, pandas.DataFrame or geopandas.GeoDataFrame
+    A CSV or vector file, or a table. A DataFrame needs ``row``, ``col`` and
+    ``flat``, or ``latitude`` and ``longitude``. A GeoDataFrame needs a CRS.
+channels : Raster
+    Nonzero = channel pixel.
+columns : list of str
+    Numeric columns to join.
+max_snap_distance_metres : float, default=60.0, keyword-only
+    Furthest a record can be from the channel pixel it joins.
+max_gap_fill_distance_metres : float, default=150.0, keyword-only
+    Furthest along the channel a value can fill a gap; 0 turns filling off.
+nodata_value : float, default=-9999.0, keyword-only
+    Attribute value meaning no data. Empty and NaN are always no data.
+
+Returns
+-------
+dict
+    ``values`` (column name to Raster, valid on channel pixels), ``counts``
+    (column name to ``n_direct``, ``n_multiple_records``, ``n_filled``,
+    ``n_missing``), ``n_channel_pixels``, ``n_records``, ``n_records_matched``,
+    ``n_records_dropped``, ``n_records_snapped_beyond_one_cell`` and
+    ``n_exact_samples_off_channel``.
+
+```python
+def channel_attributes_to_raster(self, source: str | os.PathLike | pandas.DataFrame, channels: Raster, columns: list[str], *, max_snap_distance_metres: float = 60.0, max_gap_fill_distance_metres: float = 150.0, nodata_value: float = -9999.0) -> dict
+```
 
 #### `channel_mask`
 
@@ -1554,6 +1756,42 @@ Raster
 def contributing_pixels(self) -> lsdtt3.Raster
 ```
 
+#### `d8_flow_path_gradient`
+
+d8_flow_path_gradient(self, routing_dem: Raster, drainage_area: Raster, *, window_metres: float = 150.0, exclude: Raster | None = None, n_threads: int = 0) -> Raster
+
+Gradient at every pixel along its D8 flow path, over a window centred on it.
+
+lsdtt-slope-area ``slope_algorithm_choice: d8_flow_path``, same routine. The
+window of total flow length ``window_metres`` runs downstream along this
+FlowInfo's receivers and upstream along the D8 donor of largest
+``drainage_area``. The gradient is the least-squares slope of elevation
+against flow distance; the valid cells must span half the window less one
+diagonal step, so a one-sided window (divide, outlet) can qualify.
+
+Parameters
+----------
+routing_dem : Raster
+    The DEM this FlowInfo was built on.
+drainage_area : Raster
+    Drainage area (m^2) used to pick the upstream path (D-infinity or D8).
+window_metres : float, default=150.0, keyword-only
+    Total window length (m), at least four cell sizes.
+exclude : Raster or None, default=None, keyword-only
+    Nonzero pixels (e.g. carved / filled) are walked through but not fitted,
+    and their own gradient is nodata.
+n_threads : int, default=0, keyword-only
+    OpenMP threads (0 = default); the result does not depend on it.
+
+Returns
+-------
+Raster
+    Gradient (m/m); nodata where the fit is not usable.
+
+```python
+def d8_flow_path_gradient(self, routing_dem: Raster, drainage_area: Raster, *, window_metres: float = 150.0, exclude: Raster | None = None, n_threads: int = 0) -> Raster
+```
+
 #### `direction`
 
 Uint8 array (n_rows, n_cols) of internal D8 direction codes; see flow_direction() for a raster.
@@ -1711,6 +1949,50 @@ geopandas.GeoDataFrame
 def flow_lines_geodataframe(self) -> object
 ```
 
+#### `from_arcmap_d8`
+
+from_arcmap_d8(dem: lsdtt3.Raster, directions: lsdtt3.Raster, boundary_conditions: str = 'oooo', n_threads: int = 0) -> lsdtt3.FlowInfo
+
+Build flow topology from an ArcMap D8 flow-direction raster.
+
+Each cell drains to the neighbour its code names instead of by steepest
+descent, as ``lsdtt-channel-network-analysis`` does with
+``arcmap_d8_flowdirection_fname``. The DEM supplies only which cells are
+valid and the elevations; it is not filled or checked against the
+directions.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m); its valid cells are the cells routed.
+directions : Raster
+    ArcMap D8 codes on the DEM's grid: E=1, SE=2, S=4, SW=8, W=16, NW=32,
+    N=64, NE=128, and 0 for an outlet (``lsdtt-channel-extraction`` and
+    ``lsdtt-synthetic-networks`` write these, and
+    ``SyntheticNetworkResult.arcmap_d8_flow_direction`` holds one). Every DEM
+    cell with data needs a code.
+boundary_conditions : str, default='oooo'
+    North/east/south/west. A step off the grid through ``o`` or ``b`` (or
+    into nodata) ends at an outlet, through ``n`` is an error, and through
+    ``p`` wraps. Use ``'nnnn'`` for a generated network whose only exits are
+    its coded outlets.
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+FlowInfo
+
+Raises
+------
+ValueError
+    A code that is not an ArcMap D8 code, a cell with data but no code, a
+    raster on another grid, a step through an ``n`` edge, or a cycle.
+
+```python
+def from_arcmap_d8(dem: lsdtt3.Raster, directions: lsdtt3.Raster, boundary_conditions: str = 'oooo', n_threads: int = 0) -> lsdtt3.FlowInfo
+```
+
 #### `height_above_channel`
 
 height_above_channel(self, dem: lsdtt3.Raster, channels: lsdtt3.Raster) -> lsdtt3.Raster
@@ -1785,6 +2067,94 @@ Raster
 def height_to_farthest_ridge(self, dem: lsdtt3.Raster) -> lsdtt3.Raster
 ```
 
+#### `hillslope_chi_tags`
+
+hillslope_chi_tags(self, routing_surface: Raster, channel_flat: numpy.ndarray, *, outlet_flats: numpy.ndarray | None = None, chi_max_outlet_elevation_metres: float | None = None, threshold_contributing_pixels: int = 1000, m_over_n: float = 0.45, chi_A0: float = 1.0, fit_critical_divergence_metres: float = 5.0) -> dict
+
+Tag hillslope pixels with the chi and k_sn of their channel pixel.
+
+lsdtt-hillslope-channel-tagging ``tag_chi`` and ``tag_k_sn``, the same routine.
+Give exactly one of ``outlet_flats`` and ``chi_max_outlet_elevation_metres``,
+because chi needs a true baselevel. Basins with a pixel on the grid edge are
+always excluded; their hillslopes are nodata and counted.
+
+Parameters
+----------
+routing_surface : Raster
+    The routing surface this FlowInfo was built from.
+channel_flat : numpy.ndarray
+    From ``hillslope_relief``.
+outlet_flats : numpy.ndarray or None, default=None, keyword-only
+    Flat indices of the valid basins' outlets.
+chi_max_outlet_elevation_metres : float or None, default=None, keyword-only
+    Every baselevel basin with its outlet at or below this elevation.
+threshold_contributing_pixels : int, default=1000, keyword-only
+    Channel source threshold of the fitted network.
+m_over_n : float, default=0.45, keyword-only
+    Concavity index.
+chi_A0 : float, default=1.0, keyword-only
+    Reference drainage area (m^2).
+fit_critical_divergence_metres : float, default=5.0, keyword-only
+    Critical elevation divergence used to split chi-elevation branches.
+
+Returns
+-------
+dict
+    ``chi`` and ``k_sn``, each a dict with ``tag`` (Raster) and the counts of
+    ``tag_hillslopes_from_channel``; ``basins``, a dict with ``outlets`` and the
+    numbers excluded; ``n_fitted_nodes`` and ``n_segments``.
+
+```python
+def hillslope_chi_tags(self, routing_surface: Raster, channel_flat: numpy.ndarray, *, outlet_flats: numpy.ndarray | None = None, chi_max_outlet_elevation_metres: float | None = None, threshold_contributing_pixels: int = 1000, m_over_n: float = 0.45, chi_A0: float = 1.0, fit_critical_divergence_metres: float = 5.0) -> dict
+```
+
+#### `hillslope_relief`
+
+hillslope_relief(self, elevation: Raster, channels: Raster, *, ridge_method: str = 'farthest', relief_grouping: str = 'channel_pixel', aspect_surface: Raster | None = None, aspect_method: str = 'polyfit', polyfit_lambda_metres: float = 70.0, n_threads: int = 0) -> dict
+
+HAND, ridge relief and relative height of every hillslope pixel.
+
+lsdtt-hillslope-channel-tagging, the same routine; the keyword names are the
+CLI's less the ``hillslope_`` prefix. Each hillslope pixel is linked to the
+first channel pixel on its D8 path, whichever ridge method is used, and
+relative height is HAND / ridge relief. With ``farthest`` and a shared group
+it can exceed 1: it is not clipped, and is counted in ``n_above_ridge``.
+
+Parameters
+----------
+elevation : Raster
+    The routing surface this FlowInfo was built from.
+channels : Raster
+    Nonzero = channel pixel.
+ridge_method : str, default="farthest", keyword-only
+    ``farthest``, ``highest`` or ``aspect_ray``.
+relief_grouping : str, default="channel_pixel", keyword-only
+    Pixels sharing a ridge, for farthest and highest: ``channel_pixel``,
+    ``entry_pixel`` or ``pixel``.
+aspect_surface : Raster or None, default=None, keyword-only
+    Surface for the polyfit aspect of ``aspect_ray``, required there. The CLI
+    uses the input DEM by default.
+aspect_method : str, default="polyfit", keyword-only
+    ``polyfit`` or ``dinf`` (from ``elevation``), for ``aspect_ray``.
+polyfit_lambda_metres : float, default=70.0, keyword-only
+    Polyfit half-wavelength for the aspect.
+n_threads : int, default=0, keyword-only
+    OpenMP threads; the result does not depend on it.
+
+Returns
+-------
+dict
+    ``channel_flat``, ``entry_flat``, ``ridge_flat`` (1-D int64 arrays, -1 where
+    undefined); Rasters ``ridge_status``, ``hand``, ``ridge_relief``,
+    ``relative_height``, ``channel_distance``, ``ridge_distance``; and the
+    counts ``n_channel``, ``n_hillslope``, ``n_no_channel``, ``n_zero_relief``,
+    ``n_above_ridge``, ``n_crest_divide``, ``n_ray_channel``,
+    ``n_ray_boundary``, ``n_no_aspect``.
+
+```python
+def hillslope_relief(self, elevation: Raster, channels: Raster, *, ridge_method: str = 'farthest', relief_grouping: str = 'channel_pixel', aspect_surface: Raster | None = None, aspect_method: str = 'polyfit', polyfit_lambda_metres: float = 70.0, n_threads: int = 0) -> dict
+```
+
 #### `is_outlet`
 
 is_outlet(self, row: int, col: int) -> bool
@@ -1824,6 +2194,84 @@ bool
 
 ```python
 def is_upslope(self, candidate_row: int, candidate_col: int, target_row: int, target_col: int) -> bool
+```
+
+#### `low_concavity`
+
+low_concavity(self, drainage_area: Raster, gradient: Raster, *, threshold_contributing_pixels: int = 1000, window_pixels: int = 10, min_pixels: int = 5, max_abs_concavity: float = 0.15, exclude: Raster | None = None, n_threads: int = 0) -> pandas.DataFrame
+
+Fit log S against log A downstream of every channel pixel: the low-concavity finder.
+
+lsdtt-slope-area ``run_low_concavity_detection``, same routine and names
+(``low_concavity_window_pixels`` -> ``window_pixels`` etc.). At each channel
+pixel (``threshold_contributing_pixels``) the pixel and the next ones down
+the D8 receivers (``window_pixels`` in all; through junctions) are fitted as
+log10 S = a + b log10 A; theta = -b. A pixel is low concavity if
+|theta| < ``max_abs_concavity``.
+
+Parameters
+----------
+drainage_area : Raster
+    Drainage area (m^2).
+gradient : Raster
+    The D8 flow-path gradient (``d8_flow_path_gradient``), as the CLI uses.
+threshold_contributing_pixels : int, default=1000, keyword-only
+    Channel pixels have at least this many D8 contributing pixels.
+window_pixels : int, default=10, keyword-only
+    Pixels in the downstream window (>= 2).
+min_pixels : int, default=5, keyword-only
+    Fewest usable (area, gradient) pairs for a valid fit (3 to window_pixels).
+max_abs_concavity : float, default=0.15, keyword-only
+    Threshold on |theta|.
+exclude : Raster or None, default=None, keyword-only
+    Nonzero pixels (carved / filled) are left out of the fits; an excluded
+    channel pixel gets no fit.
+n_threads : int, default=0, keyword-only
+    OpenMP threads.
+
+Returns
+-------
+pandas.DataFrame
+    One row per channel pixel, the columns of the CLI's point table:
+    ``flat, x, y, drainage_area_m2, slope, theta, theta_se, r2, n_pixels,
+    log10_area_range, n_junctions_in_window, low_concavity`` (1, 0, or -1 for
+    no valid fit). ``theta_se`` is the standard error of theta.
+
+```python
+def low_concavity(self, drainage_area: Raster, gradient: Raster, *, threshold_contributing_pixels: int = 1000, window_pixels: int = 10, min_pixels: int = 5, max_abs_concavity: float = 0.15, exclude: Raster | None = None, n_threads: int = 0) -> pandas.DataFrame
+```
+
+#### `low_concavity_segments`
+
+low_concavity_segments(self, drainage_area: Raster, gradient: Raster, *, threshold_contributing_pixels: int = 1000, window_pixels: int = 10, min_pixels: int = 5, max_abs_concavity: float = 0.15, min_run_pixels: int = 1, exclude: Raster | None = None, include: Raster | None = None, n_threads: int = 0) -> geopandas.GeoDataFrame
+
+The channel network as segments marked low concavity or not: the CLI's segments file.
+
+Runs ``low_concavity`` with the same arguments, then cuts the channel network
+into links (source or junction to the next junction or outlet) and splits
+each where the flag changes. A flagged run shorter than ``min_run_pixels`` is
+relabelled 0 and merged. Pixels outside ``include`` (nonzero = inside, e.g. a
+basin mask) are left out. Each line ends at the first pixel below its last.
+
+Parameters
+----------
+drainage_area, gradient, threshold_contributing_pixels, window_pixels, min_pixels, max_abs_concavity, exclude, n_threads
+    As ``low_concavity``.
+min_run_pixels : int, default=1, keyword-only
+    Shortest flagged run kept as a low-concavity segment (>= 1).
+include : Raster or None, default=None, keyword-only
+    Nonzero pixels are included; None includes all.
+
+Returns
+-------
+geopandas.GeoDataFrame
+    LineStrings with ``segment_id, link_id, low_concavity, n_pixels,
+    length_m, median_theta, median_theta_se, median_slope, min_area_m2,
+    max_area_m2, stream_order`` (Strahler), ``upstream_flat,
+    downstream_flat``.
+
+```python
+def low_concavity_segments(self, drainage_area: Raster, gradient: Raster, *, threshold_contributing_pixels: int = 1000, window_pixels: int = 10, min_pixels: int = 5, max_abs_concavity: float = 0.15, min_run_pixels: int = 1, exclude: Raster | None = None, include: Raster | None = None, n_threads: int = 0) -> geopandas.GeoDataFrame
 ```
 
 #### `metadata`
@@ -1887,6 +2335,64 @@ tuple of (int, int)
 
 ```python
 def row_col(self, flat_index: int) -> tuple
+```
+
+#### `rupture_planes`
+
+rupture_planes(self, geometry: Raster, *, channel: Raster | None = None, threshold_contributing_pixels: int = 1000, cohesion_pa: float = 1000.0, friction_coefficient: float = 0.7002075382097097, density_kg_m3: float = 2600.0, region: Raster | None = None, region_parameters: dict | None = None, water_table_depth: Raster | None = None, peak_ground_acceleration: Raster | None = None, seismic_coefficient_ratio: float = 0.5, n_threads: int = 0) -> RupturePlanes
+
+Planar rupture surfaces of every hillslope cell (scaLr, Steer et al.).
+
+lsdtt-slope-stability ``run_rupture_planes``, the same routine; the keyword
+names are the CLI's less the ``rupture_`` prefix. From each source cell R the
+D8 path (this FlowInfo's receivers) is walked down to the channel; for each
+candidate daylight point D the plane through D at the optimal depth h*
+(closed form) gives F, and the minimum over the path is kept. With a water
+table the pore pressure is hydrostatic and the minimum is found numerically.
+The CLI routes on the carved-then-filled DEM and measures on the input DEM.
+
+Parameters
+----------
+geometry : Raster
+    Elevations for dx and dz, normally the input (unconditioned) DEM.
+channel : Raster or None, default=None, keyword-only
+    Nonzero = channel cell (the walk stops before it). None uses
+    ``threshold_contributing_pixels`` on this FlowInfo, as the CLI.
+threshold_contributing_pixels : int, default=1000, keyword-only
+    Channel cells have at least this many D8 contributing pixels.
+cohesion_pa : float, default=1000.0, keyword-only
+    Cohesion c (Pa).
+friction_coefficient : float, default=tan 35, keyword-only
+    mu = tan phi.
+density_kg_m3 : float, default=2600.0, keyword-only
+    Bulk density rho.
+region : Raster or None, default=None, keyword-only
+    Integer region ids selecting parameter sets; nodata cells are left out.
+region_parameters : dict or None, default=None, keyword-only
+    ``{region_id: {name: value}}`` with the CLI's region-table column names
+    (``rupture_cohesion_pa``, ``rupture_cohesion_pa_min``, ...); a missing name
+    takes the keyword value; ``sinmap_*`` names are ignored. Needed with
+    ``region``.
+water_table_depth : Raster or None, default=None, keyword-only
+    Depth (m) of the water table below the geometry surface, e.g.
+    ``GroundwaterDupuit.water_table_depth()``; None or nodata is dry.
+peak_ground_acceleration : Raster or None, default=None, keyword-only
+    PGA in g for a pseudo-static earthquake load (CLI
+    ``rupture_peak_ground_acceleration_fname``). Nodata cells are left out.
+    Cannot be combined with ``water_table_depth`` or slip surfaces.
+seismic_coefficient_ratio : float, default=0.5, keyword-only
+    The pseudo-static coefficient as a fraction of PGA, k = ratio x PGA.
+n_threads : int, default=0, keyword-only
+    OpenMP threads; the result does not depend on it.
+
+Returns
+-------
+RupturePlanes
+    The rasters and counts, and methods for the probability of failure,
+    catalogues and slip surfaces.
+
+```python
+def rupture_planes(self, geometry: Raster, *, channel: Raster | None = None, threshold_contributing_pixels: int = 1000, cohesion_pa: float = 1000.0, friction_coefficient: float = 0.7002075382097097, density_kg_m3: float = 2600.0, region: Raster | None = None, region_parameters: dict | None = None, water_table_depth: Raster | None = None, peak_ground_acceleration: Raster | None = None, seismic_coefficient_ratio: float = 0.5, n_threads: int = 0) -> RupturePlanes
 ```
 
 #### `scope_from_heads`

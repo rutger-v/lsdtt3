@@ -84,10 +84,12 @@ can be lower still. Routing the output DEM can therefore produce a different
 graph. Always inspect `routing_fidelity` in `_ocn_summary.csv` before using the
 DEM downstream.
 
-The current CLI does not write an exact receiver raster, direction raster, edge
-table, or network vector. Downstream tools must reroute the DEM. Equilibration
-makes a DEM consistent with its new routing, but can move divides away from the
-original optimised graph; `eq_ocn_agreement` measures that drift.
+To analyse the optimised graph itself rather than the rerouted DEM, set
+`write_arcmap_d8_flowdirection_raster: true` and pass the direction raster to
+`lsdtt-channel-network-analysis` as `arcmap_d8_flowdirection_fname`; see
+[Synthetic river networks](synthetic_networks.md). Equilibration makes a DEM
+consistent with its new routing, but can move divides away from the original
+optimised graph; `eq_ocn_agreement` measures that drift.
 
 [Full parameter reference](../cli_reference/cli_reference_lsdtt_synthetic_networks.md)
 

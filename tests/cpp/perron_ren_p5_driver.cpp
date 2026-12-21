@@ -1,5 +1,5 @@
-// P5: stability and robustness envelope for Perron/Ren/Newton/cellular methods.
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+// P5: stability and robustness envelope for Perron/Ren/Newton/explicit finite-volume methods.
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_perron_qimp_cpu.hpp"
 #include "../../src/cpu/lsdtt_ren_modular_implicit_cpu.hpp"
@@ -118,16 +118,16 @@ void run_newton(std::ofstream& out, const fixture& f, const std::string& test,
         result.n_substeps, result.n_rejected_substeps, elapsed(start), result.message);
 }
 
-void run_cellular(std::ofstream& out, const fixture& f, const std::string& test,
+void run_explicit_fv(std::ofstream& out, const fixture& f, const std::string& test,
                   const std::string& name, const std::vector<double>& z, double dt, double r_match)
 {
     if (f.nr == 1) return;
-    lsdtt::lsdtt_hillslope_cellular_options o;
+    lsdtt::lsdtt_hillslope_explicit_fv_options o;
     o.D = K; o.U = 2e-4; o.Sc = SC; o.r_match = r_match; o.cfl_safety = 0.8;
     o.boundary_conditions = "nnnn"; o.max_substeps = 1000000; o.n_threads = 1;
     const auto start = clock_type::now();
-    const auto result = lsdtt::compute_hillslope_cellular_transport(raster(f, z), f.fixed, dt, o);
-    row(out, test, name, r_match > 0.9 ? "cellular_c99" : "cellular_c85", dt,
+    const auto result = lsdtt::compute_hillslope_explicit_fv_transport(raster(f, z), f.fixed, dt, o);
+    row(out, test, name, r_match > 0.9 ? "explicit_fv_c99" : "explicit_fv_c85", dt,
         result.completed, result.n_substeps > 1, result.final_max_slope_ratio > r_match,
         result.completed, result.final_max_slope_ratio, result.max_substep, result.n_substeps, 0,
         elapsed(start), result.message);
@@ -154,8 +154,8 @@ int main(int argc, char** argv)
             run_newton(out, two, "P2", item.first, *item.second, dt, true);
             if (dt <= 100000.0)
             {
-                run_cellular(out, two, "P2", item.first, *item.second, dt, 0.99);
-                run_cellular(out, two, "P2", item.first, *item.second, dt, 0.85);
+                run_explicit_fv(out, two, "P2", item.first, *item.second, dt, 0.99);
+                run_explicit_fv(out, two, "P2", item.first, *item.second, dt, 0.85);
             }
             out.flush();
         }

@@ -60,21 +60,11 @@ static constexpr const auto& d8_col = grid::d8_clockwise_col;
 // used for printing the d8 grid to raster
 std::int64_t arcmap_d8_code(std::uint8_t dir)
 {
-    switch (dir)
-    {
-        case 0: return 64;   // N
-        case 1: return 128;  // NE
-        case 2: return 1;    // E
-        case 3: return 2;    // SE
-        case 4: return 4;    // S
-        case 5: return 8;    // SW
-        case 6: return 16;   // W
-        case 7: return 32;   // NW
-        default:
-            throw std::runtime_error(
-                "lsdtt_flowinfo: invalid internal D8 direction code"
-            );
-    }
+    if (dir > 7)
+        throw std::runtime_error(
+            "lsdtt_flowinfo: invalid internal D8 direction code"
+        );
+    return grid::d8_clockwise_arcmap_code[dir];
 }
 
 
@@ -220,6 +210,14 @@ void lsdtt_flowinfo::create(
     {
         build_topological_order();
 
+        if (!is_acyclic_ && options.require_acyclic_graph &&
+            !options.imposed_d8_directions.empty())
+        {
+            throw std::invalid_argument(
+                "lsdtt_flowinfo: the imposed D8 directions contain a cycle "
+                "(some cells never reach an outlet)."
+            );
+        }
         if (!is_acyclic_ && options.require_acyclic_graph)
         {
             throw std::runtime_error(
@@ -1107,6 +1105,89 @@ void lsdtt_flowinfo::build_receiver_graph_d8(
         {
             forced_outlet_plane.data()[f] = std::uint8_t{1};
         }
+    }
+
+    // Imposed routing (lsdtt_flowinfo_options::imposed_d8_directions): the
+    // codes replace the steepest-descent search. Serial, so the first bad cell
+    // in row-major order is the one reported; the cost is one pass over the
+    // grid, far below the steepest-descent search it replaces.
+    if (!options.imposed_d8_directions.empty())
+    {
+        const std::vector<std::uint8_t>& codes = options.imposed_d8_directions;
+        const std::size_t n_cells =
+            static_cast<std::size_t>(meta_.n_rows) * static_cast<std::size_t>(meta_.n_cols);
+        if (codes.size() != n_cells)
+            throw std::invalid_argument(
+                "lsdtt_flowinfo: imposed_d8_directions holds " +
+                std::to_string(codes.size()) + " codes but the grid has " +
+                std::to_string(n_cells) + " cells");
+
+        auto where = [](int row, int col) {
+            return "row " + std::to_string(row) + ", col " + std::to_string(col);
+        };
+
+        for (int row = 0; row < meta_.n_rows; ++row)
+        {
+            for (int col = 0; col < meta_.n_cols; ++col)
+            {
+                if (mask_(row, col) == 0)
+                {
+                    receiver_(row, col)     = nodata_receiver;
+                    receiver_dir_(row, col) = no_direction;
+                    continue;
+                }
+                const std::int64_t flat = flat_index_unchecked(row, col);
+                const std::uint8_t code = codes[static_cast<std::size_t>(flat)];
+
+                const bool outlet_by_rule =
+                    is_forced_outlet_cell(row, col, meta_.n_rows, meta_.n_cols,
+                                          boundary_conditions_) ||
+                    (has_forced_outlets && forced_outlet_plane.data()[flat] != 0) ||
+                    code == no_direction;
+                if (outlet_by_rule)
+                {
+                    receiver_(row, col)     = outlet_receiver;
+                    receiver_dir_(row, col) = no_direction;
+                    continue;
+                }
+                if (code > 7)
+                    throw std::invalid_argument(
+                        "lsdtt_flowinfo: imposed D8 direction code " +
+                        std::to_string(static_cast<int>(code)) + " at " + where(row, col) +
+                        " is not a direction 0..7 or 255 (outlet)");
+
+                const resolved_neighbour nb = resolve_neighbour(
+                    row, col, code, meta_.n_rows, meta_.n_cols, boundary_conditions_);
+                if (nb.outlet_path)
+                {
+                    receiver_(row, col)     = outlet_receiver;
+                    receiver_dir_(row, col) = no_direction;
+                    continue;
+                }
+                if (!nb.inside_grid)
+                    throw std::invalid_argument(
+                        "lsdtt_flowinfo: the imposed D8 direction at " + where(row, col) +
+                        " leaves the grid through a no-flux ('n') boundary");
+                if (mask_(nb.row, nb.col) == 0)
+                {
+                    if (!options.interior_nodata_is_outlet)
+                        throw std::invalid_argument(
+                            "lsdtt_flowinfo: the imposed D8 direction at " + where(row, col) +
+                            " points into a nodata cell and interior_nodata_is_outlet is false");
+                    receiver_(row, col)     = outlet_receiver;
+                    receiver_dir_(row, col) = no_direction;
+                    continue;
+                }
+                const std::int64_t nb_flat = flat_index_unchecked(nb.row, nb.col);
+                if (nb_flat == flat)
+                    throw std::invalid_argument(
+                        "lsdtt_flowinfo: the imposed D8 direction at " + where(row, col) +
+                        " wraps back onto the cell itself (periodic grid too small)");
+                receiver_(row, col)     = nb_flat;
+                receiver_dir_(row, col) = code;
+            }
+        }
+        return;
     }
 
     // Unresolvable-cell reporting.

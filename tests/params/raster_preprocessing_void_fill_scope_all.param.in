@@ -1,0 +1,13 @@
+# As raster_preprocessing_void_fill_delta, with nodata_fill_scope_choice: all:
+# the void touching the edge is filled from the secondary too.
+read_path: __READ_PATH__
+read_fname: void_fill/vf_primary.asc
+write_path: __WRITE_PATH__
+write_fname: vfall
+enforce_projection: false
+write_output_format: gtiff
+write_hillshade_raster: false
+write_filled_nodata_raster: true
+nodata_fill_method_choice: delta_surface
+nodata_fill_scope_choice: all
+nodata_fill_secondary_raster_fname: void_fill/vf_secondary.asc

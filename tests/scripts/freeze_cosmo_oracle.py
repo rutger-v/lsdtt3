@@ -149,6 +149,7 @@ nuclide: Be10
 scaling_scheme: stone
 threshold_contributing_pixels: 2
 sample_snap_max_search_radius_pixels: 3
+sample_basin_keep_incomplete: true
 sample_points_fname: cosmo_tiny_points.csv
 write_crn_concentration_raster: true
 write_accumulated_crn_raster: true
@@ -193,6 +194,7 @@ muon_scheme: BraucherBorchers
 scaling_scheme: stone
 threshold_contributing_pixels: 2
 sample_snap_max_search_radius_pixels: 3
+sample_basin_keep_incomplete: true
 write_production_raster: true
 """),
 
@@ -206,6 +208,7 @@ topo_shield_value: 0.85
 snow_shield_eff_thickness: 12.0
 threshold_contributing_pixels: 2
 sample_snap_max_search_radius_pixels: 3
+sample_basin_keep_incomplete: true
 """),
 
     ("T3", TOOL, "heavy", """
@@ -214,6 +217,7 @@ nuclide: Be10
 scaling_scheme: lsdn
 threshold_contributing_pixels: 2
 sample_snap_max_search_radius_pixels: 3
+sample_basin_keep_incomplete: true
 write_production_raster: true
 """),
 
@@ -228,6 +232,7 @@ nuclide: Be10
 scaling_scheme: lsdn
 threshold_contributing_pixels: 2
 sample_snap_max_search_radius_pixels: 3
+sample_basin_keep_incomplete: true
 self_consistent_age: true
 """),
 

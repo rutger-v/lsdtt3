@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -299,6 +300,91 @@ lem_convergence_state lsdtt_lem_convergence_monitor::update(
         : "STALLED: max|dz| has not fallen over the last " + std::to_string(w)
           + " steps but is still above tolerance -- the run is not converging";
     return state_;
+}
+
+
+// -----------------------------------------------------------------------------
+// Float rounding
+// -----------------------------------------------------------------------------
+lsdtt_lem_rounding_diagnosis diagnose_lem_float_rounding(
+    const lsdtt_raster_cpu& dem,
+    double                  uplift_rate,
+    double                  baselevel_fall_rate,
+    double                  timestep_yr,
+    double                  tolerance)
+{
+    lsdtt_lem_rounding_diagnosis d;
+    d.rate_m_per_yr = std::fabs(uplift_rate + baselevel_fall_rate);
+
+    const std::vector<float>&        z    = dem.get_data();
+    const std::vector<std::uint8_t>& mask = dem.get_mask();
+    float z_max = 0.0f;
+    bool  any   = false;
+    for (std::size_t i = 0; i < z.size(); ++i)
+    {
+        if (!mask[i] || !std::isfinite(z[i])) continue;
+        z_max = std::max(z_max, std::fabs(z[i]));
+        any   = true;
+    }
+    if (!any) return d;
+
+    d.max_abs_elevation_m = static_cast<double>(z_max);
+    d.float_spacing_m = static_cast<double>(
+        std::nextafter(z_max, std::numeric_limits<float>::infinity()) - z_max);
+
+    if (!(d.rate_m_per_yr > 0.0) || !(timestep_yr > 0.0) || !(tolerance > 0.0)
+        || !std::isfinite(d.rate_m_per_yr))
+        return d;
+
+    const double shift = 1.5 * d.float_spacing_m;     // three half-spacings per step
+    d.bound         = shift / (d.rate_m_per_yr * timestep_yr);
+    d.minimum_dt_yr = shift / (d.rate_m_per_yr * tolerance);
+    d.too_small     = d.bound > tolerance;
+    if (!d.too_small) return d;
+
+    std::ostringstream o;
+    o << std::setprecision(3)
+      << "the timestep is too short for single-precision elevations. At "
+      << std::setprecision(6) << z_max << std::setprecision(3)
+      << " m adjacent values are " << d.float_spacing_m
+      << " m apart, but uplift plus base-level fall changes elevation by only "
+      << d.rate_m_per_yr * timestep_yr << " m per step of " << timestep_yr
+      << " yr. Rounding can act as a spurious uplift of up to " << 100.0 * d.bound
+      << "% of the imposed rate, with a similar error in ridgetop curvature";
+    if (d.bound >= 1.0)
+        o << "; a change in uplift may not register at all";
+    o << ". A SHORTER timestep makes this worse. A timestep of at least "
+      << d.minimum_dt_yr << " yr keeps it below " << 100.0 * tolerance << "%.";
+    d.warning = o.str();
+    return d;
+}
+
+bool lsdtt_lem_rounding_monitor::update(const lsdtt_raster_cpu& dem,
+                                        double uplift_rate,
+                                        double baselevel_fall_rate,
+                                        double timestep_yr)
+{
+    const bool changed = uplift_rate != uplift_ || baselevel_fall_rate != fall_
+                      || timestep_yr != dt_;
+    if (n_scans_ > 0 && !changed && ++calls_since_scan_ < rescan_interval_)
+        return false;
+
+    uplift_ = uplift_rate; fall_ = baselevel_fall_rate; dt_ = timestep_yr;
+    calls_since_scan_ = 0;
+    ++n_scans_;
+    diagnosis_ = diagnose_lem_float_rounding(dem, uplift_rate, baselevel_fall_rate,
+                                             timestep_yr);
+    // bound * dt is the part set by the rate and the elevation. Growth there is news;
+    // growth from a shrinking dt alone repeats itself under adaptive control.
+    const double physical = diagnosis_.bound * timestep_yr;
+    if (!diagnosis_.too_small
+        || (last_warned_bound_ > 0.0
+            && physical         < 1.5  * last_warned_physical_
+            && diagnosis_.bound < 10.0 * last_warned_bound_))
+        return false;
+    last_warned_bound_    = diagnosis_.bound;
+    last_warned_physical_ = physical;
+    return true;
 }
 
 } // namespace lsdtt

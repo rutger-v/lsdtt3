@@ -71,6 +71,22 @@ inline constexpr bool d8_clockwise_is_diagonal(int direction)
     return (direction & 1) != 0;
 }
 
+// ArcMap / ArcGIS D8 flow-direction codes of the d8_clockwise directions:
+// N=64, NE=128, E=1, SE=2, S=4, SW=8, W=16, NW=32 (powers of two clockwise
+// from east). An outlet (no receiver) is written as 0. Used to write flow
+// directions (lsdtt_flowinfo::print_arcmap_d8_flowdirection, the OCN generator)
+// and to read them back (imposed_d8_directions_from_arcmap_raster).
+inline constexpr int d8_clockwise_arcmap_code[8] = {64, 128, 1, 2, 4, 8, 16, 32};
+
+// The d8_clockwise direction (0..7) of an ArcMap D8 code, or -1 when the code
+// is not one of the eight (0, the outlet code, also returns -1).
+inline constexpr int d8_clockwise_from_arcmap_code(long long code)
+{
+    for (int d = 0; d < 8; ++d)
+        if (code == d8_clockwise_arcmap_code[d]) return d;
+    return -1;
+}
+
 inline constexpr double k_sqrt2_d = 1.4142135623730950488;
 inline constexpr float  k_sqrt2_f = static_cast<float>(k_sqrt2_d);
 

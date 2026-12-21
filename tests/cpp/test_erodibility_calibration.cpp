@@ -435,11 +435,8 @@ void test_parameters()
           s.count("erosion_rate_fname") && s["erosion_rate_fname"].empty() && s["erosion_rate_units"].empty() &&
           s["erosion_rate_column"] == "erosion_rate" &&
           s["erosion_rate_uncertainty_column"] == "erosion_rate_uncertainty" &&
-          s["erosion_rate_reported_area_column"] == "reported_area_km2" &&
-          s["erosion_rate_snapping_method"] == "reported_area" &&
-          f["erosion_rate_snap_max_distance_metres"] == 300.0f &&
-          f["erosion_rate_area_mismatch_tolerance"] == 1.25f &&
-          s["erosion_rate_area_mismatch_action"] == "exclude" && s["erosion_rate_nested_basins"] == "keep");
+          s["erosion_rate_reported_area_column"] == "reported_area_km2" && !f.count("erosion_rate_snap_max_distance_metres") &&
+          !s.count("erosion_rate_snapping_method") && !s.count("erosion_rate_nested_basins"));
     check("declare: calibration keys and defaults",
           s["erosion_rate_ksn_statistic"] == "reach_median" && i["erosion_rate_min_reaches_per_basin"] == 5 &&
           i["erosion_rate_min_groups_for_n_fit"] == 8 && f["erosion_rate_min_ksn_range_ratio"] == 2.0f &&
@@ -455,8 +452,37 @@ void test_parameters()
                  (k == "erosion_rate_fname" || e[6] == "erosion_rate_fname");
     }
     check("declare: two groups, every key but erosion_rate_fname under it; no n list declared",
-          groups && h.key_order().size() == 29 && !s.count("stream_power_n_values") &&
-          !s.count("relative_erodibility_n_values"), std::to_string(h.key_order().size()));
+          groups && h.key_order().size() == 23 && !s.count("stream_power_n_values") &&
+          !s.count("relative_erodibility_n_values") && !i.count("erosion_rate_min_reach_pixels"),
+          std::to_string(h.key_order().size()));
+
+    // The basin keys shared with sample_points_fname, under their new names
+    // with the old defaults (the CLI aliases the old names).
+    std::map<std::string, bool> b2;
+    std::map<std::string, int> i2;
+    std::map<std::string, float> f2;
+    std::map<std::string, std::string> s2;
+    lsdtt::lsdtt_help_registry h2;
+    lsdtt::declare_sample_basin_parameters(i2, f2, s2, h2);
+    check("declare: sample-basin keys keep the erosion-rate defaults",
+          s2["sample_basin_snapping_method"] == "reported_area" &&
+          f2["sample_basin_snap_max_search_radius_metres"] == 300.0f &&
+          f2["sample_basin_area_mismatch_tolerance"] == 1.25f &&
+          s2["sample_basin_area_mismatch_action"] == "exclude" && s2["sample_basin_nesting_policy"] == "keep" &&
+          i2["sample_basin_coarse_coordinate_decimals"] == -1 &&
+          f2["sample_basin_coarse_coordinate_snap_max_search_radius_metres"] == 2000.0f &&
+          i2["sample_basin_min_reach_pixels"] == 10 && h2.key_order().size() == 8);
+    lsdtt::declare_sample_points_input_parameters(b2, s2, h2);
+    bool sp_groups = true;
+    for (const auto& k : h2.key_order())
+        sp_groups = sp_groups && (h2.entries().at(k)[4] == "Sample basins" || h2.entries().at(k)[4] == "Sample points");
+    check("declare: sample-points keys and defaults",
+          s2.count("sample_points_fname") && s2["sample_points_fname"].empty() &&
+          s2["sample_points_id_columns"] == "sample_id" && s2["sample_points_latitude_column"] == "latitude" &&
+          s2["sample_points_longitude_column"] == "longitude" &&
+          s2["sample_points_reported_area_column"] == "reported_area_km2" &&
+          s2["sample_points_passthrough_columns"].empty() && b2["write_sample_basin_ksn_tables"] &&
+          b2["write_sample_basin_polygons"] && h2.key_order().size() == 17 && sp_groups);
 }
 
 // ---------------------------------------------------------------------------

@@ -47,6 +47,7 @@
 #include "../core/lsdtt_flow_base.hpp"
 #include "lsdtt_flow_snapping_cpu.hpp"
 #include "lsdtt_basin_outline_cpu.hpp"
+#include "lsdtt_holder_hypsometry_cpu.hpp"
 #include "../utils/lsdtt_polygon_geometry.hpp"
 #include "../utils/lsdtt_statistics.hpp"
 
@@ -116,6 +117,17 @@ struct basin_stats_record
     double eccentricity          = 0.0;
     double orientation_deg       = 0.0;
     double hypsometric_integral  = 0.0;
+
+    // Hölder-conditioned hypsometry of the basin's cells
+    // (lsdtt_holder_hypsometry_cpu.hpp); set only when
+    // basin_stats_options::holder_hypsometry is. holder_hypsometry.valid false
+    // (with its message) is a per-basin outcome, not a failure of the record.
+    bool                           holder_hypsometry_computed = false;
+    lsdtt_holder_hypsometry_result holder_hypsometry;
+    // Of holder_hypsometry.n_excluded_alpha_invalid, the cells whose alpha is
+    // nodata because of the floor (holder_below_floor_mask == 1); the rest are
+    // edge or nodata windows. 0 when no below-floor mask was supplied.
+    std::int64_t holder_n_excluded_alpha_below_floor = 0;
 };
 
 // -----------------------------------------------------------------------------
@@ -166,6 +178,21 @@ struct basin_stats_options
     // orientation_deg (at the centroid) are from true north instead of grid
     // north (lsdtt_true_north.hpp). Not owned.
     const lsdtt_grid_convergence* true_north = nullptr;
+
+    // Hölder-conditioned hypsometry per basin. All three are non-owning; null
+    // holder_hypsometry (the default) = off, and the other two are then
+    // ignored. holder_alpha is the alpha raster
+    // (lsdtt_holder_exponent_result::holder_exponent) computed on the SAME
+    // raster passed as `dem`, so windows near a basin edge see the neighbouring
+    // terrain; holder_below_floor_mask (optional, that result's
+    // below_floor_mask) lets the alpha exclusions be split into below-floor
+    // and other. Each basin's slice is passed as a cell list
+    // (compute_holder_hypsometry, cell-list form), so the cost is
+    // O(L log L) per basin of L cells, never a full-grid scan. Nested basins
+    // overlap, so the sum of L over the basins can exceed the grid size.
+    const lsdtt_raster_cpu*                 holder_alpha            = nullptr;
+    const lsdtt_raster_cpu*                 holder_below_floor_mask = nullptr;
+    const lsdtt_holder_hypsometry_options*  holder_hypsometry       = nullptr;
 };
 
 // -----------------------------------------------------------------------------

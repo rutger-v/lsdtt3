@@ -58,16 +58,16 @@ Perron et al. (2008).
 |---|---|---|---|
 | `read_path` | string | empty | Directory containing an optional initial raster. |
 | `read_fname` | string | empty | Optional initial raster filename. |
-| `write_path` | string | — | Directory for outputs and continuation checkpoints. |
-| `write_fname` | string | — | Prefix for output files. |
+| `write_path` | string | `./outputs` | Directory for outputs and continuation checkpoints. |
+| `write_fname` | string | `advection_diffusion` | Prefix for output files. |
 | `write_output_format` | string | `cog` | Elevation output format. |
-| `frequency_of_output_writing` | int | — | Write an intermediate elevation raster every N iterations. |
-| `number_of_iterations` | int | — | Final iteration number. |
+| `frequency_of_output_writing` | int | `0` | Write an intermediate elevation raster every N iterations. |
+| `number_of_iterations` | int | `100` | Final iteration number. |
 | `write_hillshade_rasters` | bool | `false` | Write hillshade diagnostics at the initial, intermediate and final steps. |
-| `intermediate_hillshade_write_path` | string | — | Hillshade output directory. |
+| `intermediate_hillshade_write_path` | string | empty | Hillshade output directory. |
 | `write_drainage_area_rasters` | bool | `false` | Write log10 drainage-area diagnostics at the initial, intermediate and final steps. |
 | `diagnostics_write_output_format` | string | `png` | Diagnostic format: `cog`, `png`, or `both`. |
-| `intermediate_drainage_area_write_path` | string | — | Drainage-area diagnostic directory. |
+| `intermediate_drainage_area_write_path` | string | empty | Drainage-area diagnostic directory. |
 | `write_intermediate_png_sidecars` | bool | `false` | Write PNG sidecars for raster checkpoints. |
 
 `read_path` and `read_fname` load an existing grid as the initial surface for a
@@ -106,10 +106,10 @@ initial internal drainage is intentional.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `fluvial_incision_model` | string | — | `d8` or `dinf`. |
-| `K` | float | — | Fluvial erodibility coefficient. |
-| `m_exponent` | float | — | Drainage-area exponent. |
-| `n_exponent` | float | — | Slope exponent. |
+| `fluvial_incision_model` | string | `dinf` | `d8` or `dinf`. |
+| `K` | float | `1e-3` | Fluvial erodibility coefficient. |
+| `m_exponent` | float | `0.45` | Drainage-area exponent. |
+| `n_exponent` | float | `1` | Slope exponent. |
 | `use_specific_drainage_area` | bool | `false` | Use `A / dx` instead of total area `A`. |
 | `multiply_stream_power_term_by_w_over_dx` | bool | `false` | Multiply the stream-power incision term by `w / dx` to account for channel width. |
 | `channel_width_w` | float | `1` | Channel width `w` in the same length units as `dx`; used when the width correction is enabled. |

@@ -137,6 +137,8 @@ int main(int argc, char* argv[])
     lsdtt::declare_http_request_parameters(int_default_map, help_map);
     lsdtt::declare_vector_output_format_parameter(string_default_map, help_map, "");
 
+    lsdtt::declare_source_link_check_parameter(bool_default_map, help_map,
+        "Checks the Macrostrat vector tiles (one fixed tile) and the Macrostrat API (one lithology definition).");
     if (cli_args.help_requested)
     {
         lsdtt::lsdtt_param_parser::print_terminal_help(
@@ -162,6 +164,15 @@ int main(int argc, char* argv[])
     auto bf  = pp.get_bool_parameters();
     auto ifs = pp.get_int_parameters();
     auto sf  = pp.get_string_parameters();
+
+    // run_source_link_check: probe each download link and stop (no area needed).
+    if (bf["run_source_link_check"])
+    {
+        const int n_not_fine = lsdtt::print_link_check({{"macrostrat_tiles", lsdtt::macrostrat_tile_link_probe()},
+             {"macrostrat_api", lsdtt::macrostrat_api_link_probe()}}, std::cout);
+        if (n_not_fine > 0) return 1;
+        return run_record.succeed();
+    }
 
     try
     {
@@ -207,6 +218,7 @@ int main(int argc, char* argv[])
         o.http.connect_timeout_seconds = ifs["http_connect_timeout_seconds"];
         o.http.max_retry = ifs["http_max_retry"];
         o.http.user_agent = "lsdtt3 lsdtt-fetch-lithology/" + lsdtt::lsdtt3_package_version();
+        o.diagnose_link_failures = true;
         if (!sf["macrostrat_tile_dir"].empty())
             o.tile_dir = pp.add_read_path_if_needed(sf["macrostrat_tile_dir"]);
 

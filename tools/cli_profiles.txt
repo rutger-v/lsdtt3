@@ -54,6 +54,8 @@ core lsdtt-chi-analysis
 core lsdtt-cosmo-column-tool
 core lsdtt-cosmo-landslides
 core lsdtt-cosmo-prediction
+# lsdtt-cosmo-storage (experimental status) added by Simon Mudd 2026-12-10.
+core lsdtt-cosmo-storage
 core lsdtt-cosmo-tool
 core lsdtt-cross-sections
 core lsdtt-distributed-hydrology
@@ -68,6 +70,7 @@ core lsdtt-flat-surface-finder
 core lsdtt-fluvial-surfaces
 core lsdtt-graphflood
 core lsdtt-hillslope-channel-coupling
+core lsdtt-hillslope-channel-tagging
 core lsdtt-internal-drainage
 core lsdtt-lem
 core lsdtt-lithology-erodibility
@@ -80,6 +83,7 @@ core lsdtt-raster-preprocessing
 core lsdtt-ridgeline-analysis
 core lsdtt-sediment-routing
 core lsdtt-slope-area
+core lsdtt-slope-stability
 core lsdtt-spectral-analysis
 core lsdtt-stream-burning
 core lsdtt-surface-metrics

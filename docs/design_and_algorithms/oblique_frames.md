@@ -82,7 +82,7 @@ fetch_from_linear_feature: true
 fetch_feature_fname: carrizo_fault.geojson
 linear_feature_fetch_width: 8000
 grid_spacing: 30
-source: cop30_aws
+dem_source: cop30_aws
 write_fname: carrizo
 ```
 
@@ -245,7 +245,7 @@ and CRS):
 # fetch.param: an ordinary UTM DEM covering the polygon's bounding box.
 bounds_fname: wind_river_range.geojson
 grid_spacing: 30
-source: cop30_aws
+dem_source: cop30_aws
 write_fname: windriver
 ```
 

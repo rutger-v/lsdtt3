@@ -387,6 +387,7 @@ void assign_tokunaga_receiver_channels(
         channel.receiver_channel_id = -1;
         channel.receiver_order      = -1;
         channel.tokunaga_offset     = -1;
+        channel.side_tributary      = false;
 
         if (channel.flows_to_outlet)
         {
@@ -424,99 +425,202 @@ void assign_tokunaga_receiver_channels(
             );
         }
 
+        const lsdtt_strahler_channel& receiver =
+            strahler_network.channels[static_cast<std::size_t>(receiver_channel_id)];
+
         channel.receiver_channel_id = receiver_channel_id;
-        channel.receiver_order =
-            strahler_network.channels[static_cast<std::size_t>(receiver_channel_id)]
-                .strahler_order;
+        channel.receiver_order      = receiver.strahler_order;
+        channel.tokunaga_offset     = receiver.strahler_order - channel.strahler_order;
 
-        channel.tokunaga_offset =
-            channel.receiver_order - channel.strahler_order;
-    }
-}
-
-// -----------------------------------------------------------------------------
-// calculate_tokunaga_pair_counts
-// -----------------------------------------------------------------------------
-std::vector<lsdtt_tokunaga_pair_count> calculate_tokunaga_pair_counts(
-    const lsdtt_strahler_channel_network& strahler_network
-)
-{
-    std::map<std::pair<std::int32_t, std::int32_t>, std::int64_t> counts;
-
-    for (const auto& channel : strahler_network.channels)
-    {
-        if (channel.receiver_channel_id < 0 || channel.receiver_order < 0)
+        // Strahler channels are maximal same-order chains, so a donor always
+        // ends on a channel of strictly higher order.
+        if (channel.tokunaga_offset < 1)
         {
-            continue;
+            throw std::runtime_error(
+                "assign_tokunaga_receiver_channels: channel " +
+                std::to_string(channel.channel_id) + " (order " +
+                std::to_string(channel.strahler_order) + ") drains into channel " +
+                std::to_string(receiver_channel_id) + " of order " +
+                std::to_string(receiver.strahler_order) +
+                "; a receiver must be of higher order"
+            );
         }
 
-        ++counts[{channel.strahler_order, channel.receiver_order}];
+        // A creator ends at the receiver's upstream junction and is one order
+        // below it; everything else (including lower orders entering at that
+        // same junction) is a side tributary.
+        const bool ends_at_receiver_head =
+            channel.downstream_junction == receiver.upstream_junction;
+        channel.side_tributary =
+            !(ends_at_receiver_head && channel.tokunaga_offset == 1);
     }
-
-    std::vector<lsdtt_tokunaga_pair_count> result;
-    result.reserve(counts.size());
-
-    for (const auto& item : counts)
-    {
-        lsdtt_tokunaga_pair_count record;
-        record.donor_order    = item.first.first;
-        record.receiver_order = item.first.second;
-        record.count          = item.second;
-        result.push_back(record);
-    }
-
-    return result;
 }
 
 // -----------------------------------------------------------------------------
-// calculate_tokunaga_offset_statistics
+// flag_strahler_channel_basin_completeness
 // -----------------------------------------------------------------------------
+void flag_strahler_channel_basin_completeness(
+    lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_flow_base&          flow
+)
+{
+    if (!flow.has_s_vector())
+    {
+        throw std::runtime_error(
+            "flag_strahler_channel_basin_completeness: the flow object has no s-vector"
+        );
+    }
+
+    // Touching an open edge or nodata, per cell (0 / 1; 2 = not yet tested).
+    // Tested lazily: only cells in some channel's basin are ever visited.
+    std::vector<std::uint8_t> touches(flow.full_grid_size(), std::uint8_t{2});
+
+    for (auto& channel : strahler_network.channels)
+    {
+        if (channel.flats.empty())
+        {
+            channel.basin_complete = false;
+            continue;
+        }
+        const std::int64_t last_own =
+            channel.flats.size() >= 2 ? channel.flats[channel.flats.size() - 2]
+                                      : channel.flats.front();
+
+        bool complete = true;
+        const lsdtt_flat_index_slice basin = flow.upslope_nodes(last_own);
+        for (const std::int64_t* it = basin.begin(); it != basin.end(); ++it)
+        {
+            const std::size_t i = static_cast<std::size_t>(*it);
+            if (touches[i] == 2)
+                touches[i] = flow.is_influenced_by_invalid(*it) ? 1 : 0;
+            if (touches[i] == 1)
+            {
+                complete = false;
+                break;
+            }
+        }
+        channel.basin_complete = complete;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Tokunaga counts
+// -----------------------------------------------------------------------------
+namespace
+{
+bool channel_counts(const lsdtt_strahler_channel& c, const lsdtt_tokunaga_options& o)
+{
+    return !o.reject_incomplete_channels || c.basin_complete;
+}
+
+std::int32_t max_strahler_order(const lsdtt_strahler_channel_network& net)
+{
+    std::int32_t m = 0;
+    for (const auto& c : net.channels) m = std::max(m, c.strahler_order);
+    return m;
+}
+} // namespace
+
+std::vector<lsdtt_tokunaga_order_count> calculate_tokunaga_order_counts(
+    const lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_tokunaga_options&         options
+)
+{
+    const std::int32_t omega = max_strahler_order(strahler_network);
+    std::vector<lsdtt_tokunaga_order_count> out(static_cast<std::size_t>(std::max(omega, 0)));
+    for (std::int32_t j = 1; j <= omega; ++j) out[static_cast<std::size_t>(j - 1)].order = j;
+    for (const auto& c : strahler_network.channels)
+    {
+        if (c.strahler_order < 1) continue;
+        auto& oc = out[static_cast<std::size_t>(c.strahler_order - 1)];
+        ++oc.n_channels;
+        if (!c.basin_complete) ++oc.n_incomplete;
+        if (channel_counts(c, options)) ++oc.n_used;
+    }
+    return out;
+}
+
+std::vector<lsdtt_tokunaga_pair_count> calculate_tokunaga_pair_counts(
+    const lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_tokunaga_options&         options
+)
+{
+    const std::vector<lsdtt_tokunaga_order_count> orders =
+        calculate_tokunaga_order_counts(strahler_network, options);
+    const std::int32_t omega = static_cast<std::int32_t>(orders.size());
+
+    // N_ij in a dense (omega x omega) table, j-major.
+    std::vector<std::int64_t> nij(static_cast<std::size_t>(omega) * static_cast<std::size_t>(omega), 0);
+    for (const auto& c : strahler_network.channels)
+    {
+        if (!c.side_tributary || c.receiver_channel_id < 0) continue;
+        const lsdtt_strahler_channel& rec =
+            strahler_network.channels[static_cast<std::size_t>(c.receiver_channel_id)];
+        if (!channel_counts(rec, options)) continue;
+        if (!channel_counts(c, options))
+        {
+            // Cannot happen: the donor's basin lies inside the receiver's.
+            throw std::runtime_error(
+                "calculate_tokunaga_pair_counts: an incomplete channel drains "
+                "into a complete one"
+            );
+        }
+        const std::int32_t i = c.strahler_order, j = rec.strahler_order;
+        ++nij[static_cast<std::size_t>(j - 1) * static_cast<std::size_t>(omega) +
+              static_cast<std::size_t>(i - 1)];
+    }
+
+    std::vector<lsdtt_tokunaga_pair_count> out;
+    for (std::int32_t j = 2; j <= omega; ++j)
+    {
+        const std::int64_t Nj = orders[static_cast<std::size_t>(j - 1)].n_used;
+        if (Nj <= 0) continue;
+        for (std::int32_t i = 1; i < j; ++i)
+        {
+            lsdtt_tokunaga_pair_count p;
+            p.donor_order          = i;
+            p.receiver_order       = j;
+            p.n_side_tributaries   = nij[static_cast<std::size_t>(j - 1) * static_cast<std::size_t>(omega) +
+                                         static_cast<std::size_t>(i - 1)];
+            p.n_receiving_channels = Nj;
+            p.t_ij = static_cast<double>(p.n_side_tributaries) / static_cast<double>(Nj);
+            out.push_back(p);
+        }
+    }
+    return out;
+}
+
 std::vector<lsdtt_tokunaga_offset_stat> calculate_tokunaga_offset_statistics(
     const std::vector<lsdtt_tokunaga_pair_count>& pair_counts
 )
 {
-    struct accumulator
+    std::map<std::int32_t, lsdtt_tokunaga_offset_stat> by_k;
+    std::map<std::int32_t, double> sum_t;
+    for (const auto& p : pair_counts)
     {
-        std::int64_t total_count = 0;
-        std::int64_t n_pairs      = 0;
-    };
-
-    std::map<std::int32_t, accumulator> grouped;
-
-    for (const auto& pair_count : pair_counts)
-    {
-        const std::int32_t offset =
-            pair_count.receiver_order - pair_count.donor_order;
-
-        accumulator& acc = grouped[offset];
-        acc.total_count += pair_count.count;
-        acc.n_pairs     += 1;
+        if (p.n_receiving_channels <= 0) continue;
+        const std::int32_t k = p.receiver_order - p.donor_order;
+        lsdtt_tokunaga_offset_stat& st = by_k[k];
+        st.offset = k;
+        ++st.n_receiver_orders;
+        st.n_side_tributaries   += p.n_side_tributaries;
+        st.n_receiving_channels += p.n_receiving_channels;
+        sum_t[k] += p.t_ij;
     }
-
-    std::vector<lsdtt_tokunaga_offset_stat> result;
-    result.reserve(grouped.size());
-
-    for (const auto& item : grouped)
+    std::vector<lsdtt_tokunaga_offset_stat> out;
+    for (auto& kv : by_k)
     {
-        lsdtt_tokunaga_offset_stat stat;
-        stat.offset = item.first;
-        stat.count  = item.second.total_count;
-
-        if (item.second.n_pairs > 0)
-        {
-            stat.mean_t =
-                static_cast<double>(item.second.total_count) /
-                static_cast<double>(item.second.n_pairs);
-        }
-
-        result.push_back(stat);
+        lsdtt_tokunaga_offset_stat st = kv.second;
+        st.mean_t   = sum_t[kv.first] / static_cast<double>(st.n_receiver_orders);
+        st.pooled_t = static_cast<double>(st.n_side_tributaries) /
+                      static_cast<double>(st.n_receiving_channels);
+        out.push_back(st);
     }
-
-    return result;
+    return out;
 }
 
 // -----------------------------------------------------------------------------
-// fit_tokunaga_law
+// fit_tokunaga_law (ols on log mean_t)
 // -----------------------------------------------------------------------------
 lsdtt_tokunaga_fit fit_tokunaga_law(
     const std::vector<lsdtt_tokunaga_offset_stat>& offset_stats
@@ -526,21 +630,10 @@ lsdtt_tokunaga_fit fit_tokunaga_law(
 
     std::vector<double> x;
     std::vector<double> y;
-    x.reserve(offset_stats.size());
-    y.reserve(offset_stats.size());
-
     for (const auto& stat : offset_stats)
     {
-        if (stat.offset < 1)
-        {
-            continue;
-        }
-
-        if (!std::isfinite(stat.mean_t) || stat.mean_t <= 0.0)
-        {
-            continue;
-        }
-
+        if (stat.offset < 1) continue;
+        if (!std::isfinite(stat.mean_t) || stat.mean_t <= 0.0) continue;
         x.push_back(static_cast<double>(stat.offset - 1));
         y.push_back(std::log(stat.mean_t));
     }
@@ -550,88 +643,56 @@ lsdtt_tokunaga_fit fit_tokunaga_law(
         return result;
     }
 
-    const lsdtt_linear_regression_result fit =
-        compute_linear_regression(x, y);
-
+    const lsdtt_linear_regression_result fit = compute_linear_regression(x, y);
     if (!fit.has_finite_slope)
     {
         return result;
     }
 
-    result.valid         = true;
-    result.intercept     = fit.intercept;
-    result.exponent      = fit.slope;
-    result.a             = std::exp(fit.intercept);
-    result.c             = std::exp(fit.slope);
-    result.r_squared     = fit.r_squared;
+    result.valid          = true;
+    result.intercept      = fit.intercept;
+    result.exponent       = fit.slope;
+    result.exponent_se    = fit.slope_standard_error;
+    result.a              = std::exp(fit.intercept);
+    result.c              = std::exp(fit.slope);
+    result.r_squared      = fit.r_squared;
     result.n_offsets_used = fit.n_points;
-
     return result;
 }
 
 // -----------------------------------------------------------------------------
-// fit_tokunaga_law_poisson
-//
-// Count-weighted Poisson GLM (log link) for T_k = a*c^(k-1), solved by IRLS.
-// Linear predictor eta_k = b0 + b1*(k-1); mu_k = exp(eta_k); each offset is
-// weighted by its pair count so sparse high offsets do not dominate the slope.
+// fit_tokunaga_law_poisson (GLM on the (i, j) cells, exposure N_j)
 // -----------------------------------------------------------------------------
 lsdtt_tokunaga_fit fit_tokunaga_law_poisson(
-    const std::vector<lsdtt_tokunaga_offset_stat>& offset_stats
+    const std::vector<lsdtt_tokunaga_pair_count>& pair_counts
 )
 {
     lsdtt_tokunaga_fit result;
-
-    std::vector<double> xk;  // (k-1)
-    std::vector<double> yk;  // observed T_k
-    std::vector<double> wk;  // prior weight = pair count
-    for (const auto& stat : offset_stats)
+    std::vector<double> x, y, off;
+    std::map<std::int32_t, int> offsets;
+    for (const auto& p : pair_counts)
     {
-        if (stat.offset < 1)                                    continue;
-        if (!std::isfinite(stat.mean_t) || stat.mean_t <= 0.0)  continue;
-        if (stat.count <= 0)                                    continue;
-        xk.push_back(static_cast<double>(stat.offset - 1));
-        yk.push_back(stat.mean_t);
-        wk.push_back(static_cast<double>(stat.count));
+        if (p.n_receiving_channels <= 0) continue;
+        const std::int32_t k = p.receiver_order - p.donor_order;
+        if (k < 1) continue;
+        x.push_back(static_cast<double>(k - 1));
+        y.push_back(static_cast<double>(p.n_side_tributaries));
+        off.push_back(std::log(static_cast<double>(p.n_receiving_channels)));
+        offsets[k] = 1;
     }
-    if (xk.size() < 2) return result;
+    if (offsets.size() < 2) return result;
 
-    // initialise from the log-linear OLS slope/intercept
-    double b0 = std::log(yk[0] > 0.0 ? yk[0] : 1.0);
-    double b1 = 0.0;
+    const lsdtt_poisson_regression_result g = compute_poisson_log_linear_regression(x, y, off);
+    if (!g.valid) return result;
 
-    for (int iter = 0; iter < 50; ++iter)
-    {
-        // weighted normal equations for z = eta + (y-mu)/mu, weight W = w*mu
-        double Sw = 0.0, Swx = 0.0, Swxx = 0.0, Swz = 0.0, Swxz = 0.0;
-        for (std::size_t i = 0; i < xk.size(); ++i)
-        {
-            const double eta = b0 + b1 * xk[i];
-            const double mu  = std::exp(eta);
-            if (!(mu > 0.0) || !std::isfinite(mu)) return result;
-            const double z = eta + (yk[i] - mu) / mu;
-            const double W = wk[i] * mu;
-            Sw   += W;
-            Swx  += W * xk[i];
-            Swxx += W * xk[i] * xk[i];
-            Swz  += W * z;
-            Swxz += W * xk[i] * z;
-        }
-        const double det = Sw * Swxx - Swx * Swx;
-        if (std::abs(det) < 1e-300) return result;
-        const double nb0 = (Swxx * Swz - Swx * Swxz) / det;
-        const double nb1 = (Sw * Swxz - Swx * Swz) / det;
-        const double d = std::abs(nb0 - b0) + std::abs(nb1 - b1);
-        b0 = nb0; b1 = nb1;
-        if (d < 1e-10) break;
-    }
-
-    result.valid         = true;
-    result.intercept     = b0;
-    result.exponent      = b1;
-    result.a             = std::exp(b0);
-    result.c             = std::exp(b1);
-    result.n_offsets_used = xk.size();
+    result.valid          = true;
+    result.intercept      = g.intercept;
+    result.exponent       = g.slope;
+    result.exponent_se    = g.slope_se;
+    result.a              = std::exp(g.intercept);
+    result.c              = std::exp(g.slope);
+    result.n_offsets_used = offsets.size();
+    result.n_pairs_used   = x.size();
     return result;
 }
 
@@ -639,64 +700,44 @@ lsdtt_tokunaga_fit fit_tokunaga_law_poisson(
 // analyse_tokunaga_self_similarity
 // -----------------------------------------------------------------------------
 lsdtt_tokunaga_self_similarity_test analyse_tokunaga_self_similarity(
-    const lsdtt_strahler_channel_network& strahler_network
+    const lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_tokunaga_options&         options
 )
 {
     lsdtt_tokunaga_self_similarity_test result;
+    result.rejected_incomplete_channels = options.reject_incomplete_channels;
 
-    result.pair_counts =
-        calculate_tokunaga_pair_counts(strahler_network);
+    result.order_counts = calculate_tokunaga_order_counts(strahler_network, options);
+    result.pair_counts  = calculate_tokunaga_pair_counts(strahler_network, options);
+    result.offset_stats = calculate_tokunaga_offset_statistics(result.pair_counts);
 
-    result.offset_stats =
-        calculate_tokunaga_offset_statistics(result.pair_counts);
-
-    result.fit =
-        fit_tokunaga_law(result.offset_stats);
-
-    result.fit_poisson =
-        fit_tokunaga_law_poisson(result.offset_stats);
-
-    if (!result.fit.valid)
+    for (const auto& c : strahler_network.channels)
     {
-        return result;
+        if (c.receiver_channel_id < 0 || c.side_tributary) continue;
+        const lsdtt_strahler_channel& rec =
+            strahler_network.channels[static_cast<std::size_t>(c.receiver_channel_id)];
+        if (channel_counts(rec, options)) ++result.n_creator_channels;
     }
 
-    std::vector<double> residuals;
-    residuals.reserve(result.offset_stats.size());
+    result.fit         = fit_tokunaga_law(result.offset_stats);
+    result.fit_poisson = fit_tokunaga_law_poisson(result.pair_counts);
 
-    for (const auto& stat : result.offset_stats)
-    {
-        if (stat.offset < 1)
-        {
-            continue;
-        }
-
-        if (!std::isfinite(stat.mean_t) || stat.mean_t <= 0.0)
-        {
-            continue;
-        }
-
-        const double x = static_cast<double>(stat.offset - 1);
-        const double observed  = std::log(stat.mean_t);
-        const double modelled  =
-            result.fit.intercept + result.fit.exponent * x;
-
-        residuals.push_back(observed - modelled);
-    }
-
-    if (!residuals.empty())
+    if (result.fit.valid)
     {
         double sse = 0.0;
-        for (const double r : residuals)
+        std::size_t n = 0;
+        for (const auto& stat : result.offset_stats)
         {
+            if (stat.offset < 1 || !std::isfinite(stat.mean_t) || stat.mean_t <= 0.0) continue;
+            const double r = std::log(stat.mean_t) -
+                (result.fit.intercept + result.fit.exponent * static_cast<double>(stat.offset - 1));
             sse += r * r;
+            ++n;
         }
-
-        result.rmse_log_space =
-            std::sqrt(sse / static_cast<double>(residuals.size()));
+        if (n > 0) result.rmse_log_space = std::sqrt(sse / static_cast<double>(n));
     }
 
-    result.valid = true;
+    result.valid = !result.pair_counts.empty();
     return result;
 }
 
@@ -936,7 +977,9 @@ void write_tokunaga_channel_data(
         "downstream_junction",
         "length_metres",
         "elevation_drop_metres",
-        "mean_slope"
+        "mean_slope",
+        "side_tributary",
+        "basin_complete"
     };
 
     std::vector<std::vector<std::string>> rows;
@@ -960,7 +1003,9 @@ void write_tokunaga_channel_data(
             std::to_string(channel.downstream_junction),
             precise_string(channel.total_length_metres),
             precise_string(channel.elevation_drop_metres),
-            precise_string(channel.mean_slope)
+            precise_string(channel.mean_slope),
+            channel.side_tributary ? "1" : "0",
+            channel.basin_complete ? "1" : "0"
         });
     }
 
@@ -970,16 +1015,17 @@ void write_tokunaga_channel_data(
 // -----------------------------------------------------------------------------
 // write_tokunaga_summary_data
 //
-// Write Tokunaga summary tables to CSV.
-//
-// This is not a geometry export. Instead it writes three tabular products:
-//
-//   1. pair counts     : counts of observed order pairs
-//   2. offset stats    : counts / summaries grouped by Tokunaga offset
-//   3. fit summary     : fitted Tokunaga-law parameters and diagnostics
-//
-// These outputs are intended for statistical analysis and plotting rather than
-// GIS visualisation.
+// Four tables, from the prefix of out_path (definitions in the header):
+//   _order_counts.csv  order, n_channels, n_incomplete, n_used (N_j),
+//                      rejected_incomplete_channels
+//   _pair_counts.csv   donor_order, receiver_order, offset,
+//                      n_side_tributaries (N_ij), n_receiving_channels (N_j),
+//                      t_ij; every (i, j) with i < j and N_j > 0
+//   _offset_stats.csv  offset, n_receiver_orders, n_side_tributaries,
+//                      n_receiving_channels, mean_t, pooled_t
+//   _fit.csv           method (ols, poisson), valid, a, c, intercept,
+//                      exponent, r_squared, n_offsets_used, rmse_log_space,
+//                      exponent_se, n_pairs_used, n_creator_channels
 // -----------------------------------------------------------------------------
 void write_tokunaga_summary_data(
     const lsdtt_tokunaga_self_similarity_test& tokunaga_result,
@@ -987,107 +1033,63 @@ void write_tokunaga_summary_data(
 )
 {
     lsdtt_data_loader loader;
-
     const std::string prefix = csv_prefix_from_path(out_path);
+    const std::string rejected = tokunaga_result.rejected_incomplete_channels ? "1" : "0";
 
-    // Pair counts
     {
-        const std::string pair_path = prefix + "_pair_counts.csv";
-
-        std::vector<std::string> headers =
-        {
-            "donor_order",
-            "receiver_order",
-            "offset",
-            "count"
-        };
-
         std::vector<std::vector<std::string>> rows;
-        rows.reserve(tokunaga_result.pair_counts.size());
-
-        for (const auto& item : tokunaga_result.pair_counts)
-        {
-            rows.push_back({
-                std::to_string(item.donor_order),
-                std::to_string(item.receiver_order),
-                std::to_string(item.receiver_order - item.donor_order),
-                std::to_string(item.count)
-            });
-        }
-
-        loader.write_csv(pair_path, headers, rows);
+        for (const auto& o : tokunaga_result.order_counts)
+            rows.push_back({std::to_string(o.order), std::to_string(o.n_channels),
+                            std::to_string(o.n_incomplete), std::to_string(o.n_used), rejected});
+        loader.write_csv(prefix + "_order_counts.csv",
+                         {"order", "n_channels", "n_incomplete", "n_used",
+                          "rejected_incomplete_channels"},
+                         rows);
     }
 
-    // Offset statistics
     {
-        const std::string offset_path = prefix + "_offset_stats.csv";
-
-        std::vector<std::string> headers =
-        {
-            "offset",
-            "count",
-            "mean_t"
-        };
-
         std::vector<std::vector<std::string>> rows;
-        rows.reserve(tokunaga_result.offset_stats.size());
-
-        for (const auto& item : tokunaga_result.offset_stats)
-        {
-            rows.push_back({
-                std::to_string(item.offset),
-                std::to_string(item.count),
-                precise_string(item.mean_t)
-            });
-        }
-
-        loader.write_csv(offset_path, headers, rows);
+        for (const auto& p : tokunaga_result.pair_counts)
+            rows.push_back({std::to_string(p.donor_order), std::to_string(p.receiver_order),
+                            std::to_string(p.receiver_order - p.donor_order),
+                            std::to_string(p.n_side_tributaries),
+                            std::to_string(p.n_receiving_channels), precise_string(p.t_ij)});
+        loader.write_csv(prefix + "_pair_counts.csv",
+                         {"donor_order", "receiver_order", "offset", "n_side_tributaries",
+                          "n_receiving_channels", "t_ij"},
+                         rows);
     }
 
-    // Fit summary
     {
-        const std::string fit_path = prefix + "_fit.csv";
+        std::vector<std::vector<std::string>> rows;
+        for (const auto& o : tokunaga_result.offset_stats)
+            rows.push_back({std::to_string(o.offset), std::to_string(o.n_receiver_orders),
+                            std::to_string(o.n_side_tributaries),
+                            std::to_string(o.n_receiving_channels), precise_string(o.mean_t),
+                            precise_string(o.pooled_t)});
+        loader.write_csv(prefix + "_offset_stats.csv",
+                         {"offset", "n_receiver_orders", "n_side_tributaries",
+                          "n_receiving_channels", "mean_t", "pooled_t"},
+                         rows);
+    }
 
-        std::vector<std::string> headers =
-        {
-            "method",
-            "valid",
-            "a",
-            "c",
-            "intercept",
-            "exponent",
-            "r_squared",
-            "n_offsets_used",
-            "rmse_log_space"
+    {
+        auto row = [&](const char* method, const lsdtt_tokunaga_fit& f, double rmse) {
+            return std::vector<std::string>{
+                method, f.valid ? "1" : "0", precise_string(f.a), precise_string(f.c),
+                precise_string(f.intercept), precise_string(f.exponent),
+                precise_string(f.r_squared), std::to_string(f.n_offsets_used),
+                precise_string(rmse), precise_string(f.exponent_se),
+                std::to_string(f.n_pairs_used),
+                std::to_string(tokunaga_result.n_creator_channels)};
         };
-
-        std::vector<std::vector<std::string>> rows =
-        {
-            {
-                "ols",
-                tokunaga_result.fit.valid ? "1" : "0",
-                precise_string(tokunaga_result.fit.a),
-                precise_string(tokunaga_result.fit.c),
-                precise_string(tokunaga_result.fit.intercept),
-                precise_string(tokunaga_result.fit.exponent),
-                precise_string(tokunaga_result.fit.r_squared),
-                std::to_string(tokunaga_result.fit.n_offsets_used),
-                precise_string(tokunaga_result.rmse_log_space)
-            },
-            {
-                "poisson",
-                tokunaga_result.fit_poisson.valid ? "1" : "0",
-                precise_string(tokunaga_result.fit_poisson.a),
-                precise_string(tokunaga_result.fit_poisson.c),
-                precise_string(tokunaga_result.fit_poisson.intercept),
-                precise_string(tokunaga_result.fit_poisson.exponent),
-                precise_string(tokunaga_result.fit_poisson.r_squared),
-                std::to_string(tokunaga_result.fit_poisson.n_offsets_used),
-                precise_string(std::numeric_limits<double>::quiet_NaN())
-            }
-        };
-
-        loader.write_csv(fit_path, headers, rows);
+        loader.write_csv(prefix + "_fit.csv",
+                         {"method", "valid", "a", "c", "intercept", "exponent", "r_squared",
+                          "n_offsets_used", "rmse_log_space", "exponent_se", "n_pairs_used",
+                          "n_creator_channels"},
+                         {row("ols", tokunaga_result.fit, tokunaga_result.rmse_log_space),
+                          row("poisson", tokunaga_result.fit_poisson,
+                              std::numeric_limits<double>::quiet_NaN())});
     }
 }
 
@@ -1167,7 +1169,9 @@ void write_tokunaga_channels(
             "upstream_latitude",
             "upstream_longitude",
             "downstream_latitude",
-            "downstream_longitude"
+            "downstream_longitude",
+            "side_tributary",
+            "basin_complete"
         };
 
         std::vector<std::vector<std::string>> rows;
@@ -1201,7 +1205,9 @@ void write_tokunaga_channels(
                 precise_string(ll_up.latitude),
                 precise_string(ll_up.longitude),
                 precise_string(ll_down.latitude),
-                precise_string(ll_down.longitude)
+                precise_string(ll_down.longitude),
+                channel.side_tributary ? "1" : "0",
+                channel.basin_complete ? "1" : "0"
             });
         }
 
@@ -1236,7 +1242,9 @@ void write_tokunaga_channels(
         "down_junction",
         "length_m",
         "drop_m",
-        "mean_slope"
+        "mean_slope",
+        "side_trib",
+        "complete"
     };
     schema.field_types = {
         lsdtt_vector_field_type::int64_type,
@@ -1249,7 +1257,9 @@ void write_tokunaga_channels(
         lsdtt_vector_field_type::int64_type,
         lsdtt_vector_field_type::double_type,
         lsdtt_vector_field_type::double_type,
-        lsdtt_vector_field_type::double_type
+        lsdtt_vector_field_type::double_type,
+        lsdtt_vector_field_type::int64_type,
+        lsdtt_vector_field_type::int64_type
     };
 
     loader.begin_vector_write(
@@ -1281,7 +1291,9 @@ void write_tokunaga_channels(
                 static_cast<std::int64_t>(channel.downstream_junction),
                 channel.total_length_metres,
                 channel.elevation_drop_metres,
-                channel.mean_slope
+                channel.mean_slope,
+                static_cast<std::int64_t>(channel.side_tributary ? 1 : 0),
+                static_cast<std::int64_t>(channel.basin_complete ? 1 : 0)
             }
         );
     }

@@ -16,6 +16,8 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <queue>
+#include <string>
 #include <utility>
 
 namespace lsdtt
@@ -383,6 +385,65 @@ lsdtt_critical_slope_result impose_critical_slope_hillslopes(
     }
 
     return result;
+}
+
+lsdtt_raster_cpu impose_slope_envelope_from_channels(
+    const lsdtt_raster_cpu&          dem,
+    const std::vector<std::uint8_t>& seeds,
+    double                           slope,
+    const std::string&               boundary_conditions)
+{
+    const lsdtt_raster_meta& meta = dem.get_meta();
+    const int nr = meta.n_rows, nc = meta.n_cols;
+    const std::size_t N = static_cast<std::size_t>(nr) * nc;
+    if (seeds.size() != N)
+        throw std::invalid_argument("impose_slope_envelope_from_channels: seeds size mismatch");
+    if (!(slope > 0.0) || !std::isfinite(slope))
+        throw std::invalid_argument("impose_slope_envelope_from_channels: slope must be positive");
+    auto periodic = [&](std::size_t k) {
+        return boundary_conditions.size() > k
+            && (boundary_conditions[k] == 'p' || boundary_conditions[k] == 'P');
+    };
+    const bool wrap_ns = periodic(0) && periodic(2), wrap_ew = periodic(1) && periodic(3);
+    const std::vector<std::uint8_t>& valid = dem.get_mask();
+    const std::vector<float>& z0 = dem.get_data();
+
+    const double step_card = slope * meta.cell_size, step_diag = step_card * std::sqrt(2.0);
+    std::vector<double> z(N, std::numeric_limits<double>::infinity());
+    std::vector<std::uint8_t> done(N, 0u);
+    using item = std::pair<double, std::int64_t>;    // (elevation, flat): lowest first, ties by index
+    std::priority_queue<item, std::vector<item>, std::greater<item>> open;
+    for (std::size_t i = 0; i < N; ++i)
+        if (valid[i] && seeds[i])
+        {
+            z[i] = z0[i];
+            open.push({z[i], static_cast<std::int64_t>(i)});
+        }
+    while (!open.empty())
+    {
+        const auto [zi, fi] = open.top();
+        open.pop();
+        const std::size_t i = static_cast<std::size_t>(fi);
+        if (done[i] || zi > z[i]) continue;
+        done[i] = 1u;
+        const int r = static_cast<int>(fi / nc), c = static_cast<int>(fi % nc);
+        for (int dr = -1; dr <= 1; ++dr)
+            for (int dc = -1; dc <= 1; ++dc)
+            {
+                if (dr == 0 && dc == 0) continue;
+                int rr = r + dr, cc = c + dc;
+                if (rr < 0 || rr >= nr) { if (!wrap_ns) continue; rr = (rr + nr) % nr; }
+                if (cc < 0 || cc >= nc) { if (!wrap_ew) continue; cc = (cc + nc) % nc; }
+                const std::size_t j = static_cast<std::size_t>(rr) * nc + cc;
+                if (!valid[j] || seeds[j] || done[j]) continue;
+                const double zj = zi + ((dr != 0 && dc != 0) ? step_diag : step_card);
+                if (zj < z[j]) { z[j] = zj; open.push({zj, static_cast<std::int64_t>(j)}); }
+            }
+    }
+    std::vector<float> out(z0);
+    for (std::size_t i = 0; i < N; ++i)
+        if (valid[i] && !seeds[i] && std::isfinite(z[i])) out[i] = static_cast<float>(z[i]);
+    return lsdtt_raster_cpu(std::move(out), std::vector<std::uint8_t>(valid), meta);
 }
 
 } // namespace lsdtt

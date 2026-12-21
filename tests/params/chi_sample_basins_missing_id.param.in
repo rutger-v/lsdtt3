@@ -1,0 +1,14 @@
+# lsdtt-chi-analysis: an id column that is not in the sample-points file stops
+# the run naming sample_points_id_columns.
+read_path: __READ_PATH__
+read_fname: sb_valley_dem.tif
+write_path: __WRITE_PATH__
+write_fname: sbmissing
+
+raster_is_filled: true
+boundary_conditions: nnno
+threshold_contributing_pixels: 100
+fit_chi_networks: false
+
+sample_points_fname: sb_valley_samples.csv
+sample_points_id_columns: dataset,station

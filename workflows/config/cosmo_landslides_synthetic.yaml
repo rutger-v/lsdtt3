@@ -62,7 +62,10 @@ cosmo_landslides_series:
   sample_points_count: 5
   n_realisations: 40
   ensemble_seed_stride: 7919
-  sample_snap_max_search_radius_pixels: 120
+  sample_basin_snap_max_search_radius_metres: 3600
+  # The synthetic DEM is the whole landscape, so a basin that drains to its
+  # edge is complete. Set false for a DEM clipped from a larger landscape.
+  sample_basin_keep_incomplete: true
 
 cosmo_landslides_diagnostics:
   larsen_alpha: 0.2344

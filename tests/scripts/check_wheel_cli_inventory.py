@@ -16,6 +16,10 @@ bankfull-width, distributed-hydrology, slope-area) were missing until
 too, but it needs pytest and runs only in the bindings suite, so nothing in the
 root CTest suite noticed.
 
+CLIs listed in tools/experimental_clis.txt are root targets deliberately held
+out of the wheel until their algorithms are final. They must NOT appear in any
+wheel location, and every entry must be a root target.
+
 Standard library only (tier_python_stdlib).
 
 Usage:
@@ -34,6 +38,19 @@ import sys
 def root_targets(root: Path) -> set[str]:
     text = (root / "CMakeLists.txt").read_text(encoding="utf-8")
     return set(re.findall(r"^\s*lsdtt_cli\((lsdtt-[\w-]+)", text, re.MULTILINE))
+
+
+def experimental_clis(root: Path) -> set[str]:
+    """Names in tools/experimental_clis.txt (comments and blank lines ignored)."""
+    path = root / "tools" / "experimental_clis.txt"
+    if not path.is_file():
+        return set()
+    names = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            names.add(entry)
+    return names
 
 
 def wheel_cmake(root: Path) -> set[str]:
@@ -65,10 +82,18 @@ def main() -> int:
     parser.add_argument("--repo-root", required=True, type=Path)
     root = parser.parse_args().repo_root.resolve()
 
-    expected = root_targets(root)
-    if not expected:
+    targets = root_targets(root)
+    if not targets:
         print("ERROR: found no lsdtt_cli() targets in the root CMakeLists.txt")
         return 1
+
+    held_out = experimental_clis(root)
+    not_targets = sorted(held_out - targets)
+    if not_targets:
+        print("ERROR: tools/experimental_clis.txt lists names that are not root "
+              f"lsdtt_cli() targets: {', '.join(not_targets)}")
+        return 1
+    expected = targets - held_out
 
     manifest_scripts, manifest_drivers = manifest_lists(root)
     declared = {
@@ -82,14 +107,18 @@ def main() -> int:
     failed = False
     for where, names in declared.items():
         missing = sorted(expected - names)
-        extra = sorted(names - expected)
-        if missing or extra:
+        released = sorted(names & held_out)
+        extra = sorted(names - expected - held_out)
+        if missing or extra or released:
             failed = True
             print(f"MISMATCH: {where}")
             for name in missing:
                 print(f"  missing: {name}")
             for name in extra:
                 print(f"  not a root lsdtt_cli() target: {name}")
+            for name in released:
+                print(f"  listed in tools/experimental_clis.txt, so it must not be "
+                      f"in the wheel (remove it from that file to release it): {name}")
 
     if failed:
         print(
@@ -100,8 +129,9 @@ def main() -> int:
             "generate_public_api_manifest.py --update")
         return 1
 
-    print(f"Wheel CLI inventory matches the {len(expected)} root lsdtt_cli() targets "
-          f"in all {len(declared)} locations.")
+    print(f"Wheel CLI inventory matches the {len(expected)} released root lsdtt_cli() "
+          f"targets in all {len(declared)} locations ({len(held_out)} experimental "
+          f"CLI(s) held out: {', '.join(sorted(held_out)) or 'none'}).")
     return 0
 
 

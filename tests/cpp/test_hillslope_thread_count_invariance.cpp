@@ -12,7 +12,7 @@
 // (consolidation C16-H, decision D4):
 //
 //   compute_hillslope_newton, compute_roering_hillslope_transport_implicit,
-//   compute_hillslope_cellular_transport, compute_hillslope_cellular_transport_multirate,
+//   compute_hillslope_explicit_fv_transport, compute_hillslope_explicit_fv_transport_multirate,
 //   compute_cidre_hillslope_transport, compute_roering_hillslope_transport,
 //   compute_hillslope_steady_state, compute_cidre_hillslope_steady_state.
 //
@@ -58,7 +58,7 @@
 
 #include "../../src/core/lsdtt_raster_meta.hpp"
 #include "../../src/cpu/lsdtt_flowgraph_cpu.hpp"
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_implicit_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_steady_state_cpu.hpp"
@@ -217,17 +217,17 @@ int main()
                            .elevation.get_data();
                    });
 
-    run_solver("compute_hillslope_cellular_transport", [&](int t) {
-        lsdtt_hillslope_cellular_options o;
+    run_solver("compute_hillslope_explicit_fv_transport", [&](int t) {
+        lsdtt_hillslope_explicit_fv_options o;
         o.U = 1e-4;
         o.n_threads = t;
-        return compute_hillslope_cellular_transport(dem, is_channel, 20000.0, o).elevation.get_data();
+        return compute_hillslope_explicit_fv_transport(dem, is_channel, 20000.0, o).elevation.get_data();
     });
 
-    run_solver("compute_hillslope_cellular_transport_multirate", [&](int t) {
-        lsdtt_hillslope_cellular_options o;
+    run_solver("compute_hillslope_explicit_fv_transport_multirate", [&](int t) {
+        lsdtt_hillslope_explicit_fv_options o;
         o.n_threads = t;
-        return compute_hillslope_cellular_transport_multirate(dem, is_channel, 20000.0, o)
+        return compute_hillslope_explicit_fv_transport_multirate(dem, is_channel, 20000.0, o)
             .elevation.get_data();
     });
 

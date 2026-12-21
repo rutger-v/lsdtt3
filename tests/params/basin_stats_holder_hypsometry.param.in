@@ -1,0 +1,19 @@
+# Per-basin Hölder-conditioned hypsometry in lsdtt-basin-stats (plan WP B2), on
+# the basin_stats fixture DEM (200 x 200 at 30 m, with nodata). Default radii
+# (pixels) and estimator; alpha is computed once on the whole DEM and each
+# basin's cells are passed as its upslope slice. The outlet set gives 16 basins
+# with enough cells for the automatic 20 bands x 3 cells and one (56 usable
+# cells) without: that basin's row is kept, holder_valid 0, with the reason.
+read_path: __READ_PATH__
+read_fname: basin_stats_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: bshy
+
+write_output_format: gtiff
+n_threads: 1
+basin_outlet_fname: __READ_PATH__/basin_stats_outlets.csv
+basin_outlet_snapping_method: downstream
+basin_outlet_contributing_pixels_threshold: 100
+reject_nodata_edge_basins: false
+run_holder_hypsometry: true
+basin_stats_write_vector_format: csv

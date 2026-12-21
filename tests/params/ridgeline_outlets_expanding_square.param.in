@@ -1,0 +1,23 @@
+# lsdtt-ridgeline-analysis: interfluvial divides between basins selected from an
+# outlet file, snapped with expanding_square. Pins the outlet path (the snapped
+# outlets decide which basins pair up).
+read_path: __READ_PATH__
+read_fname: basin_stats_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: rlo
+
+threshold_contributing_pixels: 100
+m_over_n: 0.45
+ridgeline_analysis_mode: interfluvial_divide_ridgelines
+select_basins_from_outlets: true
+
+basin_outlet_fname: basin_stats_outlets.csv
+basin_outlet_snapping_method: expanding_square
+basin_outlet_contributing_pixels_threshold: 100
+basin_outlet_snap_min_search_radius_pixels: 0
+basin_outlet_snap_max_search_radius_pixels: 25
+
+write_paired_flowpath_statistics: true
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

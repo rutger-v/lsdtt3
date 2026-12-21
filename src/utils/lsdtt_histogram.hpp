@@ -45,6 +45,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 #include <type_traits>
@@ -242,6 +243,67 @@ lsdtt_binned_data bin_values_natural_breaks(
 );
 
 // =============================================================================
+// Log-binned quantiles (slope-area binning)
+//
+// compute_log_binned_quantiles bins values_to_bin by guide_values into n_bins
+// bins equally spaced in ln(guide) between the smallest and largest guide, and
+// returns, for each NON-EMPTY bin in ascending order, its edges, its geometric
+// centre sqrt(left x right), its count and the requested quantiles of its
+// values. It is the binning of lsdtt-slope-area (guide = drainage area, values
+// = slope), moved here from the CLI so the CLI and the Python binding share it.
+//
+// Its arithmetic is the CLI's, operation for operation, so the CLI's CSVs are
+// byte-identical (a ridgeline paper in review reads them):
+//   - bin index = min(n-1, max(0, int((ln g - ln min) / (ln max - ln min) * n)));
+//     not bin_values_log, whose edge fix-ups and upper_bound search can put a
+//     value on an edge in the neighbouring bin;
+//   - edges exp(ln min + (ln max - ln min) * i / n), centre sqrt(left * right);
+//   - quantile q at position q (n - 1), interpolated as lo + (hi - lo) * frac
+//     (two nth_element selections); compute_quantile_interpolated_in_place
+//     computes (1 - w) lo + w hi, the same value up to the last bit.
+// tests/cpp/test_log_binned_quantiles.cpp keeps the CLI's removed code
+// verbatim and compares bit for bit.
+//
+// Contract (as the rest of this module): the caller passes valid pairs only.
+// Throws std::invalid_argument if the sizes differ, n_bins is 0, there are no
+// values, a guide value is not finite and > 0, a quantile level is outside
+// [0, 1], or all guide values are equal (no log range).
+// =============================================================================
+struct lsdtt_log_binned_quantiles
+{
+    std::size_t n_input_values = 0;
+    std::size_t n_bins_requested = 0;
+
+    std::vector<double> quantile_levels;          // as requested, in [0, 1]
+
+    // One entry per non-empty bin, in ascending order of guide value.
+    std::vector<std::size_t> bin_index;           // 0 .. n_bins_requested - 1
+    std::vector<double> left_edge;
+    std::vector<double> right_edge;
+    std::vector<double> geometric_centre;         // sqrt(left_edge * right_edge)
+    std::vector<std::size_t> counts;
+    // quantiles[k][j]: quantile_levels[k] of the values in non-empty bin j.
+    std::vector<std::vector<double>> quantiles;
+};
+
+lsdtt_log_binned_quantiles compute_log_binned_quantiles(
+    const std::vector<double>& guide_values,
+    const std::vector<double>& values_to_bin,
+    std::size_t n_bins,
+    const std::vector<double>& quantile_levels
+);
+
+// Float form, for float rasters: ln of each guide value is taken in FLOAT
+// precision (std::log(float)), as lsdtt-slope-area did; the min / max logs and
+// everything after are double. Use this one to reproduce the CLI's bins.
+lsdtt_log_binned_quantiles compute_log_binned_quantiles(
+    const std::vector<float>& guide_values,
+    const std::vector<float>& values_to_bin,
+    std::size_t n_bins,
+    const std::vector<double>& quantile_levels
+);
+
+// =============================================================================
 // lsdtt_smoothed_pdf
 //
 // Result of compute_smoothed_pdf().
@@ -339,6 +401,28 @@ lsdtt_qq_data compute_qq(
 );
 
 // -----------------------------------------------------------------------------
+// Log-binned probability density (frequency - magnitude plots)
+//
+// Bins positive values into bins of equal width in log10 space, bins_per_decade
+// per decade, from the smallest to the largest value, and returns each bin's
+// count and probability density count / (n * width). With discrete = true the
+// values are positive integers (e.g. areas in cells): the edges sit half-way
+// between integers, the width is the number of integers in the bin, and bins
+// holding no integer are dropped, so sum(density * width) = 1 either way.
+// Non-finite and non-positive values are ignored. Throws if bins_per_decade < 1.
+// -----------------------------------------------------------------------------
+struct log_binned_density
+{
+    std::vector<double> lower, upper, centre;   // centre: geometric mean of the edges
+    std::vector<double> width;                  // in value units (discrete: integers in the bin)
+    std::vector<double> count, density;
+    std::size_t n_total = 0;
+};
+
+log_binned_density compute_log_binned_density(
+    const std::vector<double>& values, int bins_per_decade, bool discrete = false);
+
+// -----------------------------------------------------------------------------
 // Log-binned mean
 //
 // Bins paired (x, y) data into logarithmically-spaced bins of width
@@ -383,6 +467,93 @@ lsdtt_binned_descriptive_stats compute_binned_descriptive_stats_natural_breaks(
     const std::vector<double>& guide_values,
     const std::vector<double>& values_to_bin,
     std::size_t n_classes
+);
+
+// -----------------------------------------------------------------------------
+// Equal-count (equal-quantile) bands
+//
+// Splits n values into n_bands bands of (nearly) equal count by rank:
+//
+//   1. the (value, index) pairs are sorted lexicographically: by value, and
+//      equal values by ascending original index. The key is a total order, so
+//      the sort is deterministic.
+//   2. band b (0-based) is the contiguous run of sorted positions
+//      [floor(b n / n_bands), floor((b + 1) n / n_bands)), so band counts
+//      differ by at most one and every value is in exactly one band.
+//
+// TIE RULE. Equal values that straddle a band edge are split between the two
+// bands by their original index (lower indices in the lower band). Bands are
+// therefore defined by rank, not by value: two equal values can sit in
+// different bands. A band whose values are all equal is flagged
+// (band_single_value).
+//
+// Per band: the count, the median (the middle value for an odd count, the
+// mean of the two middle values for an even count -- the repository's D2
+// convention) and the single-value flag (band minimum == band maximum).
+//
+// Throws std::invalid_argument if n_bands < 1, n_bands > n (so every band is
+// non-empty) or a value is NaN. Valid values only otherwise (infinities sort
+// to the ends). Memory: 16 bytes per value for the sort, 8 for order.
+// floor(b n / n_bands) is formed as b q + (b r) / n_bands (q, r the quotient
+// and remainder of n / n_bands), exact while n_bands^2 fits in std::size_t.
+// -----------------------------------------------------------------------------
+struct lsdtt_equal_count_bands
+{
+    std::size_t n_values = 0;
+    std::size_t n_bands  = 0;
+
+    // order[k]: original index of the value at sorted position k (size n).
+    std::vector<std::size_t> order;
+
+    // Band b occupies order[band_start[b] .. band_start[b + 1]) (size n_bands + 1).
+    std::vector<std::size_t> band_start;
+
+    std::vector<std::size_t>  band_count;          // size n_bands
+    std::vector<double>       band_median;         // size n_bands
+    std::vector<std::uint8_t> band_single_value;   // 1 when band min == band max
+};
+
+[[nodiscard]] lsdtt_equal_count_bands compute_equal_count_bands(
+    const std::vector<double>& values,
+    std::size_t n_bands
+);
+
+// -----------------------------------------------------------------------------
+// Two-dimensional histogram on a fixed equal-width grid
+//
+// nx x ny equal-width bins over [x_lower, x_upper] x [y_lower, y_upper]. Edges
+// are compute_equal_width_bin_edges(lower, upper, n) on each axis (the last
+// edge equal to upper exactly). Bins are half-open [edge_i, edge_{i+1}) with
+// the last bin closed on the right, as for compute_histogram: a value equal
+// to the upper bound goes in the last bin. A point with either coordinate
+// outside its range (or NaN) is not counted; n_outside counts such points.
+//
+// counts is row-major with x as the row: counts[ix * ny + iy] is the bin
+// [x_edges[ix], x_edges[ix+1]) x [y_edges[iy], y_edges[iy+1]).
+//
+// Throws std::invalid_argument when x and y differ in size, nx or ny < 1, or
+// a bound is not finite or lower >= upper.
+// -----------------------------------------------------------------------------
+struct lsdtt_histogram_2d
+{
+    std::size_t nx = 0;
+    std::size_t ny = 0;
+    std::vector<double>       x_edges;    // size nx + 1
+    std::vector<double>       y_edges;    // size ny + 1
+    std::vector<std::int64_t> counts;     // size nx * ny, counts[ix * ny + iy]
+    std::int64_t n_counted = 0;
+    std::int64_t n_outside = 0;
+};
+
+[[nodiscard]] lsdtt_histogram_2d compute_histogram_2d(
+    const std::vector<double>& x,
+    const std::vector<double>& y,
+    std::size_t nx,
+    std::size_t ny,
+    double x_lower,
+    double x_upper,
+    double y_lower,
+    double y_upper
 );
 
 // -----------------------------------------------------------------------------

@@ -1,0 +1,16 @@
+# The enclosed lagoon (36 cells, not touching the DEM edge) as a sea polygon,
+# with write_filled_nodata_raster: the interior fill reaches the lagoon, and
+# the written _nodata_filled.tif must have the sea set back to nodata
+# (1564 of 1600 cells valid). Before the fix it held the refilled sea (100 %).
+read_path: __READ_PATH__
+read_fname: sea_mask/coast_dem.tif
+write_path: __WRITE_PATH__
+write_fname: smlagf
+enforce_projection: false
+write_output_format: gtiff
+min_elevation: -9999
+write_hillshade_raster: false
+write_filled_nodata_raster: true
+sea_mask_fname: sea_mask/lagoon.fgb
+sea_mask_side_choice: sea_inside
+interior_nodata_method: fill

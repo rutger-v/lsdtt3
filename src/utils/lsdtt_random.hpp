@@ -27,7 +27,7 @@
 // Relationship to older copies
 // ----------------------------
 // splitmix64() below is the same function as the static copies in
-// lsdtt_hillslope_cellular_cpu.cpp and lsdtt_raster_synthetic_surfaces_cpu.cpp,
+// lsdtt_hillslope_explicit_fv_cpu.cpp and lsdtt_raster_synthetic_surfaces_cpu.cpp,
 // and splitmix64_stream::next() gives the same sequence as the inline generator
 // in lsdtt_reference_field_ladder_cpu.cpp. Those copies are left in place;
 // migrating them is a separate change that must be shown bit-identical.

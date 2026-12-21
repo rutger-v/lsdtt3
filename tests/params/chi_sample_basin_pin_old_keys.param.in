@@ -1,0 +1,31 @@
+# Pin of the erodibility calibration across the sample-basin refactor (plan P1):
+# the old erosion_rate_* (deprecated alias) key names. The settings are those of chi_erodibility_calibration.param.in with every
+# shared basin key written out at its value there; the outputs must equal the
+# reference files in tests/data/sample_basin_pin/, captured from the binary
+# before the refactor, byte for byte.
+read_path: __READ_PATH__
+read_fname: f1_dem.tif
+write_path: __WRITE_PATH__
+write_fname: sbpinold
+
+raster_is_filled: true
+boundary_conditions: oooo
+threshold_contributing_pixels: 50
+min_channel_pixels: 30
+n_largest_basins: 0
+m_over_n: 0.45
+chi_A0: 1
+
+fit_chi_networks: true
+write_fit_tables: true
+write_ksn_basin_summary: true
+
+erosion_rate_fname: f1_samples.csv
+erosion_rate_units: mm_per_kyr
+stream_power_n_values: 1,2
+erosion_rate_snapping_method: reported_area
+erosion_rate_snap_max_distance_metres: 0
+erosion_rate_area_mismatch_tolerance: 1.25
+erosion_rate_area_mismatch_action: exclude
+erosion_rate_nested_basins: keep
+erosion_rate_min_reach_pixels: 10

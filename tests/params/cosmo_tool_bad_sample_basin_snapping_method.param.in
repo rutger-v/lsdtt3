@@ -1,0 +1,14 @@
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: cosmo_sbm_bad
+
+sample_points_fname: cosmo_tiny_points.csv
+nuclide: Be10
+scaling_scheme: stone
+threshold_contributing_pixels: 2
+# The shared sample_basin_* keys: 3 m on the 1 m tiny DEM = 3 px.
+sample_basin_snapping_method: nearest
+sample_basin_snap_max_search_radius_metres: 3
+# The synthetic DEM is the whole problem; its samples sit at the DEM outlet on the edge.
+sample_basin_keep_incomplete: true

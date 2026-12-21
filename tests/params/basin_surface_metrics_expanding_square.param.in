@@ -14,3 +14,6 @@ threshold_contributing_pixels: 150
 lambda_scales: 60
 polyfit_metrics: maximum_curvature
 write_outline_curvature_flips: true
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

@@ -27,6 +27,11 @@
 // nonlinear coefficients.  Red-black ordering makes each colour pass safe to
 // parallelise with OpenMP.
 //
+// This is the SOR solver only. In lsdtt-lem it runs when hillslope_force_sor is
+// set, when Eigen is absent, or when Newton fails to converge. The default
+// steady-state solve is Newton (lsdtt_hillslope_newton_cpu.hpp,
+// compute_hillslope_steady_state_auto).
+//
 // SOR relaxation factor omega (sor_omega):
 //   omega in (1, 2) accelerates convergence from O(N^2) Jacobi iterations to O(N)
 //   where N is the effective grid spacing between channel Dirichlet nodes.

@@ -1,6 +1,6 @@
 # CLI reference: lsdtt-lem
 
-Landscape evolution model combining implicit stream-power fluvial incision, hillslope sediment transport, and uniform tectonic uplift. Evolved from MuddPILE and DONKmodel. Supports both time-stepping and analytical steady-state modes, with optional hillslope steady-state solvers.
+Landscape evolution model combining implicit stream-power fluvial incision, hillslope sediment transport, and tectonic uplift (uniform or from a raster). Evolved from MuddPILE and DONKmodel. Supports both time-stepping and analytical steady-state modes, with optional hillslope steady-state solvers.
 
 ## Usage
 
@@ -50,7 +50,7 @@ is tested under re-routing. See *Landscape equilibration cycle* below.
 | 1 | Build or load initial DEM |
 | 2 | Apply surface conditioning (parabola, breach, noise, fill) |
 | 3 | Write `_initial_topography` raster |
-| 4 | Time loop: fluvial incision → hillslope transport → uplift |
+| 4 | Time loop: uplift and base-level fall → fluvial incision → hillslope transport |
 | 5 | Write intermediate rasters at `frequency_of_output_writing` (optional) |
 | 6 | Write `_modelled_topography` and `_model_elevation_stats.csv` |
 
@@ -122,7 +122,7 @@ Elevations, routing and statistics do not depend on the georeference.
 | `enable_d8_fluvial_erosion` | bool | `true` | Enable D8 stream-power fluvial incision (O'Callaghan & Mark 1984). |
 | `enable_dinf_fluvial_erosion` | bool | `false` | Enable D-infinity stream-power fluvial incision (Tarboton 1997). |
 | `enable_hillslope_transport` | bool | `false` | Enable hillslope sediment transport. |
-| `enable_nonlinear_hillslopes` | bool | `false` | Use nonlinear (Roering 1999) transport within `roering` and `cidre` hillslope models. |
+| `enable_nonlinear_hillslopes` | bool | `false` | Use nonlinear transport (Roering 1999 or Carretier et al. 2016) as set by `hillslope_model`. In a steady-state solve it is read only for `cidre`; `roering` and `linear` set the flag from `hillslope_ss_model`. |
 | `enable_uplift` | bool | `true` | Apply uniform tectonic uplift. |
 
 ---
@@ -355,7 +355,7 @@ outputs are not written.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `hillslope_model` | string | `cidre` | `cellular`: fast conservative soft-critical face transfers with optional nonlocal transport/tracing. `cidre`: graph-routed Carretier transport. `roering_implicit`: Newton backward Euler. `adi`: linear ADI. |
+| `hillslope_model` | string | `auto` | `auto`: `linear_implicit`, or `roering_explicit_fv` when `enable_nonlinear_hillslopes: true`. `linear_implicit`: linear diffusion by Newton backward Euler. `roering_explicit_fv`: the Roering law by fast conservative soft-critical face transfers (integrator `rkl2` by default) with optional nonlocal transport/tracing. `roering_implicit`: the Roering law by Newton backward Euler (always nonlinear). `adi`: linear ADI. `cidre`: graph-routed Carretier transport, linear or nonlinear by `enable_nonlinear_hillslopes`. `linear` and `roering` are explicit solvers retained for testing. |
 | `hillslope_diffusivity` | float | `1e-3` | Hillslope diffusivity κ (m² yr⁻¹). |
 | `critical_hillslope_slope` | float | `0.8` | Critical slope Sc (m/m) for nonlinear hillslope transport. |
 | `channel_mask_fname` | string | `` | Optional raster (in `read_path`) whose cells > 0.5 are fixed-elevation channel pixels for the hillslope Dirichlet set, overriding the drainage-area threshold. Must lie on the model grid or be placed on it by `input_raster_placement` (see *Model grid and input rasters*). Empty = derive channels from drainage area. |
@@ -366,41 +366,46 @@ the kernel is a square, odd number of pixels on a side, and the default value of
 `1` disables smoothing. Filtering is applied to the drainage area used by both
 stream-power incision and area-threshold channel identification.
 
-### `cellular` transport and tracing
+### `roering_explicit_fv` transport and tracing
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `cellular_r_match` | float | `0.85` | Roering/finite-continuation matching slope ratio. |
-| `cellular_cfl_safety` | float | `0.8` | Explicit stability safety factor `(0,1]`. |
-| `cellular_nonlocal_fraction` | float | `0` | Fraction `[0,1]` of near-critical excess flux routed nonlocally. |
-| `cellular_nonlocal_activation_ratio` | float | `0.8` | Slope ratio where nonlocal routing begins. |
-| `cellular_nonlocal_deposition_probability` | float | `0.5` | Geometric deposition probability per cell. |
-| `cellular_nonlocal_max_hops` | int | `4` | Maximum nonlocal distance in cells, at least 2 when enabled. |
-| `enable_cellular_particles` | bool | `false` | Enable sparse Lagrangian superparticles. |
-| `cellular_particle_inverse_density` | int | `100` | Active cells per seeded particle. |
-| `cellular_particle_mixing_depth` | float | `1` | Well-mixed active-layer depth (m). |
-| `cellular_particle_seed` | int | `1` | Deterministic sampling seed. |
-| `cellular_particle_restart_fname` | string | `` | Restart CSV in `read_path`; empty seeds new particles. |
+| `explicit_fv_r_match` | float | `0.99` | Slope ratio below which the explicit finite-volume flux follows Roering exactly; above it, a finite tangent continuation. |
+| `explicit_fv_cfl_safety` | float | `0.9` | Explicit stability safety factor `(0,1]`. |
+| `explicit_fv_integrator` | string | `auto` | Time integrator: `ftcs` (forward Euler, subcycled at its stability limit), `rkl2` (second-order Runge–Kutta–Legendre super-time-stepping with error control), or `auto` (the default: `rkl2`, except `ftcs` where `ftcs` needs at most three substeps, the cost of the smallest `rkl2` superstep, and with nonlocal transport or particle tracing). `rkl2` needs `hillslope_model: roering_explicit_fv` and is refused with nonlocal transport or particle tracing. Measured performance is on the [landscape evolution page](../design_and_algorithms/landscape_evolution_modelling.md). |
+| `explicit_fv_rkl2_error_tolerance_metres` | float | `1e-3` | Largest estimated error of one `rkl2` superstep, at any cell (m). `0` = no error control. |
+| `explicit_fv_rkl2_max_stages` | int | `81` | Most stages in one `rkl2` superstep (at least 3; an even value is lowered by one). |
+| `explicit_fv_nonlocal_fraction` | float | `0` | Fraction `[0,1]` of near-critical excess flux routed nonlocally. |
+| `explicit_fv_nonlocal_activation_ratio` | float | `0.8` | Slope ratio where nonlocal routing begins. |
+| `explicit_fv_nonlocal_deposition_probability` | float | `0.5` | Geometric deposition probability per cell. |
+| `explicit_fv_nonlocal_max_hops` | int | `4` | Maximum nonlocal distance in cells, at least 2 when enabled. |
+| `enable_hillslope_particles` | bool | `false` | Enable sparse Lagrangian superparticles. |
+| `hillslope_particle_inverse_density` | int | `100` | Active cells per seeded particle. |
+| `hillslope_particle_mixing_depth` | float | `1` | Well-mixed active-layer depth (m). |
+| `hillslope_particle_seed` | int | `1` | Deterministic sampling seed. |
+| `hillslope_particle_restart_fname` | string | `` | Restart CSV in `read_path`; empty seeds new particles. |
 
-Tracing writes `<write_fname>_cellular_particles.csv`. Reusing it as a restart preserves the RNG
+Tracing writes `<write_fname>_hillslope_particles.csv`. Reusing it as a restart preserves the RNG
 substep counter, provenance, ages and distances.
 
 ### `roering_implicit` solver knobs
 
-These only apply when `hillslope_model: roering_implicit`.
+These only apply when `hillslope_model: roering_implicit`. The default solve is Newton, which reads only
+`hillslope_implicit_dt_init` from this table. The other knobs apply to the Picard path, which runs when
+`hillslope_force_sor: true` is set or Newton fails.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `hillslope_implicit_time_integrator` | int | `0` | Time integrator: `0` = backward Euler (1st order, robust), `1` = TR-BDF2 (2nd order, L-stable, embedded-error PI step control — use for time-accurate transients). |
-| `hillslope_implicit_error_tolerance_metres` | float | `0` | TR-BDF2 embedded-error tolerance (elevation units) for the PI step controller (`0` = auto = a small fraction of the relief). Only used when `time_integrator = 1`. |
-| `hillslope_implicit_solver_choice` | int | `0` | Linear solver: `0` = SimplicialLDLT (robust, moderate grids), `1` = CG + IncompleteCholesky (scales better on very large grids). |
-| `hillslope_implicit_relaxation_omega` | float | `0.7` | Damped-Picard relaxation factor ω (≤ 1) for the nonlinear iteration. |
-| `hillslope_implicit_picard_tolerance_metres` | float | `1e-4` | Picard convergence tolerance on max\|Δz\| between iterates. |
-| `hillslope_implicit_picard_max_iter` | int | `50` | Maximum Picard iterations per sub-step. |
-| `hillslope_implicit_slope_ratio_cap` | float | `0.99` | Regularised slope-ratio cap r_max (< 1) bounding D_eff near Sc. |
+| `hillslope_implicit_time_integrator` | int | `0` | Time integrator: `0` = backward Euler (1st order, robust), `1` = TR-BDF2 (2nd order, L-stable, embedded-error PI step control — use for time-accurate transients). Picard path only. |
+| `hillslope_implicit_error_tolerance_metres` | float | `0` | TR-BDF2 embedded-error tolerance (elevation units) for the PI step controller (`0` = auto = a small fraction of the relief). Only used when `time_integrator = 1`. Picard path only. |
+| `hillslope_implicit_solver_choice` | int | `0` | Linear solver: `0` = SimplicialLDLT (robust, moderate grids), `1` = CG + IncompleteCholesky (scales better on very large grids). Picard path only: the default Newton solve chooses its own linear solver. |
+| `hillslope_implicit_relaxation_omega` | float | `0.7` | Damped-Picard relaxation factor ω (≤ 1) for the nonlinear iteration (Picard path only). |
+| `hillslope_implicit_picard_tolerance_metres` | float | `1e-4` | Picard convergence tolerance on max\|Δz\| between iterates (Picard path only). |
+| `hillslope_implicit_picard_max_iter` | int | `50` | Maximum Picard iterations per sub-step (Picard path only). |
+| `hillslope_implicit_slope_ratio_cap` | float | `0.99` | Regularised slope-ratio cap r_max (< 1) bounding D_eff near Sc (Picard path only). |
 | `hillslope_implicit_dt_init` | float | `0` | Initial adaptive sub-step (`0` = auto = the LEM timestep). |
-| `hillslope_implicit_dt_min` | float | `0` | Floor on the adaptive sub-step (`0` = auto). |
-| `hillslope_implicit_dt_max` | float | `0` | Cap on the adaptive sub-step (`0` = the LEM timestep). |
+| `hillslope_implicit_dt_min` | float | `0` | Floor on the adaptive sub-step (`0` = auto). Picard path only. |
+| `hillslope_implicit_dt_max` | float | `0` | Cap on the adaptive sub-step (`0` = the LEM timestep). Picard path only. |
 
 ---
 
@@ -408,7 +413,28 @@ These only apply when `hillslope_model: roering_implicit`.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `uplift_rate` | float | `1e-4` | Tectonic uplift rate (m yr⁻¹). Applied uniformly to all valid pixels. |
+| `uplift_rate` | float | `1e-4` | Tectonic uplift rate (m yr⁻¹). Applied uniformly, except to fixed base-level pixels, unless `uplift_rate_fname` is given. |
+| `uplift_rate_fname` | string | — | Optional raster of the uplift rate (m yr⁻¹) at each pixel. |
+
+Uplift is applied at the start of each step, so that it acts during the implicit
+incision. With uplift added after the incision instead, the landscape would stand
+`uplift_rate × timestep` too high above its base level.
+
+**Uplift rasters.** The raster is placed on the model grid by
+`input_raster_placement`, as for `erodibility_fname`. It needs a finite rate on every
+valid DEM pixel. Zero is allowed, and so is subsidence (a negative rate), which gives a
+warning: the fluvial step only erodes, so it does not fill the basins subsidence makes.
+Fixed base-level pixels are never uplifted.
+
+- A forcing history scales the whole raster by its `uplift_rate` divided by the
+  `uplift_rate` parameter, which must then be supplied. A forcing file with no
+  `uplift_rate` column has a rate of 0, so it switches the uplift off.
+- `_model_elevation_stats.csv` gains `uplift_field_min`, `uplift_field_mean` and
+  `uplift_field_max`, the rates applied that step.
+- `stop_at_steady_state` compares the mean erosion rate with the mean uplift rate.
+- `run_steady_state`, `run_hillslope_steady_state`, `run_hillslope_on_loaded_dem` and
+  `snap_initial_surface_to_steady_state: true` assume uniform uplift and are refused. The
+  snap is on by default: if you do not set it, it is switched off and the run says so.
 
 ---
 
@@ -490,10 +516,10 @@ and a patience-1 run would otherwise declare convergence having compared nothing
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `run_hillslope_steady_state` | bool | `false` | Solve hillslope steady-state elevations after fluvial steady-state. Requires `run_steady_state: true` and `incision_threshold_specific_area > 0`. Channel pixels become Dirichlet boundary conditions. |
-| `hillslope_ss_model` | string | `roering` | Hillslope steady-state solver. `linear`: Red-Black SOR solving D·∇²z = −U. `roering`: Red-Black SOR solving the nonlinear Roering (1999) law. `cidre`: pseudo-transient Carretier (2016) iterated to steady state (rebuilds D-inf flow graph each iteration). At steady state the nonlinear Roering and Cidre solvers produce the same elevation field. |
-| `hillslope_ss_tolerance` | float | `1e-4` | Convergence criterion: max|Δz| over hillslope pixels per iteration. |
-| `hillslope_ss_max_iterations` | int | `10000` | Maximum iterations for the hillslope steady-state solver. |
-| `hillslope_sor_omega` | float | `0` | SOR relaxation factor ω (used by `linear` and `roering` solvers). `0` = auto-estimate from grid size (capped at 1.95). Reduce toward 1.3 if the nonlinear solver diverges. |
+| `hillslope_ss_model` | string | `roering` | Hillslope steady-state solver. `linear`: D·∇²z = −U, solved by Newton. `roering`: the nonlinear Roering (1999) law, solved by Newton; the nonlinear flag is set by this name. `cidre`: pseudo-transient Carretier (2016) iterated to steady state (rebuilds D-inf flow graph each iteration); its nonlinear flag comes from `enable_nonlinear_hillslopes`. Red–Black SOR runs instead when `hillslope_force_sor` is true or Newton fails. At steady state the nonlinear Roering and Cidre solvers produce the same elevation field. |
+| `hillslope_ss_tolerance` | float | `1e-4` | Convergence criterion for the SOR solver: max|Δz| over hillslope pixels per iteration. Newton converges on its residual (1e-12 m/yr) and does not read this. |
+| `hillslope_ss_max_iterations` | int | `10000` | Maximum SOR iterations. Newton is limited to the smaller of this value and 50 outer iterations. |
+| `hillslope_sor_omega` | float | `0` | SOR relaxation factor ω, used only when SOR runs. `0` = auto-estimate from grid size (capped at 1.95). Reduce toward 1.3 if the nonlinear SOR solve diverges. |
 
 ### Inside the equilibration cycle
 
@@ -505,13 +531,13 @@ These apply only when `use_landscape_equilibration_cycle` and
 | `hillslope_every_cycle` | bool | `true` | Solve the hillslopes on every cycle, not just the last one. Costs one extra solve per cycle, but it is the only way to show the divide is stable **under re-routing** — with `false` the hillslopes are solved once on the delivered surface, so a divide that would move if the hillslopes were re-solved never gets the chance to. |
 | `channel_hysteresis_factor` | float | `0.5` | Hysteresis on the channel (Dirichlet) set between cycles. A pixel already flagged as channel stays channel until its drainage area falls below `channel_hysteresis_factor × incision_threshold_specific_area`. Stops the Dirichlet set flickering from cycle to cycle. `1.0` disables the hysteresis. |
 
-> **If the nonlinear solver diverges, set `hillslope_sor_omega` manually.** With
-> `hillslope_ss_model: roering` the auto-omega estimate has been observed to
-> diverge at every diffusivity and tolerance tried — running to the iteration cap
-> with a residual of order hundreds of metres, and producing correspondingly
-> meaningless divide diagnostics. `hillslope_sor_omega: 1.3` converges. The
-> auto-estimate is tuned for the linear solver; it is not a safe default for the
-> nonlinear one.
+> **`hillslope_sor_omega` matters only when SOR runs.** The default steady solve is Newton,
+> which does not use it. Under `hillslope_force_sor: true`, or after a Newton failure, the
+> auto-omega estimate was observed to diverge for the nonlinear law with
+> `hillslope_ss_model: roering`, at every diffusivity and tolerance tried. The run then
+> reaches the iteration cap with a residual of order hundreds of metres, and the divide
+> diagnostics are meaningless. `hillslope_sor_omega: 1.3` converged in those runs. The
+> auto-estimate is tuned for the linear solver, so set omega by hand for the nonlinear one.
 
 ---
 
@@ -534,6 +560,24 @@ These apply only when `use_landscape_equilibration_cycle` and
 | `number_of_iterations` | int | `100` | Number of timesteps. Ignored when `stop_at_steady_state` is true. |
 | `stop_at_steady_state` | bool | `false` | Stop when mean erosion rate is within 1 % of uplift rate for 100 consecutive steps, then run 20× that step count more before stopping. |
 | `frequency_of_output_writing` | int | `0` | Write an intermediate raster every N iterations. `0` = write final only. |
+
+!!! warning "A shorter timestep is not always more accurate"
+    Elevations are stored in single precision between steps, so a step that changes
+    elevation by only a few times the spacing between adjacent values (6e-5 m at
+    512–1024 m, doubling at 1024 m and again at 2048 m) is badly rounded. The effect is
+    like a spurious uplift of up to about `3 x spacing / (2 x rate x timestep)` of the
+    imposed rate, where `rate` is uplift plus base-level fall. It biases erosion rates
+    and ridgetop curvature, does not average out over a long run, and gets worse as
+    the timestep is reduced. At 1000 m and 1e-4 m/yr the limit is 0.9% at 100 yr, 9% at
+    10 yr and 92% at 1 yr.
+
+    `lsdtt-lem` prints a warning, with the shortest timestep that avoids it, when
+    this estimate exceeds 1%: at the start, when the uplift rate, base-level fall rate or
+    timestep changes, and as the surface rises (checked every 100 steps). It warns again
+    only if the uplift rate or elevation has made the estimate 1.5 times worse, or it is
+    ten times worse for any reason. The warning does not change the run.
+    The estimate is a worst case, except that the `adi` hillslope model can exceed it.
+    Weigh it against the timestep error, which grows with the timestep.
 
 ### Intermediate diagnostics
 
@@ -707,8 +751,8 @@ write_snap_convergence_csv:                true
 write_divide_step_raster:                  true
 ```
 
-Note `hillslope_sor_omega: 1.3` rather than the `0` auto-estimate — see the
-warning under *Hillslope steady-state*. Leave `enable_dinf_fluvial_erosion` off:
+Note that the default steady solve is Newton, so `hillslope_sor_omega: 1.3` has no effect in
+this example unless `hillslope_force_sor: true` is added (see the warning under *Hillslope steady-state*). Leave `enable_dinf_fluvial_erosion` off:
 combining it with the equilibration cycle is a fatal error, not a fallback.
 
 ### Time-stepping LEM with Cidre hillslope transport
@@ -827,12 +871,15 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 |---|---|---|---|---|---|---|
 | `enable_d8_fluvial_erosion` | `bool` | `true` | `switch` | - | Enable D8 stream-power fluvial incision. | D8 with n=1 always uses closed-form and is therefore very stable. For other n uses Newton-Raphson. |
 | `enable_dinf_fluvial_erosion` | `bool` | `false` | `switch` | - | Enable D-infinity stream-power fluvial incision. | Uses stable closed-form for n=1 only on nodes that have only a single receiver, otherwise uses Newton-Raphson. |
-| `enable_hillslope_transport` | `bool` | `false` | `switch` | - | Enable Cidre hillslope diffusion. | - |
-| `enable_nonlinear_hillslopes` | `bool` | `false` | `switch` | - | Use nonlinear transport (Roering 1999 or Carretier et al. 2016 depending on hillslope_model). | Requires enable_hillslope_transport. |
+| `fluvial_incision_algorithm_choice` | `string` | `implicit` | `param` | `enable_d8_fluvial_erosion` | D8 fluvial incision scheme: implicit or tvd. | implicit: the Braun &amp; Willett (2013) sweep, stable at any timestep but first order, so a knickpoint spreads to about sqrt(dx (1 + C) X) after travelling X, where C is the Courant number of the step (reported per step in _model_elevation_stats.csv). tvd: an explicit flux-limited scheme (after Campforts et al. 2017) in an erodibility-weighted chi coordinate, substepped within the timestep at fluvial_cfl_safety; knickpoints stay a few cells wide. The steady state is the same as implicit's under uniform uplift. Needs D8 routing. |
+| `fluvial_cfl_safety` | `float` | `0.9` | `param` | `fluvial_incision_algorithm_choice` | Courant number of each tvd fluvial substep, in (0, 1]. | Only used when fluvial_incision_algorithm_choice is tvd. Lower values take more substeps. |
+| `fluvial_flux_limiter_algorithm_choice` | `string` | `van_leer` | `param` | `fluvial_incision_algorithm_choice` | Flux limiter of the tvd fluvial scheme: van_leer, minmod, mc, superbee or upwind. | upwind is first order (no limiter). The others are second order where the profile is smooth and differ in how sharp they keep a knickpoint and how far the slope above it overshoots. Only used when fluvial_incision_algorithm_choice is tvd. |
+| `enable_hillslope_transport` | `bool` | `false` | `switch` | - | Enable hillslope transport. | The flux law is chosen by enable_nonlinear_hillslopes and the solver by hillslope_model; by default linear diffusion solved by backward Euler. |
+| `enable_nonlinear_hillslopes` | `bool` | `false` | `switch` | - | Use the nonlinear (Roering et al. 1999) hillslope flux law instead of linear diffusion. | Requires enable_hillslope_transport. With hillslope_model: auto it picks the solver: linear_implicit when false, roering_explicit_fv (rkl2 integrator) when true. It also sets the law for cidre. Models named after a law ignore it: roering_implicit and roering_explicit_fv are always nonlinear, linear_implicit and adi always linear. In a steady-state solve it is read only for cidre; linear and roering set the flag themselves. |
 | `critical_slope_clamp_only` | `bool` | `false` | `switch` | - | With hillslope_ss_model: critical_slope, LOWER cells above the target gradient instead of imposing it everywhere. | The default imposes z = z_receiver + dx*S_c on every hillslope cell, manufacturing a landscape of uniform critical slopes and destroying whatever form the input had. Clamping preserves the input wherever it is already admissible and cuts back only the super-critical parts. Intended for handing an equilibrated LINEAR landscape to a Roering run: linear diffusion has no critical slope, so its steady state routinely carries gradients above S_c where the Roering flux law is singular. NOTE this limits the gradient ALONG THE FLOW PATH, not the full gradient magnitude the flux law uses -- cross-slope can still exceed S_c, so use critical_slope_clamp_fraction to leave headroom. |
 | `critical_slope_clamp_fraction` | `float` | `0` | `param` | - | Multiply S_c by this before clamping. 0 = use S_c unchanged. | Clamping to exactly S_c leaves the Roering flux law at its singularity, where alpha = 1/(1-(S/S_c)^2) diverges. Clamping to 0.9 S_c gives alpha ~ 5, and 0.8 gives alpha ~ 2.8 -- both comfortably solvable. It also leaves headroom for the cross-slope component that the along-flow clamp does not control. |
 | `hillslope_force_sor` | `bool` | `false` | `switch` | - | Force the legacy SOR + Picard steady-state solver instead of Newton. | Steady-state hillslope solves default to Newton, which is faster and more accurate for the linear problem and converges near Sc where Picard limit-cycles. SOR is still used automatically when Newton is unavailable (a build without Eigen) or fails to converge; this switch forces it for comparison or reproduction of an older run. With SOR the nonlinear operator needs hillslope_sor_omega set low (0.3-0.5); the auto value is the LINEAR optimum and diverges. |
-| `hillslope_model` | `string` | `cidre` | `param` | - | Hillslope transport model: cellular, roering_implicit, cidre, or adi. | cellular: conservative soft-critical face transfers with optional bounded nonlocal transport and sparse Lagrangian tracing; permits finite-lived slopes above Sc and is the recommended fast nonlinear transient model. roering_implicit: unconditionally-stable implicit solver for the Roering (1999) nonlinear law. Steady-state runs use Newton; transient runs use backward Euler with adaptive sub-stepping. Channels are Dirichlet sinks from the area threshold or channel_mask_fname; needs a non-empty channel set or the step is skipped. Set enable_nonlinear_hillslopes false for linear diffusion. cidre: Carretier et al. (2016) finite-volume forward sweep using D-inf routing; explicit, so CFL-limited, but stable as slopes approach Sc via slope-restoration. Works with an emergent channel network (incision_threshold_specific_area = 0); since 2026-08-27 roering_implicit does too, for transient runs. adi: Crank-Nicolson implicit linear diffusion using uncoupled ADI sweeps (transient only; steady-state runs use Newton regardless). NOTE: 'linear' and 'roering' select EXPLICIT solvers and are run as asked: they are CFL-limited and less stable than the implicit path, and are retained for testing and for builds without Eigen. They are NOT redirected to roering_implicit -- if you want the implicit solver, ask for it by name. Requires enable_hillslope_transport. |
+| `hillslope_model` | `string` | `auto` | `param` | - | Hillslope transport model: auto, linear_implicit, roering_explicit_fv, roering_implicit, adi, or cidre. | auto: linear_implicit, or roering_explicit_fv when enable_nonlinear_hillslopes is true. linear_implicit: linear diffusion D*grad^2z by backward Euler (Newton, which for a linear law is one solve per step, with the factorisation reused at a fixed timestep). roering_explicit_fv: Roering (1999) nonlinear law by conservative soft-critical face transfers, integrated by explicit_fv_integrator (default auto, which uses rkl2), with optional bounded nonlocal transport and sparse Lagrangian tracing; permits finite-lived slopes above Sc and is the recommended fast nonlinear transient model. roering_implicit: unconditionally-stable implicit solver for the Roering (1999) nonlinear law, always nonlinear. Steady-state runs use Newton; transient runs use backward Euler with adaptive sub-stepping. Channels are Dirichlet sinks from the area threshold or channel_mask_fname. cidre: Carretier et al. (2016) finite-volume forward sweep using D-inf routing; explicit, so CFL-limited, but stable as slopes approach Sc via slope-restoration. Works with an emergent channel network (incision_threshold_specific_area = 0); since 2026-08-27 roering_implicit does too, for transient runs. adi: Crank-Nicolson implicit linear diffusion using uncoupled ADI sweeps (transient only; steady-state runs use Newton regardless). NOTE: 'linear' and 'roering' select EXPLICIT solvers and are run as asked: they are CFL-limited and less stable than the implicit path, and are retained for testing and for builds without Eigen. They are NOT redirected to roering_implicit -- if you want the implicit solver, ask for it by name. Requires enable_hillslope_transport. |
 
 ### Timestep control
 
@@ -850,41 +897,44 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `timestep_min` | `float` | `0` | `param` | - | Floor for the adaptive timestep (yr). 0 = timestep / 100. | - |
 | `timestep_max` | `float` | `0` | `param` | - | Ceiling for the adaptive timestep (yr). 0 = timestep * 100. | - |
 
-### Cellular hillslopes
+### Explicit finite-volume hillslopes
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `cellular_r_match` | `float` | `0.85` | `param` | `hillslope_model` | Slope ratio below which cellular transport exactly follows Roering. | Above this ratio the mobility follows a finite tangent continuation. Only used when hillslope_model is cellular. |
-| `cellular_cfl_safety` | `float` | `0.8` | `param` | `hillslope_model` | Explicit cellular stability safety factor in (0,1]. | Only used when hillslope_model is cellular. |
-| `cellular_nonlocal_fraction` | `float` | `0` | `param` | `hillslope_model` | Fraction [0,1] of near-critical excess flux routed nonlocally. | Zero gives local soft-critical transport. Only used when hillslope_model is cellular. |
-| `cellular_nonlocal_activation_ratio` | `float` | `0.8` | `param` | `cellular_nonlocal_fraction` | Slope ratio at which nonlocal routing begins. | Only used when cellular_nonlocal_fraction is greater than 0. |
-| `cellular_nonlocal_deposition_probability` | `float` | `0.5` | `param` | `cellular_nonlocal_fraction` | Per-cell geometric deposition probability for nonlocal volume. | Only used when cellular_nonlocal_fraction is greater than 0. |
-| `cellular_nonlocal_max_hops` | `int` | `4` | `param` | `cellular_nonlocal_fraction` | Maximum nonlocal travel distance in cells (&gt;=2). | Only used when cellular_nonlocal_fraction is greater than 0. |
+| `explicit_fv_r_match` | `float` | `0.99` | `param` | `hillslope_model` | Slope ratio below which explicit finite-volume transport exactly follows Roering. | Above this ratio the mobility follows a finite tangent continuation. Only used when hillslope_model is roering_explicit_fv. |
+| `explicit_fv_cfl_safety` | `float` | `0.9` | `param` | `hillslope_model` | Stability safety factor in (0,1]. | Only used when hillslope_model is roering_explicit_fv. |
+| `explicit_fv_integrator` | `string` | `auto` | `param` | `hillslope_model` | Time integrator of the explicit finite-volume hillslopes: ftcs, rkl2 or auto. | ftcs: forward Euler, subcycled at its stability limit. rkl2: second-order Runge-Kutta-Legendre super-time-stepping (Meyer et al. 2014) with error control; faster where ftcs would need many substeps (fine grids, slopes near critical_hillslope_slope). auto (default): rkl2, except ftcs when ftcs needs at most three substeps (the same cost as the smallest rkl2 superstep) and with nonlocal transport or particles, where rkl2 is not available. Only used when hillslope_model is roering_explicit_fv. |
+| `explicit_fv_rkl2_error_tolerance_metres` | `float` | `1e-3` | `param` | `explicit_fv_integrator` | Largest estimated error of one rkl2 superstep, at any cell (m). 0 = no error control. | Without it only stability limits the superstep, and a long timestep on rough terrain can be stable and wrong. |
+| `explicit_fv_rkl2_max_stages` | `int` | `81` | `param` | `explicit_fv_integrator` | Most stages in one rkl2 superstep (&gt;= 3; an even number is lowered by one). | - |
+| `explicit_fv_nonlocal_fraction` | `float` | `0` | `param` | `hillslope_model` | Fraction [0,1] of near-critical excess flux routed nonlocally. | Zero gives local soft-critical transport. Only used when hillslope_model is roering_explicit_fv. |
+| `explicit_fv_nonlocal_activation_ratio` | `float` | `0.8` | `param` | `explicit_fv_nonlocal_fraction` | Slope ratio at which nonlocal routing begins. | Only used when explicit_fv_nonlocal_fraction is greater than 0. |
+| `explicit_fv_nonlocal_deposition_probability` | `float` | `0.5` | `param` | `explicit_fv_nonlocal_fraction` | Per-cell geometric deposition probability for nonlocal volume. | Only used when explicit_fv_nonlocal_fraction is greater than 0. |
+| `explicit_fv_nonlocal_max_hops` | `int` | `4` | `param` | `explicit_fv_nonlocal_fraction` | Maximum nonlocal travel distance in cells (&gt;=2). | Only used when explicit_fv_nonlocal_fraction is greater than 0. |
 
-### Cellular particle tracing
-
-| Parameter | Type | Default | Role | Parent | Description | Guidance |
-|---|---|---|---|---|---|---|
-| `enable_cellular_particles` | `bool` | `false` | `switch` | `hillslope_model` | Track sparse Lagrangian sediment superparticles. | Only valid when hillslope_model is cellular. |
-| `cellular_particle_inverse_density` | `int` | `100` | `param` | `enable_cellular_particles` | Active cells represented per seeded superparticle. | 100 is the validated standard; smaller values seed more particles. |
-| `cellular_particle_mixing_depth` | `float` | `1` | `param` | `enable_cellular_particles` | Well-mixed active-layer depth represented by particles (m). | - |
-| `cellular_particle_seed` | `int` | `1` | `param` | `enable_cellular_particles` | Deterministic particle sampling seed. | - |
-| `cellular_particle_restart_fname` | `string` | - | `file` | `enable_cellular_particles` | Particle CSV to restart from, relative to read_path. | Empty seeds a new population. |
-
-### roering_implicit solver knobs (used only when hillslope_model = roering_implicit)
+### Hillslope particle tracing
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `hillslope_implicit_relaxation_omega` | `float` | `0.7` | `param` | - | Damped-Picard relaxation factor omega (0&lt;omega&lt;=1) for roering_implicit. | Values below 1 stabilise the nonlinear iteration near Sc; the controller auto-tunes it down further on divergence. Ignored by other hillslope models. |
-| `hillslope_implicit_picard_tolerance_metres` | `float` | `1e-4` | `param` | - | Convergence tolerance max\|delta_z\| for the Picard iteration (roering_implicit). | - |
-| `hillslope_implicit_picard_max_iter` | `int` | `50` | `param` | - | Maximum Picard iterations per sub-step (roering_implicit). | - |
-| `hillslope_implicit_slope_ratio_cap` | `float` | `0.99` | `param` | - | Regularised slope-ratio cap r_max (&lt;1) bounding D_eff near Sc (roering_implicit). | - |
-| `hillslope_implicit_solver_choice` | `int` | `0` | `param` | - | Linear solver for roering_implicit: 0 = SimplicialLDLT, 1 = CG+IncompleteCholesky. | LDLT is robust for moderate grids; CG+IC scales better on very large grids. |
-| `hillslope_implicit_time_integrator` | `int` | `0` | `param` | - | Time integrator for roering_implicit: 0 = backward Euler, 1 = TR-BDF2 (2nd order). | TR-BDF2 is L-stable and time-accurate with embedded PI error control; use it for time-accurate transients rather than just the approach to steady state. |
-| `hillslope_implicit_error_tolerance_metres` | `float` | `0` | `param` | - | TR-BDF2 embedded-error tolerance (elevation units) for the PI step controller (0 = auto = a small fraction of the relief). Only used when time_integrator = 1. | - |
+| `enable_hillslope_particles` | `bool` | `false` | `switch` | `hillslope_model` | Track sparse Lagrangian sediment superparticles. | Only valid when hillslope_model is roering_explicit_fv. |
+| `hillslope_particle_inverse_density` | `int` | `100` | `param` | `enable_hillslope_particles` | Active cells represented per seeded superparticle. | 100 is the validated standard; smaller values seed more particles. |
+| `hillslope_particle_mixing_depth` | `float` | `1` | `param` | `enable_hillslope_particles` | Well-mixed active-layer depth represented by particles (m). | - |
+| `hillslope_particle_seed` | `int` | `1` | `param` | `enable_hillslope_particles` | Deterministic particle sampling seed. | - |
+| `hillslope_particle_restart_fname` | `string` | - | `file` | `enable_hillslope_particles` | Particle CSV to restart from, relative to read_path. | Empty seeds a new population. |
+
+### backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `hillslope_implicit_relaxation_omega` | `float` | `0.7` | `param` | - | Damped-Picard relaxation factor omega (0&lt;omega&lt;=1) for roering_implicit. Picard path only. | Values below 1 stabilise the nonlinear iteration near Sc; the controller auto-tunes it down further on divergence. Ignored by other hillslope models. |
+| `hillslope_implicit_picard_tolerance_metres` | `float` | `1e-4` | `param` | - | Convergence tolerance max\|delta_z\| for the Picard iteration (roering_implicit). Picard path only. | - |
+| `hillslope_implicit_picard_max_iter` | `int` | `50` | `param` | - | Maximum Picard iterations per sub-step (roering_implicit). Picard path only. | - |
+| `hillslope_implicit_slope_ratio_cap` | `float` | `0.99` | `param` | - | Regularised slope-ratio cap r_max (&lt;1) bounding D_eff near Sc (roering_implicit). Picard path only. | - |
+| `hillslope_implicit_solver_choice` | `int` | `0` | `param` | - | Linear solver for the Picard path of roering_implicit: 0 = SimplicialLDLT, 1 = CG+IncompleteCholesky. | Picard path only. The default Newton solve chooses its own linear solver (SparseLU, switching to BiCGSTAB with ILUT for large systems) and ignores this. LDLT is robust for moderate grids; CG+IC scales better on very large grids. |
+| `hillslope_implicit_time_integrator` | `int` | `0` | `param` | - | Time integrator for roering_implicit: 0 = backward Euler, 1 = TR-BDF2 (2nd order). Picard path only. | TR-BDF2 is L-stable and time-accurate with embedded PI error control; use it for time-accurate transients rather than just the approach to steady state. |
+| `hillslope_implicit_error_tolerance_metres` | `float` | `0` | `param` | - | TR-BDF2 embedded-error tolerance (elevation units) for the PI step controller (0 = auto = a small fraction of the relief). Only used when time_integrator = 1. Picard path only. | - |
 | `hillslope_implicit_dt_init` | `float` | `0` | `param` | - | Initial adaptive sub-step for roering_implicit (0 = auto = the LEM timestep). | - |
-| `hillslope_implicit_dt_min` | `float` | `0` | `param` | - | Floor on the adaptive sub-step for roering_implicit (0 = auto). | - |
-| `hillslope_implicit_dt_max` | `float` | `0` | `param` | - | Cap on the adaptive sub-step for roering_implicit (0 = the LEM timestep). | - |
+| `hillslope_implicit_dt_min` | `float` | `0` | `param` | - | Floor on the adaptive sub-step for roering_implicit (0 = auto). Picard path only; the Newton stepper uses 1e-9 of the step. | - |
+| `hillslope_implicit_dt_max` | `float` | `0` | `param` | - | Cap on the adaptive sub-step for roering_implicit (0 = the LEM timestep). Picard path only; the Newton stepper caps at the LEM timestep. | - |
 | `channel_mask_fname` | `string` | - | `param` | - | Optional raster (in read_path) whose cells &gt; 0.5 are fixed-elevation channel pixels for the hillslope Dirichlet set, overriding the drainage-area threshold. | Must lie on the model grid (rows, cols, cell size, origin and CRS), or be placed on it by input_raster_placement, like erodibility_fname. Empty (default) = derive channels from incision_threshold_specific_area. Useful for prescribed-channel / hillslope-strip runs. |
 | `hold_channel_mask_fixed` | `bool` | `false` | `param` | - | Hold the channel_mask_fname pixels at fixed elevation through every step. | Requires channel_mask_fname. The masked pixels join the open-edge boundary pixels as fixed-elevation cells, so uplift does not lift the channel network away from the hillslopes relaxing toward it. Use for hillslopes-only runs on a frozen network; leave false for coupled runs where the channels must incise. |
 | `write_channel_mask_raster` | `bool` | `false` | `switch` | - | Write the hillslope Dirichlet channel mask (1 = channel). | Output file: &lt;write_fname&gt;_channel_mask.tif for the final topography, plus &lt;write_fname&gt;_model_iteration_&lt;N&gt;_channel_mask.tif at every output frame when frequency_of_output_writing &gt; 0 (the migrating network of an animation). The mask is the one the hillslope step would use: the channel_mask_fname raster when supplied, else the pixels whose D-infinity drainage area reaches incision_threshold_specific_area (or channel_mask_threshold_specific_area). Feed it back in as channel_mask_fname to freeze a fluvially-evolved network for a hillslopes-only run. |
@@ -896,10 +946,11 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `uplift_rate` | `float` | `1e-4` | `param` | - | Tectonic uplift rate (m/yr). | Applied uniformly to all valid pixels. Constant unless overridden by forcing_history_fname. |
+| `uplift_rate` | `float` | `1e-4` | `param` | - | Tectonic uplift rate (m/yr). | Applied uniformly, except to fixed base-level pixels, unless uplift_rate_fname is given. Constant unless overridden by forcing_history_fname. |
 | `baselevel_fall_rate` | `float` | `0` | `param` | - | Rate at which base level falls (m/yr, positive = down). | The fixed-elevation boundary pixels are lowered at this rate instead of being held at their pre-step elevation, so a wave of incision propagates up the channel network. 0 (default) = static base level. Constant unless overridden by forcing_history_fname. |
 | `forcing_history_fname` | `string` | - | `param` | - | Optional CSV (in read_path) making uplift_rate, baselevel_fall_rate, erodibility and hillslope_diffusivity functions of model time. | Columns: time_yr, uplift_rate, baselevel_fall_rate (the latter two optional, default 0; any column order), plus optional erodibility and hillslope_diffusivity, where an absent column or empty cell keeps the parameter-file value. Stepping K or D walks the channelization index; the applied K, D and CI are written to the stats CSV. Applied as a piecewise-constant step function of model time -- the row in force is the last one with time_yr &lt;= t -- so a pulse has sharp on/off edges. Overrides the constant uplift_rate and baselevel_fall_rate parameters for the whole run. Use it to impose a pulse of incision: a window of rapid base-level fall that sends knickpoints up the network, which the hillslopes then respond to. The forcing actually applied at each step is recorded in the uplift_rate / baselevel_fall_rate columns of &lt;write_fname&gt;_model_elevation_stats.csv. |
 | `erodibility` | `float` | `1e-3` | `param` | - | Stream-power erodibility K. Must be &gt; 0. | Scales fluvial incision rate. Units: m^(1-m) yr^-1 with divide_area_by_dx: true (the default; specific area a = A/dx, so K is tied to m and to the cell size: K_specific = K_map * dx^m), or m^(1-2m) yr^-1 with divide_area_by_dx: false (map area). |
+| `uplift_rate_fname` | `string` | - | `param` | `enable_uplift` | Optional raster (in read_path) of the uplift rate (m/yr) per pixel. | Replaces the scalar uplift_rate in the time-stepping model. Every DEM-valid pixel needs a finite rate (nodata inside the domain is refused); zero and negative (subsidence, with a warning) are allowed. Fixed base-level pixels are never uplifted. A forcing-history uplift_rate scales the whole raster by U_forcing / uplift_rate, so uplift_rate must then be supplied. The raster is placed on the model grid by input_raster_placement. Not available with run_steady_state, run_hillslope_steady_state or snap_initial_surface_to_steady_state, which assume uniform uplift. |
 | `erodibility_fname` | `string` | - | `param` | - | Optional raster (in read_path) of ABSOLUTE erodibility K per pixel. | Replaces the scalar erodibility in the fluvial step. Every DEM-valid pixel needs a finite K &gt; 0 (nodata inside the domain is refused). The scalar erodibility stays the reference K: a forcing-history erodibility column scales the whole raster by K_forcing / erodibility. The raster is placed on the model grid by input_raster_placement; it is never resampled inside the LEM. |
 | `erodibility_raster_m_exponent` | `float` | `-1` | `param` | `erodibility_fname` | The m exponent the K raster was calibrated for (&lt; 0 = not stated). | K is tied to m: a stated m different from m_exponent is fatal; an unstated one gives a warning. |
 | `erodibility_raster_n_exponent` | `float` | `-1` | `param` | `erodibility_fname` | The n exponent the K raster was calibrated for (&lt; 0 = not stated). | A stated n different from n_exponent is fatal; an unstated one gives a warning. |
@@ -912,6 +963,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `critical_hillslope_slope` | `float` | `0.8` | `param` | - | Critical slope Sc (m/m) for nonlinear hillslope transport. | - |
 | `incision_threshold_specific_area` | `float` | `0` | `param` | - | A/dx channel threshold in metres when divide_area_by_dx=true; map area A in m^2 when false. 0 = no threshold. | With divide_area_by_dx true (the DEFAULT) the threshold is compared against specific catchment area a = A/dx, a length in metres; with it false, against map area A in m^2. Two consequences worth knowing before choosing a value: (1) under the default, threshold T selects cells with at least T/dx upstream pixels, so the same .param file carried from a 10 m DEM to a 1 m DEM asks for a ten times larger network in pixel terms; (2) a value picked as though it were m^2 is wrong by a factor of dx - on a 10 m grid '1000' means 100 pixels, not the 10 that 1000 m^2 would give. The run header prints the resolved threshold in all three forms. The specific-area convention follows Bonetti et al. (2020) and Litwin et al. (2022) and exists to remove grid dependence from the erosion law; only its documentation was ever wrong. Also defines channel pixels for hillslope coupling. |
 | `drainage_area_moving_average_kernel_size_pixels` | `int` | `1` | `param` | - | Odd-sized square moving-average kernel for drainage area used by D8 or D-infinity stream-power incision and channel thresholding; 1 disables smoothing. | Must be a positive odd number. The filter is applied to drainage area before the threshold and incision calculation, following the convention used by lsdtt-advection-diffusion. |
+| `hillslope_coupling_scheme` | `string` | `auto` | `param` | `enable_hillslope_transport` | How uplift and river incision reach the hillslope step: auto, split or source. | auto (default): source if the hillslope model can take it, otherwise split; if a Newton step fails under auto, that step is taken split with Picard, and a message. split: the rivers cut all at once, then the hillslopes respond to the incised surface. source: the hillslopes start from the surface before the step, and uplift and incision reach every cell as a steady rate through the step; channels and base level move at their rate. Splitting can leave channel banks steeper than critical_hillslope_slope, where the nonlinear flux law has no solution; source avoids that and is more accurate with hillslope_model: roering_explicit_fv. Works with both hillslope_channel_coupling regimes. source needs enable_hillslope_transport, and hillslope_model roering_explicit_fv (without nonlocal transport or particles), roering_implicit or linear_implicit (without hillslope_force_sor). |
 | `hillslope_channel_coupling` | `string` | `auto` | `param` | - | Which channel/hillslope coupling to run: auto, coupled, or channels_as_boundaries. | lsdtt3 contains BOTH standard couplings, and which one you get has until now been an unreported side effect of incision_threshold_specific_area. channels_as_boundaries makes channels FIXED (Dirichlet) nodes for the hillslope solve, so drainage density is an INPUT - the MuddPILE configuration, D8 routing. coupled gives no Dirichlet set: both processes act everywhere and valley spacing, hillslope length and drainage density EMERGE - the DonkModel configuration, which needs D-infinity because D8 on a diverging hillslope manufactures channel heads. These are different experiments, not different settings. 'auto' reproduces the historical inference exactly and only reports it, and is the default because parameter files across this project already depend on the implicit behaviour. NOTE roering_implicit cannot run the coupled regime: it needs a Dirichlet set, so the most robust hillslope solver is the one that cannot do the emergent-drainage-density experiment. |
 | `divide_area_by_dx` | `bool` | `true` | `param` | - | Divide drainage area by cell size to get specific area a = A/dx. | Applies to both fluvial incision and the hillslope coupling threshold, and changes the interpretation of incision_threshold_specific_area from map area in m^2 to specific area in metres. True is the Bonetti et al. (2020) / Litwin et al. (2022) convention (specific area, grid-independent); false is the Perron et al. (2008) total-area convention. The choice also changes the exponent in the landscape Peclet number, so it is not a free setting. |
 | `slope_clamp` | `float` | `1e-5` | `param` | - | Minimum slope used as Newton-Raphson fallback in stream power solver. | - |
@@ -940,13 +992,13 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `run_hillslope_on_loaded_dem` | `bool` | `false` | `switch` | - | Solve hillslopes on the loaded DEM without re-snapping the fluvial field. | Requires read_initial_dem: true, run_hillslope_steady_state: true and incision_threshold_specific_area &gt; 0. Channels at or above the resolved threshold keep the elevations they arrived with and act as Dirichlet boundaries; only hillslope pixels are solved. Use this when the fluvial field is a TRANSIENT that must be preserved -- a step-change landscape carries a migrating knickpoint, and run_steady_state would snap the channels to a single ksn and erase it. Exits after writing &lt;write_fname&gt;_hillslope_on_loaded_dem. |
-| `run_hillslope_steady_state` | `bool` | `false` | `switch` | - | Solve for hillslope steady-state elevations after fluvial steady-state. | Solver is selected by hillslope_ss_model: linear, roering, or cidre. Requires run_steady_state: true and incision_threshold_specific_area &gt; 0. Channel pixels at or above the resolved threshold become Dirichlet BCs. |
-| `hillslope_ss_tolerance` | `float` | `1e-4` | `param` | `run_hillslope_steady_state` | Convergence criterion for hillslope steady-state: max\|delta_z\| over hillslope pixels. | - |
-| `hillslope_ss_max_iterations` | `int` | `10000` | `param` | `run_hillslope_steady_state` | Maximum SOR iterations for hillslope steady-state solver. | - |
-| `hillslope_ss_model` | `string` | `roering` | `param` | `run_hillslope_steady_state` | Hillslope steady-state solver: linear, roering, cidre, or critical_slope. | linear: Red-Black SOR solving D*grad^2z = -U (standard Laplacian diffusion). roering: Red-Black SOR solving D*grad*[gradz/(1-(\|gradz\|/Sc)^2)] = -U (nonlinear). Both SOR solvers converge in O(N) iterations with auto-tuned omega. critical_slope: imposes Sc by upslope integration from the channels -- not an elliptic solve, so it never finds a divide position, it inherits one; only available with run_hillslope_on_loaded_dem. cidre: pseudo-transient Cidre (Carretier 2016) iterated until steady state. Rebuilds the D-inf flow graph each iteration (Picard update of routing directions). The nonlinear flag for cidre is taken from enable_nonlinear_hillslopes. At steady state the nonlinear Cidre and Roering solvers produce the same elevation field (Carretier et al. 2016 Sec3.3). |
+| `run_hillslope_steady_state` | `bool` | `false` | `switch` | - | Solve for hillslope steady-state elevations after fluvial steady-state. | Solver is selected by hillslope_ss_model. Newton is the default solve; SOR is used when hillslope_force_sor is true or Newton fails. Requires run_steady_state: true and incision_threshold_specific_area &gt; 0. Channel pixels at or above the resolved threshold become Dirichlet BCs. |
+| `hillslope_ss_tolerance` | `float` | `1e-4` | `param` | `run_hillslope_steady_state` | Convergence criterion for hillslope steady-state: max\|delta_z\| over hillslope pixels. | Used by the SOR solver only. Newton converges on its residual (1e-12 m/yr, not settable here). |
+| `hillslope_ss_max_iterations` | `int` | `10000` | `param` | `run_hillslope_steady_state` | Maximum iterations for the hillslope steady-state solver. | SOR sweeps. Newton is limited to the smaller of this value and 50 outer iterations. |
+| `hillslope_ss_model` | `string` | `roering` | `param` | `run_hillslope_steady_state` | Hillslope steady-state solver: linear, roering, cidre, or critical_slope. | linear: D*grad^2z = -U (standard Laplacian diffusion), solved by Newton. roering: D*grad*[gradz/(1-(\|gradz\|/Sc)^2)] = -U (nonlinear), solved by Newton. linear and roering set the nonlinear flag themselves; enable_nonlinear_hillslopes is read only for cidre. Red-Black SOR is used instead when hillslope_force_sor is true or Newton fails, and then hillslope_sor_omega applies. critical_slope: imposes Sc by upslope integration from the channels -- not an elliptic solve, so it never finds a divide position, it inherits one; only available with run_hillslope_on_loaded_dem. cidre: pseudo-transient Cidre (Carretier 2016) iterated until steady state. Rebuilds the D-inf flow graph each iteration (Picard update of routing directions). The nonlinear flag for cidre is taken from enable_nonlinear_hillslopes. At steady state the nonlinear Cidre and Roering solvers produce the same elevation field (Carretier et al. 2016 Sec3.3). |
 | `hillslope_every_cycle` | `bool` | `true` | `param` | `run_hillslope_steady_state` | Solve the hillslopes on every equilibration cycle, not just the last one. | Only used when use_landscape_equilibration_cycle and run_hillslope_steady_state are both true. Solving every cycle costs one extra solve per cycle but is the only way to show the divide is stable under re-routing; false solves once on the delivered surface. |
 | `channel_hysteresis_factor` | `float` | `0.5` | `param` | `run_hillslope_steady_state` | Hysteresis on the channel (Dirichlet) set between equilibration cycles. | A pixel already flagged as channel stays channel until its drainage area falls below channel_hysteresis_factor * incision_threshold_specific_area. Stops the Dirichlet set flickering from cycle to cycle. 1.0 disables the hysteresis. |
-| `hillslope_sor_omega` | `float` | `0` | `param` | `run_hillslope_steady_state` | SOR relaxation factor omega for hillslope steady-state (0 = auto). | Values in (1, 2) accelerate convergence. 0 = auto-estimate from grid size (capped at 1.95). Typical manual values: 1.5 (safe) to 1.9 (fast). Reduce toward 1.3 if the nonlinear solver diverges. |
+| `hillslope_sor_omega` | `float` | `0` | `param` | `run_hillslope_steady_state` | SOR relaxation factor omega for hillslope steady-state (0 = auto). Used only when SOR runs. | Values in (1, 2) accelerate convergence. 0 = auto-estimate from grid size (capped at 1.95). Typical manual values: 1.5 (safe) to 1.9 (fast). Reduce toward 1.3 if the nonlinear solver diverges. |
 
 ### Hillshade output (steady-state runs only)
 
@@ -973,6 +1025,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 |---|---|---|---|---|---|---|
 | `timestep` | `float` | `100` | `param` | - | Model timestep (yr). | Stability depends on erodibility, resolution and slope. |
 | `number_of_iterations` | `int` | `100` | `param` | - | Number of timesteps to run. | Ignored when stop_at_steady_state is true. |
+| `snap_hillslope_slope_fraction` | `float` | `0.8` | `param` | `snap_initial_surface_to_steady_state` | After the snap, rebuild hillslope cells up from the channels at this fraction of critical_hillslope_slope. 0 keeps the fluvial snap on hillslope cells. | Used when snap_initial_surface_to_steady_state is true, hillslope transport is on and channels are boundaries (incision_threshold_specific_area &gt; 0 or channel_mask_fname). The fluvial snap gives every cell the channel profile, so cells with small drainage areas start far steeper than critical_hillslope_slope (a median gradient of 18 was measured on a 3 m grid) and the first steps are spent collapsing them. Building the hillslopes as the lower envelope of cones of this gradient standing on the snapped channels (and the fixed boundary) starts much closer to the coupled steady state, with no gradient above it anywhere. Must be in [0, 1). |
 | `snap_initial_surface_to_steady_state` | `bool` | `true` | `switch` | - | Before time-stepping, snap the initial surface to the analytical fluvial steady state (chi-based, K-mode). | A near-flat start cannot reach steady state sooner than R/U, the time uplift needs to build the final relief R, so a run from noise spends at least that long just gaining height (0.8 Myr for 165 m at 0.2 mm/yr, and ~3 Myr in practice). The snap sets z = baselevel + (U/K)^(1/n) chi on the pit-filled initial surface, routed with the same flow method as the fluvial step (D-infinity when enable_dinf_fluvial_erosion, else D8), so time-stepping starts from the right relief and only has to equilibrate hillslopes and divides. Uses uplift_rate, erodibility, m_exponent, n_exponent, baselevel_elevation and divide_area_by_dx; with a forcing history the uplift rate at t = 0 is used. Skipped, with a message, when no fluvial process is enabled or the uplift rate is not positive. Set false to keep the initial surface as given -- REQUIRED for a transient experiment on a loaded DEM, whose topography this replaces. |
 | `stop_at_steady_state` | `bool` | `false` | `param` | - | Stop when mean erosion rate is within 1% of uplift rate for 100 consecutive steps. | After detection, runs 20x that step count more before stopping. |
 

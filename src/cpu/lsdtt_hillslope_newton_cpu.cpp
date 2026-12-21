@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #ifdef _OPENMP
@@ -190,27 +191,35 @@ int dalpha_dz(const lsdtt_hillslope_stencil<double>& st,
 #endif // LSDTT_HAS_EIGEN
 
 
+#ifdef LSDTT_HAS_EIGEN
+namespace
+{
+
 // -----------------------------------------------------------------------------
-// compute_hillslope_newton
+// newton_solve -- the Newton core, on double fields.
+//
+// z_guess  initial iterate (double, full grid). nullptr means "dem's values".
+//          Dirichlet cells take their value from here as well, so a caller that
+//          passes it must carry the same Dirichlet values as dem.
+// zn_in    z^n for a transient step, full grid. Empty means "the initial iterate".
+// z_final  when non-null, receives the converged field in double.
+//
+// The public compute_hillslope_newton takes and returns float rasters. The
+// transient driver below calls this directly so that z^n is never rounded to
+// float between sub-steps: rounding there drops any per-step change smaller than
+// half a float ULP of the elevation, and the field stagnates (measured on Perron
+// P1: the error grew as dt was refined below ~20 yr).
 // -----------------------------------------------------------------------------
-lsdtt_hillslope_newton_result compute_hillslope_newton(
-    const lsdtt_raster_cpu&               dem,
-    const std::vector<std::uint8_t>&      is_channel,
-    const lsdtt_hillslope_newton_options& opts,
-    const std::vector<float>&             z_old,
-    lsdtt_hillslope_newton_workspace*     ws)
+lsdtt_hillslope_newton_result newton_solve(
+    const lsdtt_raster_cpu&                  dem,
+    const std::vector<double>*               z_guess,
+    const std::vector<std::uint8_t>&         is_channel,
+    const lsdtt_hillslope_newton_options&    opts,
+    const std::vector<double>&               zn_in,
+    lsdtt_hillslope_newton_workspace::impl*  wsp,
+    std::vector<double>*                     z_final)
 {
     lsdtt_hillslope_newton_result result;
-
-#ifndef LSDTT_HAS_EIGEN
-    (void)is_channel; (void)opts; (void)z_old; (void)ws;
-    result.elevation = dem;
-    result.had_eigen = false;
-    result.converged = false;
-    result.message   = "compute_hillslope_newton requires Eigen; lsdtt3 was built "
-                       "without it (-DLSDTT_EIGEN=OFF). No solve was performed.";
-    return result;
-#else
 
     // opts.n_threads is not used here: nothing in the Newton solve runs an
     // OpenMP loop (Eigen's SparseLU, IncompleteLUT and column-major BiCGSTAB are
@@ -236,13 +245,15 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
     // Working field in double, as for the SOR solver: the residual is a small
     // quantity measured on a large field.
     const std::vector<float>& z_in = dem.get_data();
-    std::vector<double> z(z_in.begin(), z_in.end());
+    std::vector<double> z;
+    if (z_guess && z_guess->size() == z_in.size()) z = *z_guess;
+    else                                           z.assign(z_in.begin(), z_in.end());
 
     std::vector<double> zn;
     if (inv_dt > 0.0)
     {
-        if (!z_old.empty()) zn.assign(z_old.begin(), z_old.end());
-        else                zn = z;      // no z^n supplied: treat the input as z^n
+        if (zn_in.size() == z.size()) zn = zn_in;
+        else                          zn = z;   // no z^n supplied: treat the input as z^n
     }
 
     // -------------------------------------------------------------------------
@@ -274,6 +285,7 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
         result.converged = true;
         result.message   = "no hillslope degrees of freedom (all cells are masked, "
                            "channels, or Dirichlet edges); field returned unchanged";
+        if (z_final) *z_final = z;
         return result;
     }
 
@@ -307,8 +319,10 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
         return norm;
     };
 
-    // Largest |grad z|/Sc over the DOFs -- both a diagnostic and the line-search
-    // feasibility test.
+    // Largest |grad z|/Sc over the FACES of the DOFs -- both a diagnostic and the
+    // line-search feasibility test. It must be the slope the flux uses. A cell-centred
+    // slope can exceed Sc while every face is below it (beside a staircase boundary,
+    // for example), and testing that rejects valid steps at any dt.
     auto max_ratio = [&](const std::vector<double>& zz) -> double
     {
         lsdtt_hillslope_stencil<double> st(dom, zz.data(), h);
@@ -317,9 +331,19 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
         {
             const int r = rc_of_dof[static_cast<std::size_t>(2 * d)];
             const int c = rc_of_dof[static_cast<std::size_t>(2 * d) + 1];
-            const double sx = st.slope_x(r, c);
-            const double sy = st.slope_y(r, c);
-            m = std::max(m, std::sqrt(sx * sx + sy * sy) / Sc);
+            const double sxc = st.slope_x(r, c);
+            const double syc = st.slope_y(r, c);
+            for (int dir = 0; dir < 4; ++dir)
+            {
+                int nbr = 0, nbc = 0;
+                dom.neighbour(r, c, grid::d4_nesw_row[dir], grid::d4_nesw_col[dir],
+                              nbr, nbc);
+                const double s_n = (st.at(nbr, nbc) - st.at(r, c)) / h;
+                const double s_t = (dir == 0 || dir == 2)
+                    ? 0.5 * (sxc + st.slope_x(nbr, nbc))
+                    : 0.5 * (syc + st.slope_y(nbr, nbc));
+                m = std::max(m, std::sqrt(s_n * s_n + s_t * s_t) / Sc);
+            }
         }
         return m;
     };
@@ -339,8 +363,6 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
           + static_cast<std::uint64_t>(rc_of_dof[static_cast<std::size_t>(2 * d) + 1]);
         dof_hash = (dof_hash ^ v) * 1099511628211ull;
     }
-
-    lsdtt_hillslope_newton_workspace::impl* wsp = ws ? ws->p_.get() : nullptr;
 
     bool cache_ok = false;
     if (wsp)
@@ -486,10 +508,12 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
         // direct path stays worthwhile far past the one-off threshold, and AUTO
         // raises it (4x) when the cache can actually be used.
         const bool cache_will_amortise = (wsp != nullptr) && !opts.nonlinear;
-        const long int direct_limit =
-            opts.direct_solve_max_unknowns * (cache_will_amortise ? 4 : 1);
+        const long int direct_limit = (opts.nonlinear && inv_dt > 0.0)
+            ? std::min(opts.direct_solve_max_unknowns,
+                       opts.direct_solve_max_unknowns_transient)
+            : opts.direct_solve_max_unknowns * (cache_will_amortise ? 4 : 1);
 
-        const bool use_iterative =
+        bool use_iterative =
             (opts.solver_choice == 1) ||
             (opts.solver_choice < 0 &&
              static_cast<long int>(n_dof) > direct_limit);
@@ -506,8 +530,16 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
                 if (solver.info() != Eigen::Success) solve_ok = false;
             }
             if (wsp) ++wsp->n_solves;
+
+            // AUTO chose the iterative solver, so AUTO may choose again.
+            if (!solve_ok && opts.solver_choice < 0)
+            {
+                use_iterative = false;
+                solve_ok      = true;
+            }
         }
-        else
+
+        if (!use_iterative)
         {
             // The sparsity PATTERN is fixed for a given mask / BC set, so the
             // symbolic analysis is hoisted whenever the key matches -- true for the
@@ -628,7 +660,7 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
             result.message = "line search failed to reduce the residual at Newton "
                              "iteration " + std::to_string(it)
                            + "; the field is likely at or beyond Sc. Fall back to "
-                             "damped Picard, or reduce dt.";
+                             "Picard, or reduce dt.";
             break;
         }
 
@@ -670,8 +702,38 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
     std::vector<float> z_out(z.begin(), z.end());
     result.elevation = lsdtt_raster_cpu(std::move(z_out),
                                         std::vector<std::uint8_t>(mask), meta);
+    if (z_final) *z_final = std::move(z);
     return result;
+}
+
+} // namespace
 #endif // LSDTT_HAS_EIGEN
+
+
+// -----------------------------------------------------------------------------
+// compute_hillslope_newton
+// -----------------------------------------------------------------------------
+lsdtt_hillslope_newton_result compute_hillslope_newton(
+    const lsdtt_raster_cpu&               dem,
+    const std::vector<std::uint8_t>&      is_channel,
+    const lsdtt_hillslope_newton_options& opts,
+    const std::vector<float>&             z_old,
+    lsdtt_hillslope_newton_workspace*     ws)
+{
+#ifndef LSDTT_HAS_EIGEN
+    (void)is_channel; (void)opts; (void)z_old; (void)ws;
+    lsdtt_hillslope_newton_result result;
+    result.elevation = dem;
+    result.had_eigen = false;
+    result.converged = false;
+    result.message   = "compute_hillslope_newton requires Eigen; lsdtt3 was built "
+                       "without it (-DLSDTT_EIGEN=OFF). No solve was performed.";
+    return result;
+#else
+    const std::vector<double> zn(z_old.begin(), z_old.end());
+    return newton_solve(dem, nullptr, is_channel, opts, zn,
+                        ws ? ws->p_.get() : nullptr, nullptr);
+#endif
 }
 
 
@@ -705,6 +767,17 @@ lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
         return result;
     }
 
+#ifndef LSDTT_HAS_EIGEN
+    (void)is_channel; (void)opts; (void)ws;
+    result.had_eigen = false;
+    result.converged = false;
+    result.message   = "compute_hillslope_newton_transient requires Eigen; lsdtt3 "
+                       "was built without it (-DLSDTT_EIGEN=OFF). No solve was "
+                       "performed.";
+    return result;
+#else
+    result.had_eigen = true;
+
     const double total = static_cast<double>(dt_total);
 
     double dt = (opts.dt_init > 0.0f) ? static_cast<double>(opts.dt_init) : total;
@@ -713,37 +786,90 @@ lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
     const double dt_max = (opts.dt_max > 0.0f) ? static_cast<double>(opts.dt_max)
                                                : total;
     dt = std::min(dt, dt_max);
+    const double dz_target = static_cast<double>(opts.dz_target);   // 0 disables
 
     // z^n for the first sub-step is the input field. Dirichlet cells (channels and
     // 'o' edges) keep their dem value throughout -- already at t^{n+1} by contract.
-    std::vector<float> zn = dem.get_data();
-    lsdtt_raster_cpu   current = dem;
+    //
+    // The field is carried in DOUBLE across sub-steps and rounded to float once, at
+    // the end. Rounding z^n every sub-step loses any change below half a float ULP
+    // of the elevation (~4e-6 m at 90 m), so many small sub-steps stagnate short of
+    // the true trajectory and the error grows as dt is refined.
+    const std::vector<float>& z0 = dem.get_data();
+    std::vector<double> zn(z0.begin(), z0.end());
+    std::vector<double> z_new;
+
+    const std::vector<double>& rate = opts.source_rate;
+    std::vector<std::uint8_t> is_fixed;         // used only with a source rate
+    std::vector<double>       z_guess, zn_shifted;
+    if (!rate.empty())
+    {
+        if (rate.size() != zn.size())
+            throw std::invalid_argument(
+                "compute_hillslope_newton_transient: source_rate size mismatch");
+        const lsdtt_raster_meta& m = dem.get_meta();
+        const lsdtt_hillslope_domain dom = lsdtt_hillslope_domain::make(
+            m.n_rows, m.n_cols, opts.newton.boundary_conditions, dem.get_mask());
+        is_fixed.assign(zn.size(), 0u);
+        for (int r = 0; r < m.n_rows; ++r)
+            for (int c = 0; c < m.n_cols; ++c)
+            {
+                const std::size_t i = dom.index(r, c);
+                if (!dem.get_mask()[i]) continue;
+                if (!std::isfinite(rate[i]))
+                    throw std::invalid_argument(
+                        "compute_hillslope_newton_transient: source_rate must be finite");
+                is_fixed[i] = (i < is_channel.size() && is_channel[i])
+                              || dom.is_dirichlet_edge(r, c);
+            }
+    }
+
+    lsdtt_hillslope_newton_workspace::impl* wsp = ws ? ws->p_.get() : nullptr;
+    const std::vector<std::uint8_t>& mask = dem.get_mask();
 
     double remaining = total;
     result.converged = true;
 
     while (remaining > 0.0)
     {
-        const double step = std::min(dt, remaining);
+        // A remainder within 0.1% of the step is absorbed into it. Otherwise a
+        // float dt that does not divide dt_total exactly leaves a sliver sub-step
+        // whose 1/dt pushes the residual's rounding floor (~eps*z/dt) above
+        // residual_tol, and Newton fails on a step that carries no information.
+        const double step = (remaining <= dt * (1.0 + 1e-3)) ? remaining : dt;
 
         lsdtt_hillslope_newton_options nopts = opts.newton;
         nopts.inv_dt = 1.0 / step;
 
-        const lsdtt_hillslope_newton_result r =
-            compute_hillslope_newton(current, is_channel, nopts, zn, ws);
-
-        result.had_eigen = r.had_eigen;
-        if (!r.had_eigen)
+        // With a source rate, backward Euler is the same solve from a shifted z^n.
+        // Only the fixed cells of the initial iterate move: shifting the rest would
+        // start the solve from the (possibly super-critical) incised surface.
+        if (!rate.empty())
         {
-            result.converged = false;
-            result.message   = r.message;
-            return result;
+            z_guess    = zn;
+            zn_shifted = zn;
+            for (std::size_t i = 0; i < zn.size(); ++i)
+            {
+                if (!mask[i]) continue;
+                zn_shifted[i] += step * rate[i];
+                if (is_fixed[i]) z_guess[i] = zn_shifted[i];
+            }
         }
+
+        const lsdtt_hillslope_newton_result r = rate.empty()
+            ? newton_solve(dem, &zn, is_channel, nopts, zn, wsp, &z_new)
+            : newton_solve(dem, &z_guess, is_channel, nopts, zn_shifted, wsp, &z_new);
 
         result.total_newton_iters += r.n_iterations;
 
-        const bool dz_ok = (opts.dz_target <= 0.0f) ||
-                           (r.final_max_dz <= static_cast<double>(opts.dz_target));
+        // Change over the sub-step, |z^{n+1} - z^n|, on valid cells. This -- not
+        // the last Newton correction (r.final_max_dz) -- is what the accuracy gate
+        // is about.
+        double step_dz = 0.0;
+        for (std::size_t i = 0; i < zn.size(); ++i)
+            if (mask[i]) step_dz = std::max(step_dz, std::fabs(z_new[i] - zn[i]));
+
+        const bool dz_ok = (dz_target <= 0.0) || (step_dz <= dz_target);
 
         if (!r.converged || !dz_ok)
         {
@@ -751,6 +877,7 @@ lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
             // a rejection means the NONLINEAR solve was too hard at this size, or
             // the step moved the field further than the accuracy gate allows.
             ++result.n_rejected_substeps;
+            if (r.converged) ++result.n_rejected_dz;
 
             if (result.n_rejected_substeps > opts.max_rejects || step <= dt_min)
             {
@@ -766,25 +893,35 @@ lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
         }
 
         // Accepted.
-        current   = r.elevation;
-        zn        = current.get_data();
+        zn.swap(z_new);
         remaining -= step;
 
         ++result.n_substeps;
         result.final_dt        = step;
+        result.min_dt          = (result.n_substeps == 1) ? step
+                                                         : std::min(result.min_dt, step);
+        result.max_dt          = std::max(result.max_dt, step);
+        result.max_step_dz     = std::max(result.max_step_dz, step_dz);
         result.max_slope_ratio = r.max_slope_ratio;
         if (r.limiter_active) result.limiter_active = true;
 
-        if (r.n_iterations <= opts.iters_lo)
+        // Grow only when the step was easy for Newton AND, with the gate on, moved
+        // the field by at most half the target -- the rule the Picard transient
+        // uses, so a 1.7x growth cannot immediately trip the gate.
+        const bool dz_room = (dz_target <= 0.0) || (step_dz <= 0.5 * dz_target);
+        if (r.n_iterations <= opts.iters_lo && dz_room)
             dt = std::min(dt_max, step * static_cast<double>(opts.grow_factor));
         else if (r.n_iterations >= opts.iters_hi)
             dt = std::max(dt_min, step * static_cast<double>(opts.shrink_factor));
     }
 
-    result.elevation = current;
+    std::vector<float> z_out(zn.begin(), zn.end());
+    result.elevation = lsdtt_raster_cpu(std::move(z_out),
+                                        std::vector<std::uint8_t>(mask), dem.get_meta());
     if (result.converged && result.message.empty())
         result.message = "converged";
     return result;
+#endif // LSDTT_HAS_EIGEN
 }
 
 

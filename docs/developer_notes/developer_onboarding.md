@@ -91,6 +91,16 @@ A new `cli/lsdtt-foo.cpp` must be registered in up to three places:
    bundles. The `core` profile requires at least one CTest test that runs the
    CLI. `qgis` is for CLIs wired into the QGIS plugin.
 
+**Experimental CLIs held out.** A CLI whose algorithms are still changing can
+skip step 2 (the wheel): list it in `tools/experimental_clis.txt` with a
+reason, the date and who approved it. `unit_wheel_cli_inventory` then requires
+that it is **not** in any wheel location, and `unit_cli_reference_is_current`
+requires that its `k_status` is `"experimental"`. Both fail if an entry names
+no CLI. A reference page is optional for such a CLI; if it has one, its
+generated parameter section is checked like any other. It still needs step 1,
+a CTest test, and the parameter conventions. To release it, delete its line,
+then do step 2 and write its reference page if it has none.
+
 Then re-run `cmake`, because `unit_cli_parameter_conventions` refuses to run if
 any `cli/` source has no binary. Also add its reference page under
 `docs/cli_reference/`, with the generated-parameters markers, and run

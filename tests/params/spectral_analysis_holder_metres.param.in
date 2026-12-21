@@ -1,0 +1,18 @@
+# Hölder exponent and hypsometry in lsdtt-spectral-analysis with the window
+# radii in metres (decision A10'), on the stream-burning fixture DEM (200 x 200
+# at 30 m, no nodata). 60 to 600 m at 30 m gives round(2 x 10^(k/7)) =
+# 2,3,4,5,7,10,14,20 pixels. Alpha needs the 4 smallest scales (radius <= 5)
+# inside the grid: (200 - 10)^2 = 36100 cells; all 8 scales (radius 20):
+# (200 - 40)^2 = 25600.
+read_path: __READ_PATH__
+read_fname: sb_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: holderm
+
+write_output_format: gtiff
+n_threads: 1
+run_holder_exponent: true
+run_holder_hypsometry: true
+run_spectral_analysis: false
+holder_min_window_radius_metres: 60
+holder_max_window_radius_metres: 600

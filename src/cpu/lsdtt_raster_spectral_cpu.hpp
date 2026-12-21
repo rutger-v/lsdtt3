@@ -16,6 +16,9 @@
 //   full_spectral_analysis            - Perron et al. (2008) spectral analysis
 //   find_significant_frequencies_2d   - significant 2D cells with bearings
 //   spectral_align_bin_trace          - match per-bin traces between bin grids
+//   spectral_hurst_from_beta, spectral_fractal_dimension_from_beta
+//                                     - H and D_f of a self-affine surface
+//   fit_spectral_slope_in_wavelength_band - spectral slope over a wavelength band
 //   detect_directional_periodicity
 //
 // The method of full_spectral_analysis is described in
@@ -42,6 +45,8 @@
 
 #include "lsdtt_raster_cpu.hpp"
 
+#include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace lsdtt
@@ -197,6 +202,30 @@ struct lsdtt_spectral_analysis_options
 };
 
 // -----------------------------------------------------------------------------
+// spectral_sub_rollover_beta_source
+//
+// Where lsdtt_spectral_analysis_result::sub_rollover_beta came from. That
+// value is the exponent the background surfaces are synthesised with, and
+// full_spectral_analysis falls back when the sub-rollover fit is unusable:
+//   sub_rollover_fit  - the fit from bin 2 (bin 0 when the rollover bin is
+//                       <= 2) to the rollover bin, finite and > 0
+//   rollover_beta     - that fit was missing, non-finite or <= 0, so the
+//                       rollover beta was used (finite and > 0)
+//   default_value     - neither was usable, so beta = 2 was used
+// Only the first is a measured sub-rollover slope.
+// -----------------------------------------------------------------------------
+enum class spectral_sub_rollover_beta_source
+{
+    sub_rollover_fit,
+    rollover_beta,
+    default_value
+};
+
+// "sub_rollover_fit", "rollover_beta" or "default_value".
+const char* spectral_sub_rollover_beta_source_name(
+    spectral_sub_rollover_beta_source source);
+
+// -----------------------------------------------------------------------------
 // lsdtt_spectral_analysis_result
 //
 // Full spectral-analysis product.
@@ -257,6 +286,10 @@ struct lsdtt_spectral_analysis_result
     double rollover_frequency = 0.0;
     double rollover_beta = 0.0;
     double sub_rollover_beta = 0.0;
+    // Whether sub_rollover_beta is the measured sub-rollover fit or one of
+    // the fallbacks (see spectral_sub_rollover_beta_source).
+    spectral_sub_rollover_beta_source sub_rollover_beta_source =
+        spectral_sub_rollover_beta_source::sub_rollover_fit;
 
     lsdtt_spectral_binned_result binned;
 };
@@ -373,6 +406,108 @@ std::vector<double> spectral_align_bin_trace(
     const std::vector<double>& source_values,
     const std::vector<double>& target_frequency,
     double                     log_bin_width
+);
+
+// -----------------------------------------------------------------------------
+// spectral_hurst_from_beta / spectral_fractal_dimension_from_beta
+//
+// Hurst exponent H and fractal dimension D_f of a surface from the exponent
+// beta of its radially averaged 2D power spectrum, PSD ~ f^-beta:
+//
+//   H   = (beta - 2) / 2
+//   D_f = 3 - H            (= (8 - beta) / 2)
+//
+// For a self-affine (fractional Brownian) surface the 2D spectrum falls as
+// |f|^-(2H + 2), which these invert. They hold only for such a surface,
+// 2 < beta < 4 (0 < H < 1, 2 < D_f < 3). Nothing is clamped: a beta outside
+// that range gives an H outside (0, 1) and a D_f outside (2, 3), reported as
+// computed, which says the spectrum is not that of a self-affine surface over
+// the fitted range. NaN in gives NaN out.
+// -----------------------------------------------------------------------------
+inline double spectral_hurst_from_beta(double beta)
+{
+    return (beta - 2.0) / 2.0;
+}
+
+inline double spectral_fractal_dimension_from_beta(double beta)
+{
+    return 3.0 - spectral_hurst_from_beta(beta);
+}
+
+// -----------------------------------------------------------------------------
+// lsdtt_spectral_band_fit_result
+//
+// Spectral slope fitted over a wavelength band (fit_spectral_slope_in_wavelength_band).
+//
+//   min_wavelength_metres, max_wavelength_metres - the band requested, m
+//   n_bins                     - log-binned spectrum bins inside the band
+//   min_frequency_used, max_frequency_used       - frequency range of those
+//                                bins, cycles/m (NaN when n_bins == 0)
+//   min_wavelength_used, max_wavelength_used     - their wavelength range, m
+//                                (NaN when n_bins == 0)
+//   beta                       - -(slope of log10 PSD against log10 f)
+//   beta_standard_error        - standard error of that slope (0 on an exact fit)
+//   r_squared                  - R^2 of the fit
+//   hurst_exponent, fractal_dimension - from beta
+//                                (spectral_hurst_from_beta / ..._fractal_dimension_...)
+// beta and everything derived from it are NaN when n_bins < 3
+// (k_spectral_band_fit_min_bins).
+// -----------------------------------------------------------------------------
+constexpr std::size_t k_spectral_band_fit_min_bins = 3;
+
+struct lsdtt_spectral_band_fit_result
+{
+    double      min_wavelength_metres = 0.0;
+    double      max_wavelength_metres = 0.0;
+    std::size_t n_bins = 0;
+    double min_frequency_used  = std::numeric_limits<double>::quiet_NaN();
+    double max_frequency_used  = std::numeric_limits<double>::quiet_NaN();
+    double min_wavelength_used = std::numeric_limits<double>::quiet_NaN();
+    double max_wavelength_used = std::numeric_limits<double>::quiet_NaN();
+    double beta                = std::numeric_limits<double>::quiet_NaN();
+    double beta_standard_error = std::numeric_limits<double>::quiet_NaN();
+    double r_squared           = std::numeric_limits<double>::quiet_NaN();
+    double hurst_exponent      = std::numeric_limits<double>::quiet_NaN();
+    double fractal_dimension   = std::numeric_limits<double>::quiet_NaN();
+};
+
+// -----------------------------------------------------------------------------
+// validate_spectral_slope_band
+//
+// Throws std::invalid_argument unless both limits are finite and > 0 and
+// min_wavelength_metres < max_wavelength_metres. The messages name the
+// lsdtt-spectral-analysis options spectral_slope_min_wavelength_metres and
+// spectral_slope_max_wavelength_metres.
+// -----------------------------------------------------------------------------
+void validate_spectral_slope_band(double min_wavelength_metres,
+                                  double max_wavelength_metres);
+
+// -----------------------------------------------------------------------------
+// fit_spectral_slope_in_wavelength_band
+//
+// Least-squares fit (compute_linear_regression) of log10 psd against log10
+// frequency over the bins of a log-binned spectrum whose wavelength lies in
+// [min_wavelength_metres, max_wavelength_metres], both ends inclusive.
+// beta = -slope.
+//
+// Uses binned.frequency, binned.wavelength and binned.psd: in
+// full_spectral_analysis that is the log-binned OBSERVED radial PSD, the
+// same rows written to _radial_spectrum.csv. It does not use the background
+// or normalised PSD, so it does not depend on the Monte Carlo background
+// (beyond which raw points are valid in both, which for a finite DEM is all
+// of them). Bins with a non-finite or non-positive frequency or psd are
+// skipped. Bin membership is decided on binned.wavelength as stored (1 / f).
+//
+// Fewer than k_spectral_band_fit_min_bins bins in the band is not an error:
+// n_bins and the band are reported and every fitted value is NaN.
+//
+// Throws std::invalid_argument for an invalid band (validate_spectral_slope_band)
+// or when frequency, wavelength and psd differ in length.
+// -----------------------------------------------------------------------------
+lsdtt_spectral_band_fit_result fit_spectral_slope_in_wavelength_band(
+    const lsdtt_spectral_binned_result& binned,
+    double                              min_wavelength_metres,
+    double                              max_wavelength_metres
 );
 
 

@@ -1,0 +1,8 @@
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+read_initial_dem: true
+write_path: __WRITE_PATH__
+write_fname: badcellparticles
+enable_hillslope_transport: true
+hillslope_model: roering_implicit
+enable_hillslope_particles: true

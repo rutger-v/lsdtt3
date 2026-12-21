@@ -27,7 +27,38 @@ lsdtt-fetch-river-lines -h                       # print help and exit
 | `<write_fname>_river_topology.csv` | One row per connected component, with its `outlet_node` and `n_against_network` (lines that pointed against it) |
 | `<write_fname>_ATTRIBUTION.txt` | Licence and citation of the source |
 
-## Parameters
+## OS Open Rivers is a national download
+
+OS publishes Open Rivers only as one national file (about 52 MB; there is no
+keyless service that returns an area). With `river_line_source:
+gb_os_open_rivers` that file is downloaded once into `river_cache_dir` and later
+runs read the cache; only your area is written as output. Its size, from the OS
+Downloads API listing, is checked against `max_download_megabytes` (default
+2048) before the download, and the download is refused if it is larger. A
+cached file is never checked. The file's md5 from the listing is verified.
+
+## When a download link stops working
+
+When a download fails, the link is checked with one small keyless request
+(the OS Downloads API document for Open Rivers; after a failed download of the listed file, the file itself), and other well-known hosts are tried, to tell the cases apart:
+
+- **stale**: the link fails while other hosts answer. The message starts "the
+  download link for this data product does not appear to be working, please
+  check with the provider", then names what you were trying to download, the
+  provider and the link tested, followed by the original error. The provider has
+  probably moved the data; please report it;
+- **offline**: nothing answered. The message says "could not reach <host> ...:
+  no network connection, or a firewall or proxy is blocking it";
+- **not judged**: HTTP 401, 403, 407 or 429 (a proxy or throttling); the original
+  error is kept, with the status noted.
+
+`run_source_link_check: true` makes the check and stops: it prints a table
+(source, URL, outcome, HTTP status, time) and exits 0 only if every link is
+fine. It downloads no data and needs no bounding box.
+
+```
+lsdtt-fetch-river-lines <path> link_check.param     # link_check.param holds: run_source_link_check: true
+```
 
 <!-- BEGIN GENERATED CLI PARAMETERS -->
 ## Parameters
@@ -113,6 +144,8 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `http_timeout_seconds` | `int` | `60` | `param` | - | Maximum seconds for an individual HTTP request. | Bounds how long an unresponsive server can stall the fetch. |
 | `http_connect_timeout_seconds` | `int` | `15` | `param` | - | Maximum seconds to establish a connection. | Keep this short so an offline machine fails promptly. |
 | `http_max_retry` | `int` | `3` | `param` | - | Number of retries on a transient HTTP failure. | Cloud storage occasionally returns 5xx responses; retrying absorbs those without failing the run. |
+| `run_source_link_check` | `bool` | `false` | `param` | - | Check that each download link this tool uses still works, then stop. | Sends one small keyless request per link (a catalogue or capabilities document, an API document, or the first kilobytes of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the tool needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks the OS Downloads API (the Open Rivers product document). Downloads no data and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
+| `max_download_megabytes` | `float` | `2048` | `param` | - | Refuse a fetch that would download more than this (megabytes, 10^6 bytes). | Only river_line_source: gb_os_open_rivers downloads anything: OS publishes Open Rivers only as one national file (about 52 MB), downloaded once into river_cache_dir. Its size is read from the OS Downloads API listing and checked before the download; a cached file is never checked. 0 disables the check. |
 
 ### Output
 

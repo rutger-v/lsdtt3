@@ -283,7 +283,7 @@ edge (see ``RasterMeta``). Typical round trip::
     out = lsdtt3.Raster.from_numpy(z * 2, dem.mask_numpy(), dem.metadata)
     out.write("doubled.tif")
 
-Not constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 260 more.
+Not constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 288 more.
 
 Attributes
 ----------
@@ -984,7 +984,14 @@ rollover_beta : float
 rollover_frequency : float
 rollover_wavelength : float
 sub_rollover_beta : float
+sub_rollover_beta_source : str
+    Where ``sub_rollover_beta`` came from: ``'sub_rollover_fit'`` (a measured fit), or the fallbacks ``'rollover_beta'`` or ``'default_value'``.
 wavelength : numpy.ndarray
+
+Methods
+-------
+slope_in_wavelength_band(min_wavelength_metres: float, max_wavelength_metres: float) -> dict
+    Fit the spectral slope over a wavelength band.
 
 Authors
 -------
@@ -1044,9 +1051,43 @@ psd_2d(self) -> numpy.ndarray
 
 (self) -> float
 
+#### `slope_in_wavelength_band`
+
+slope_in_wavelength_band(self, min_wavelength_metres: float, max_wavelength_metres: float) -> dict
+
+Fit the spectral slope over a wavelength band.
+
+The fit of ``lsdtt-spectral-analysis`` ``spectral_slope_min_wavelength_metres``
+and ``spectral_slope_max_wavelength_metres``: beta = -(slope of log10 PSD
+against log10 frequency) over the bins of the log-binned observed spectrum
+whose wavelength lies in [min, max], ends included. Use it to compare the
+spectral slope with the Hölder exponent over the same scales.
+
+Parameters
+----------
+min_wavelength_metres, max_wavelength_metres : float
+    The band (m); both > 0 and min < max.
+
+Returns
+-------
+dict
+    ``beta``, ``beta_standard_error``, ``r_squared``, ``n_bins``, the
+    frequency and wavelength range of the bins used, and
+    ``hurst_exponent`` = (beta - 2) / 2 and ``fractal_dimension`` = 3 - H
+    (meaningful for a self-affine surface, 2 < beta < 4). Fewer than 3 bins
+    gives NaN values.
+
+```python
+def slope_in_wavelength_band(self, min_wavelength_metres: float, max_wavelength_metres: float) -> dict
+```
+
 #### `sub_rollover_beta`
 
 (self) -> float
+
+#### `sub_rollover_beta_source`
+
+Where ``sub_rollover_beta`` came from: ``'sub_rollover_fit'`` (a measured fit), or the fallbacks ``'rollover_beta'`` or ``'default_value'``.
 
 #### `wavelength`
 
@@ -1101,6 +1142,136 @@ Signed distance (m) from the baseline (sign gives the side).
 #### `table`
 
 One row per along-axis bin: along_axis_centre (m), n_pixels, mean, and percentile columns p0, p5, ..., p100 (5% steps).
+
+---
+
+## `VoidFillResult`
+
+Result of :func:`fill_raster_voids` (and the fill stage of
+lsdtt-fetch-raster / lsdtt-raster-preprocessing): the filled raster, what was
+done to each cell, and the counts.
+
+Returned by ``fill_raster_voids()``; not constructible directly.
+
+Attributes
+----------
+code : Raster
+    What the fill did per cell, as a Raster (nodata 255): 0 valid in the input, 1 filled by laplacian or iterative_weighted_average, 2 secondary + delta (delta_surface), 3 secondary pasted in (secondary_direct), 4 left nodata, 5 flat_minimum, 6 sea.
+filled : Raster
+    The filled raster (a new Raster).
+filled_percent : float
+    Filled cells as a percentage of the voids.
+left_percent : float
+    Cells left nodata as a percentage of the voids.
+n_filled_algorithmic : int
+    Cells filled by laplacian or iterative_weighted_average (code 1).
+n_filled_secondary : int
+    Cells filled from the secondary (codes 2 and 3).
+n_flat_minimum : int
+    Cells filled by flat_minimum (code 5).
+n_left : int
+    Void cells left nodata (code 4).
+n_rim_rejected : int
+    delta_surface: rim cells whose delta was rejected as an outlier (solved for, not fixed).
+n_sea : int
+    Void cells classed as sea and left nodata (code 6).
+n_void : int
+    Nodata cells in the input.
+notes : list[str]
+    Information lines (the sea vector read, and the side used).
+provenance : dict
+    The LSDTT_NODATA_FILL_* metadata items the CLIs write, as a dict.
+rim_delta_median : float
+    delta_surface: median of the accepted rim deltas (primary - secondary, m).
+sea_percent : float
+    Sea cells as a percentage of the voids.
+solver_iterations : int
+    Conjugate-gradient iterations of the main solve.
+summary : str
+    One-line summary, as the CLIs print.
+void_percent : float
+    Voids as a percentage of all cells.
+
+Authors
+-------
+B. Gailleton
+
+### Members
+
+#### `code`
+
+What the fill did per cell, as a Raster (nodata 255): 0 valid in the input,
+1 filled by laplacian or iterative_weighted_average, 2 secondary + delta
+(delta_surface), 3 secondary pasted in (secondary_direct), 4 left nodata,
+5 flat_minimum, 6 sea.
+
+#### `filled`
+
+The filled raster (a new Raster).
+
+#### `filled_percent`
+
+Filled cells as a percentage of the voids.
+
+#### `left_percent`
+
+Cells left nodata as a percentage of the voids.
+
+#### `n_filled_algorithmic`
+
+Cells filled by laplacian or iterative_weighted_average (code 1).
+
+#### `n_filled_secondary`
+
+Cells filled from the secondary (codes 2 and 3).
+
+#### `n_flat_minimum`
+
+Cells filled by flat_minimum (code 5).
+
+#### `n_left`
+
+Void cells left nodata (code 4).
+
+#### `n_rim_rejected`
+
+delta_surface: rim cells whose delta was rejected as an outlier (solved for, not fixed).
+
+#### `n_sea`
+
+Void cells classed as sea and left nodata (code 6).
+
+#### `n_void`
+
+Nodata cells in the input.
+
+#### `notes`
+
+Information lines (the sea vector read, and the side used).
+
+#### `provenance`
+
+The LSDTT_NODATA_FILL_* metadata items the CLIs write, as a dict.
+
+#### `rim_delta_median`
+
+delta_surface: median of the accepted rim deltas (primary - secondary, m).
+
+#### `sea_percent`
+
+Sea cells as a percentage of the voids.
+
+#### `solver_iterations`
+
+Conjugate-gradient iterations of the main solve.
+
+#### `summary`
+
+One-line summary, as the CLIs print.
+
+#### `void_percent`
+
+Voids as a percentage of all cells.
 
 ---
 
@@ -1788,6 +1959,44 @@ def coherence_diffusion(raster: lsdtt3.Raster, n_iterations: int = 10, time_step
 
 ---
 
+## `conditioned_pixel_mask`
+
+Mark the pixels a DEM conditioning changed: 0 untouched, 1 filled, 2 carved.
+
+lsdtt-slope-area's conditioned-pixel mask. A pixel is filled where
+``routing_dem`` (the carved and / or filled surface flow is routed on) is
+above ``input_dem``, and carved where it is below. lsdtt-slope-area leaves
+both out of its measurements (``exclude_carved_and_filled_pixels``); pass the
+result as ``exclude`` to ``slope_area_bins``, ``FlowInfo.d8_flow_path_gradient``
+and ``FlowInfo.low_concavity`` to do the same.
+
+Parameters
+----------
+input_dem : Raster
+    The DEM before any carve or fill.
+routing_dem : Raster
+    The conditioned DEM, on the same grid.
+
+Returns
+-------
+Raster
+    Codes 0, 1, 2 (float), every pixel valid.
+
+Examples
+--------
+>>> routed = lsdtt3.fill_pits(lsdtt3.breach_least_cost(dem))
+>>> conditioned = lsdtt3.conditioned_pixel_mask(dem, routed)
+
+Authors
+-------
+B. Gailleton
+
+```python
+def conditioned_pixel_mask(input_dem: Raster, routing_dem: Raster) -> Raster
+```
+
+---
+
 ## `coregister_dem`
 
 Coregister a DEM to a reference with the Nuth and Kaab (2011) method.
@@ -1819,7 +2028,12 @@ apply_vertical_shift : bool, default=True
 max_horizontal_step_metres : float, default=0.0
     Cap (m) on each iteration's horizontal step; 0 means none.
 initial_dx_metres, initial_dy_metres, initial_dz_metres : float, default=0.0
-    Starting shift (m) in x, y and z.
+    Starting shift (m) in x, y and z. The final vertical shift is measured, so
+    ``initial_dz_metres`` does not change it when ``apply_vertical_shift`` is true.
+stable_mask : Raster or None, default=None
+    Non-zero on stable terrain, on the grid of ``reference``. Only these cells are
+    used to fit the shift, so that landslides, lakes or ice do not bias it. The
+    same as ``dem_coregistration_stable_mask_fname`` in lsdtt-raster-calculator.
 
 Returns
 -------
@@ -1834,7 +2048,51 @@ S. M. Mudd
 B. Gailleton
 
 ```python
-def coregister_dem(reference: lsdtt3.Raster, moving: lsdtt3.Raster, max_iterations: int = 8, offset_threshold_pixels: float = 0.001, aspect_bin_count: int = 72, min_samples: int = 500, subsample_count: int = 500000, apply_vertical_shift: bool = True, max_horizontal_step_metres: float = 0.0, initial_dx_metres: float = 0.0, initial_dy_metres: float = 0.0, initial_dz_metres: float = 0.0) -> dict
+def coregister_dem(reference: Raster, moving: Raster, max_iterations: int = 8, offset_threshold_pixels: float = 0.001, aspect_bin_count: int = 72, min_samples: int = 500, subsample_count: int = 500000, apply_vertical_shift: bool = True, max_horizontal_step_metres: float = 0.0, initial_dx_metres: float = 0.0, initial_dy_metres: float = 0.0, initial_dz_metres: float = 0.0, stable_mask: Raster | None = None) -> dict
+```
+
+---
+
+## `coseismic_hazard_area`
+
+Coseismic landslide hazard area (SHALRUN-EQ; Milledge et al. 2019).
+
+lsdtt-slope-stability ``run_coseismic_hazard_area``, the same routine. The hazard
+area of a cell is the area of cells steep enough to initiate whose debris can
+reach it by slope-weighted multiple flow directions without crossing a cell
+gentler than the stopping slope, per metre of cell width. A gentler cell is
+reached and counted, but passes nothing on. It is a relative index of exposure.
+
+Parameters
+----------
+routing_surface : Raster
+    A pit-free DEM, for example carved and filled.
+initiation_slope : float, default=0.839, keyword-only
+    Gradient (m/m) at or above which a cell can initiate a landslide
+    (CLI ``coseismic_hazard_initiation_slope``).
+stopping_slope : float, default=0.176, keyword-only
+    Gradient (m/m) below which run-out stops; above 0 and below
+    ``initiation_slope`` (CLI ``coseismic_hazard_stopping_slope``).
+boundary_conditions : str, default="oooo", keyword-only
+    Flow boundary conditions (north, east, south, west).
+n_threads : int, default=0, keyword-only
+    OpenMP threads for building the flow graph.
+
+Returns
+-------
+dict
+    ``hazard_area`` (Raster, m^2/m), ``steepest_slope`` (Raster, m/m), ``zone``
+    (Raster: 0 transit, 1 source, 2 stopping), ``edge_influenced`` (Raster: 1
+    where debris from a DEM-edge cell arrives, so the value may be a lower
+    bound), ``n_valid_cells``, ``n_source_cells``, ``n_stopping_cells``,
+    ``n_zero_hazard_cells``, ``n_edge_influenced_cells``, ``source_area_m2``.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def coseismic_hazard_area(routing_surface: Raster, *, initiation_slope: float = 0.839, stopping_slope: float = 0.176, boundary_conditions: str = 'oooo', n_threads: int = 0) -> dict
 ```
 
 ---
@@ -2192,6 +2450,89 @@ def fill_pits_with_sinks(raster: lsdtt3.Raster, sinks: object, min_slope: float 
 
 ---
 
+## `fill_raster_voids`
+
+Fill the nodata voids of a DEM, optionally from a second DEM.
+
+The fill stage of lsdtt-raster-preprocessing (``interior_nodata_method:
+fill``), through the same C++ routine (``fill_raster_voids``) and with its
+parameter names. The sea is never filled, and land below sea level is never
+removed: see the "Filling holes in a DEM" page of the documentation.
+
+Parameters
+----------
+raster : Raster
+    The DEM to fill (the primary).
+secondary : Raster, str or None, default=None
+    A second DEM to fill from: a Raster (for example from :func:`fetch_dem`)
+    or a raster file path. Any CRS and cell size: it is warped onto the
+    primary's grid in memory with ``resampling_method``, and cells whose
+    kernel touches its nodata or edge are not used, so give it a margin
+    beyond the primary. Needed by ``delta_surface``, ``secondary_direct`` and
+    scope ``all``. Both DEMs must be on the same vertical datum (this is not
+    checked for in-memory rasters).
+nodata_fill_method_choice : str, keyword-only, default="laplacian"
+    ``laplacian`` (a smooth membrane from each void's rim),
+    ``iterative_weighted_average``, ``delta_surface`` (the secondary's shape,
+    offset by the primary - secondary difference measured on a 2-pixel ring
+    round each void, with 3-MAD outliers in a moving 500 m window rejected,
+    and interpolated across the void; after Grohman, Kroenung and Strebeck,
+    2006), ``secondary_direct`` (the secondary pasted in), or
+    ``flat_minimum`` (each void at its lowest rim elevation). With
+    ``delta_surface`` and ``secondary_direct``, interior voids the secondary
+    also misses are filled by ``laplacian``.
+nodata_fill_scope_choice : {"interior", "all"}, keyword-only, default="interior"
+    ``interior``: only voids not joined to the raster edge through nodata.
+    ``all``: voids touching the edge too (a river leaving the DEM); needs
+    ``delta_surface`` or ``secondary_direct`` and a secondary.
+nodata_fill_sea_tolerance_metres : float, keyword-only, default=0.5
+    The about-0 m sea rule, used when neither ``sea_mask_fname`` nor
+    ``nodata_fill_min_elevation`` is given: a void cell joined to the edge
+    where the secondary is nodata or within this of 0 m is sea.
+nodata_fill_min_elevation : float, keyword-only, default=-9999.0
+    When not -9999: a void cell joined to the edge where the secondary is
+    nodata or below this elevation (m) is sea, in place of the about-0 m
+    rule. Ignored (with a warning) when ``sea_mask_fname`` is given.
+sea_mask_fname : str, keyword-only, default=""
+    A coastline or sea (or land) polygon file, any OGR format and CRS: void
+    cells on its sea side are sea and every other void is filled, whatever
+    its elevation.
+sea_mask_layer : str, keyword-only, default=""
+    Layer of ``sea_mask_fname``; empty for the first.
+sea_mask_side_choice : str, keyword-only, default="auto"
+    ``auto``, ``sea_inside``, ``land_inside``, ``sea_left`` or ``sea_right``,
+    as lsdtt-raster-preprocessing.
+sea_mask_max_distance_metres : float, keyword-only, default=500.0
+    Lines only: after a leak, the sea side within this distance (m).
+resampling_method : str, keyword-only, default="cubic"
+    GDAL resampling of the secondary onto the primary grid.
+nodata_fill_allow_datum_mismatch : bool, keyword-only, default=False
+    Fill even when a secondary file's LSDTT_VERTICAL_DATUM differs from the
+    primary's.
+nodata_fill_max_iter : int, keyword-only, default=10000
+    Iteration cap of the solves (positive).
+n_threads : int, keyword-only, default=0
+    OpenMP threads; 0 uses all.
+
+Returns
+-------
+VoidFillResult
+    ``filled`` (the filled Raster), ``code`` (what was done per cell), the
+    counts and percentages, and ``provenance``. Warnings (the datum
+    assumption, a void with no secondary) are issued as ``UserWarning``.
+    Inconsistent options raise ``ValueError``; a failed fill raises
+    ``RuntimeError``.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def fill_raster_voids(raster: lsdtt3.Raster, secondary: object | None = None, *, nodata_fill_method_choice: str = 'laplacian', nodata_fill_scope_choice: str = 'interior', nodata_fill_sea_tolerance_metres: float = 0.5, nodata_fill_min_elevation: float = -9999.0, sea_mask_fname: str = '', sea_mask_layer: str = '', sea_mask_side_choice: str = 'auto', sea_mask_max_distance_metres: float = 500.0, resampling_method: str = 'cubic', nodata_fill_allow_datum_mismatch: bool = False, nodata_fill_max_iter: int = 10000, n_threads: int = 0) -> lsdtt3.VoidFillResult
+```
+
+---
+
 ## `find_flat_surfaces`
 
 Detect and label flat surfaces from texture and local relief.
@@ -2440,6 +2781,114 @@ B. Gailleton
 
 ```python
 def hillshade(raster: lsdtt3.Raster, azimuth: float = 315.0, altitude: float = 45.0, z_factor: float = 1.0) -> lsdtt3.Raster
+```
+
+---
+
+## `holder_exponent`
+
+Pointwise Hölder exponent alpha of a DEM.
+
+The routine of ``lsdtt-spectral-analysis`` ``run_holder_exponent`` and of
+``lsdtt-basin-stats`` ``run_holder_hypsometry`` (after Keylock et al. 2020).
+At each cell a local measure of variation in square windows of several
+half-widths is regressed on window size in log-log space; the slope is alpha.
+
+Parameters
+----------
+dem : Raster
+    Elevation raster (m) in a projected metre CRS.
+estimator : {"oscillation", "second_difference"}, default="oscillation"
+    Local measure: the elevation range (max - min) in the window, or the
+    largest absolute second difference (CLI
+    ``holder_estimator_algorithm_choice``).
+min_window_radius_pixels, max_window_radius_pixels : int, default=1, 16
+    Smallest and largest window half-width (the window is
+    ``(2 r + 1) x (2 r + 1)``).
+min_window_radius_metres, max_window_radius_metres : float, default=0.0
+    Give the radii in metres instead; set both (> 0) and leave the pixel
+    radii at their defaults. Converted with the DEM's x cell size.
+n_window_scales : int, default=8
+    Number of window sizes, spaced geometrically.
+min_valid_scales : int, default=4
+    Cells with fewer usable scales get no alpha (nodata).
+min_oscillation_metres : float, default=1e-6
+    A scale whose measure is below this is not usable (planar windows).
+boundary_conditions : str, default="oooo"
+    North/east/south/west; ``p`` wraps windows across that edge, any other
+    character truncates them.
+compute_fit_r2 : bool, default=False
+    Also return the r² of each cell's fit.
+compute_planar_mask : bool, default=False
+    Also return a byte raster that is 1 where alpha is nodata because the
+    windows were planar (below ``min_oscillation_metres``).
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+dict
+    ``holder_exponent`` (Raster), ``fit_r2`` (Raster or None),
+    ``planar_mask`` (Raster or None), ``estimator``,
+    ``window_radii_pixels``, ``n_alpha_cells``, ``n_planar_cells``.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def holder_exponent(dem: lsdtt3.Raster, estimator: str = 'oscillation', min_window_radius_pixels: int = 1, max_window_radius_pixels: int = 16, min_window_radius_metres: float = 0.0, max_window_radius_metres: float = 0.0, n_window_scales: int = 8, min_valid_scales: int = 4, min_oscillation_metres: float = 1e-06, boundary_conditions: str = 'oooo', compute_fit_r2: bool = False, compute_planar_mask: bool = False, n_threads: int = 0) -> dict
+```
+
+---
+
+## `holder_hypsometry`
+
+Hölder-conditioned hypsometry over a whole DEM.
+
+The routine of ``lsdtt-spectral-analysis`` ``run_holder_hypsometry``. Over
+the cells with both an elevation and an alpha, z and alpha are normalised to
+z* and alpha* in [0, 1] and split into equal-count bands. ``I_hyp`` is the
+mean z*, ``I_alpha`` the mean alpha*; the profiles z* given alpha* and
+alpha* given z* give the residual standard deviation, skewness, excess
+kurtosis and slope theta. For per-basin values use
+``BasinCollection.holder_hypsometry``.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m).
+alpha : Raster
+    Hölder exponent on the same grid (``holder_exponent(dem)["holder_exponent"]``).
+normalisation : {"percentile", "min_max"}, default="percentile"
+    ``percentile`` clamps to the ``min_percentile`` and ``max_percentile``
+    percentiles of the used cells; ``min_max`` uses the extremes (Keylock
+    et al. 2020, eqs 1-2).
+min_percentile, max_percentile : float, default=1.0, 99.0
+    Bounds of the percentile normalisation.
+n_bands : int, default=0
+    Number of bands; 0 = N / 8000 clamped to 20..500 for N usable cells.
+compute_joint_histogram : bool, default=False
+    Also return the 50 x 50 joint histogram of (alpha*, z*).
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+dict
+    Summary values (``valid``, ``message``, ``n_cells``, bounds,
+    ``I_hyp``, ``I_alpha``, ``hyp_*`` and ``alpha_*`` profile statistics),
+    ``hyp_given_alpha`` and ``alpha_given_z`` (pandas DataFrames, one row
+    per band) and ``joint_histogram`` (DataFrame or None). An invalid
+    result (too few cells, equal bounds) has ``valid`` False, the reason in
+    ``message`` and NaN statistics.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def holder_hypsometry(dem: lsdtt3.Raster, alpha: lsdtt3.Raster, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, compute_joint_histogram: bool = False, n_threads: int = 0) -> dict
 ```
 
 ---
@@ -3294,6 +3743,42 @@ B. Gailleton
 
 ```python
 def slope(raster: lsdtt3.Raster) -> lsdtt3.Raster
+```
+
+---
+
+## `slope_area_bins`
+
+Bin slope by drainage area in logarithmic bins: the lsdtt-slope-area lambda CSV.
+
+The same routine as lsdtt-slope-area. Pixels valid in both rasters with area
+> 0 are binned in ``n_log_bins`` bins of equal width in ln(area); empty bins
+are dropped. ``drainage_area`` in the result is the geometric bin centre.
+
+Parameters
+----------
+drainage_area : Raster
+    Drainage area (m^2), e.g. from ``FlowGraph`` (D-infinity) or ``FlowInfo``.
+slope : Raster
+    Gradient (m/m) on the same grid, e.g. polyfit slope or
+    ``FlowInfo.d8_flow_path_gradient``.
+n_log_bins : int, default=20, keyword-only
+    Number of bins (>= 1).
+exclude : Raster or None, default=None, keyword-only
+    Pixels with a nonzero value are left out, e.g. ``conditioned_pixel_mask``.
+
+Returns
+-------
+pandas.DataFrame
+    ``drainage_area, d05_slope, d25_slope, d50_slope, d75_slope, d95_slope,
+    number_of_pixels``, one row per non-empty bin.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def slope_area_bins(drainage_area: Raster, slope: Raster, *, n_log_bins: int = 20, exclude: Raster | None = None) -> pandas.DataFrame
 ```
 
 ---

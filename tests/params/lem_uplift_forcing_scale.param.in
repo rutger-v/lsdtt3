@@ -1,0 +1,18 @@
+# the forcing history scales the uplift raster.
+read_path: __READ_PATH__
+read_fname: lemk_dem.tif
+write_path: __WRITE_PATH__
+read_initial_dem: true
+erodibility: 1e-4
+snap_initial_surface_to_steady_state: false
+boundary_conditions: oooo
+n_threads: 1
+number_of_iterations: 20
+timestep: 100
+frequency_of_output_writing: 10
+write_output_format: gtiff
+write_fname: lemuforce
+uplift_rate: 2e-4
+uplift_rate_fname: lemk_k_two_region.tif
+forcing_history_fname: lemk_forcing_K.csv
+write_elevation_stats_csv: true

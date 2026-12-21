@@ -28,6 +28,7 @@
 #include "lsdtt_lem_parameter_rasters_cpu.hpp"
 #include "lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "lsdtt_stream_power_cpu.hpp"
+#include "lsdtt_stream_power_tvd_cpu.hpp"
 #include <iostream>
 
 namespace lsdtt
@@ -42,6 +43,48 @@ const char* name_of(hillslope_coupling_regime r) noexcept
         case hillslope_coupling_regime::channels_as_boundaries: return "channels_as_boundaries";
     }
     return "unknown";
+}
+
+const char* name_of(hillslope_coupling_scheme s) noexcept
+{
+    switch (s)
+    {
+        case hillslope_coupling_scheme::automatic: return "auto";
+        case hillslope_coupling_scheme::split:     return "split";
+        case hillslope_coupling_scheme::source:    return "source";
+    }
+    return "unknown";
+}
+
+hillslope_coupling_scheme parse_hillslope_coupling_scheme(const std::string& name)
+{
+    if (name == "auto")   return hillslope_coupling_scheme::automatic;
+    if (name == "split")  return hillslope_coupling_scheme::split;
+    if (name == "source") return hillslope_coupling_scheme::source;
+    throw std::runtime_error("unrecognised hillslope_coupling_scheme '" + name +
+                             "' - expected one of: auto, split, source");
+}
+
+std::string resolve_hillslope_transport_model(const std::string& model,
+                                              bool enable_nonlinear_hillslopes)
+{
+    if (model != "auto") return model;
+    return enable_nonlinear_hillslopes ? "roering_explicit_fv" : "linear_implicit";
+}
+
+hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
+    const lsdtt_lem_options& opts, bool has_particle_tracker)
+{
+    if (opts.coupling_scheme != hillslope_coupling_scheme::automatic)
+        return opts.coupling_scheme;
+    bool can = false;
+    if (opts.hillslope_transport_model == "roering_explicit_fv")
+        can = !(opts.explicit_fv_nonlocal_fraction > 0.0) && !has_particle_tracker;
+#ifdef LSDTT_HAS_EIGEN
+    if (is_backward_euler_hillslope_model(opts.hillslope_transport_model))
+        can = !opts.hillslope_force_picard;
+#endif
+    return can ? hillslope_coupling_scheme::source : hillslope_coupling_scheme::split;
 }
 
 hillslope_coupling_regime parse_hillslope_coupling_regime(const std::string& name)
@@ -288,7 +331,7 @@ run_lem_step(
     const lsdtt_lem_options&          opts,
     const std::vector<std::int64_t>&  boundary_flats,
     lsdtt_hillslope_newton_workspace* hillslope_ws,
-    lsdtt_hillslope_cellular_workspace* cellular_ws,
+    lsdtt_hillslope_explicit_fv_workspace* explicit_fv_ws,
     lsdtt_hillslope_particle_tracker* particle_tracker)
 {
     const lsdtt_raster_meta& meta = dem.get_meta();
@@ -304,6 +347,41 @@ run_lem_step(
             throw std::invalid_argument(std::string("run_lem_step: ") + e.what());
         }
     }
+    if (opts.enable_uplift && !opts.uplift_field.empty())
+    {
+        try { check_lem_uplift_field(opts.uplift_field, dem); }
+        catch (const std::invalid_argument& e)
+        {
+            throw std::invalid_argument(std::string("run_lem_step: ") + e.what());
+        }
+    }
+    if (opts.enable_hillslope_transport && opts.hillslope_transport_model == "auto")
+        throw std::invalid_argument(
+            "run_lem_step: hillslope_transport_model 'auto' must be resolved first "
+            "(resolve_hillslope_transport_model)");
+    const bool source_coupling = opts.enable_hillslope_transport &&
+        resolve_hillslope_coupling_scheme(opts, particle_tracker != nullptr)
+            == hillslope_coupling_scheme::source;
+    const bool source_is_automatic =
+        opts.coupling_scheme == hillslope_coupling_scheme::automatic;
+    if (source_coupling)
+    {
+        const std::string& hm = opts.hillslope_transport_model;
+        if (!(hm == "roering_explicit_fv" ||
+              (is_backward_euler_hillslope_model(hm) && !opts.hillslope_force_picard)))
+            throw std::invalid_argument(
+                "run_lem_step: the source coupling scheme needs the hillslope model "
+                "roering_explicit_fv, or roering_implicit / linear_implicit with Newton (got " + hm +
+                (opts.hillslope_force_picard ? " with Picard forced)" : ")"));
+    }
+    // Rock uplift of one pixel over the step (m).
+    const float* const uplift_field =
+        opts.uplift_field.empty() ? nullptr : opts.uplift_field.data();
+    auto uplift_dz_at = [&](std::size_t i) -> float
+    {
+        if (!opts.enable_uplift) return 0.0f;
+        return (uplift_field ? uplift_field[i] : opts.uplift_rate) * opts.timestep;
+    };
 
     // Save pre-step elevations of boundary pixels
     const std::vector<float>& z_pre = dem.get_data();
@@ -321,8 +399,35 @@ run_lem_step(
     lsdtt_raster_cpu current = dem;
 
     // -------------------------------------------------------------------------
-    // 1. Fluvial incision
+    // 1. Uplift and base-level fall
+    //
+    // Applied BEFORE incision. The implicit stream-power update then solves
+    //     (z_new - z_old)/dt = U - K A^m S^n
+    // i.e. uplift acts during the erosion. Uplifting afterwards instead leaves
+    // every eroding pixel U*dt too high above a fixed base level, at steady
+    // state too. The fixed pixels are put at their end-of-step level here, so
+    // the incision sees the same base level the step ends with. Flow is still
+    // routed on the start-of-step surface `dem`.
     // -------------------------------------------------------------------------
+    const float baselevel_dz = opts.baselevel_fall_rate * opts.timestep;
+    {
+        const std::vector<uint8_t>& m = current.get_mask();
+        std::vector<float>& zc = current.get_data();
+        if (opts.enable_uplift)
+            for (std::size_t i = 0; i < n_cells; ++i)
+                if (m[i]) zc[i] += uplift_dz_at(i);
+        for (std::size_t i = 0; i < boundary_flats.size(); ++i)
+        {
+            const auto flat = static_cast<std::size_t>(boundary_flats[i]);
+            if (flat < n_cells) zc[flat] = boundary_elev[i] - baselevel_dz;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Fluvial incision
+    // -------------------------------------------------------------------------
+    lsdtt_fluvial_courant_report fluvial_courant;
+    int fluvial_n_substeps = 0;
     if (opts.enable_d8_fluvial_erosion)
     {
         // Build D8 flow graph (only when needed)
@@ -338,6 +443,58 @@ run_lem_step(
             fi_opts
         );
 
+        // The drainage area depends only on the routing, so it is built once here
+        // and shared by the Courant report and whichever fluvial kernel runs.
+        const std::vector<double> d8_area = compute_d8_stream_power_drainage_area(
+            dem, flow_d8, opts.drainage_area_moving_average_kernel_size_pixels,
+            opts.boundary_conditions);
+        if (opts.fluvial_incision_algorithm_choice == fluvial_incision_algorithm::tvd)
+        {
+            // Explicit TVD: it starts from the surface BEFORE uplift (`dem`) and takes
+            // uplift and base-level fall as rates through its substeps, at the same
+            // time level as the erosion. Lumping the uplift before the substeps, as
+            // the implicit sweep needs, would shift its steady state by U dt.
+            std::vector<double> rate(n_cells, 0.0);
+            const std::vector<uint8_t>& vm = dem.get_mask();
+            const float* const uf = opts.uplift_field.empty() ? nullptr : opts.uplift_field.data();
+            if (opts.enable_uplift)
+                for (std::size_t i = 0; i < n_cells; ++i)
+                    if (vm[i]) rate[i] = uf ? static_cast<double>(uf[i]) : static_cast<double>(opts.uplift_rate);
+            for (const std::int64_t f : boundary_flats)
+                if (f >= 0 && static_cast<std::size_t>(f) < n_cells)
+                    rate[static_cast<std::size_t>(f)] = -static_cast<double>(opts.baselevel_fall_rate);
+
+            const std::vector<float>& z0 = dem.get_data();
+            std::vector<double> zt(z0.begin(), z0.end());
+            lsdtt_stream_power_tvd_options to;
+            to.cfl_safety = opts.fluvial_cfl_safety;
+            to.limiter    = opts.fluvial_flux_limiter;
+            to.n_threads  = opts.n_threads;
+            const lsdtt_stream_power_tvd_result tr = compute_d8_stream_power_incision_tvd(
+                zt, dem, flow_d8,
+                opts.erodibility, opts.m_exponent, opts.n_exponent,
+                static_cast<double>(opts.timestep),
+                opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
+                opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
+                opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
+                opts.channel_width_w, rate, boundary_flats, to, &d8_area);
+            std::vector<float>& zc = current.get_data();
+            for (std::size_t i = 0; i < n_cells; ++i)
+                if (vm[i]) zc[i] = static_cast<float>(zt[i]);
+            fluvial_courant.max_courant_number  = tr.max_courant_number_at_dt;
+            fluvial_courant.n_incising_cells    = tr.n_incising_cells;
+            fluvial_courant.n_courant_above_one = tr.n_courant_above_one;
+            fluvial_n_substeps = tr.n_substeps;
+        }
+        else
+        {
+        fluvial_courant = compute_d8_fluvial_courant(
+            current, flow_d8,
+            opts.erodibility, opts.m_exponent, opts.n_exponent, opts.timestep,
+            opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
+            opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
+            opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
+            opts.channel_width_w, &d8_area, opts.n_threads);
         current = compute_d8_stream_power_incision(
             current, flow_d8,
             opts.erodibility,
@@ -351,11 +508,18 @@ run_lem_step(
             opts.boundary_conditions,
             opts.erodibility_field,
             opts.multiply_stream_power_term_by_w_over_dx,
-            opts.channel_width_w
+            opts.channel_width_w,
+            &d8_area
         );
+        }
     }
     else if (opts.enable_dinf_fluvial_erosion)
     {
+        if (opts.fluvial_incision_algorithm_choice == fluvial_incision_algorithm::tvd)
+            throw std::invalid_argument(
+                "run_lem_step: fluvial_incision_algorithm_choice tvd needs D8 routing "
+                "(enable_d8_fluvial_erosion); D-infinity splits each knickpoint over two "
+                "receivers, which the flux limiter cannot keep sharp");
         // Build D-infinity flow graph for fluvial incision
         lsdtt_flowgraph_options fg_opts;
         fg_opts.boundary_conditions       = opts.boundary_conditions;
@@ -389,7 +553,7 @@ run_lem_step(
     }
 
     // -------------------------------------------------------------------------
-    // 2. Hillslope transport
+    // 3. Hillslope transport
     //    Built from the post-incision topography.
     //
     //    Cidre (default): builds a D-inf flow graph and uses the topological
@@ -401,7 +565,7 @@ run_lem_step(
     {
         {
             // Cidre routes sediment on the flow graph, so it always needs one.
-            // The grid models (adi / cellular / linear / roering /
+            // The grid models (adi / explicit finite-volume / linear / roering /
             // roering_implicit) use the flow graph only to identify channels -
             // which an explicit channel mask already does, and which the coupled
             // regime does not want at all - so skip the rebuild in those cases.
@@ -410,8 +574,8 @@ run_lem_step(
             const bool have_explicit_mask =
                 opts.explicit_channel_mask.size() == n_cells;
             const bool is_cidre = (opts.hillslope_transport_model == "cidre");
-            const bool is_cellular =
-                (opts.hillslope_transport_model == "cellular");
+            const bool is_explicit_fv =
+                (opts.hillslope_transport_model == "roering_explicit_fv");
             const bool coupled = resolve_hillslope_coupling_regime(
                 opts.coupling_regime, opts.incision_threshold_area,
                 have_explicit_mask) == hillslope_coupling_regime::coupled;
@@ -425,11 +589,47 @@ run_lem_step(
             // threshold, and empty in the coupled regime. Every model below must
             // take its channels from here, so that the channel elevations left by
             // the fluvial step are what the hillslopes relax toward.
+            //
+            // The pixels in boundary_flats (the rows and columns on 'o' and 'b'
+            // edges) are base level and are fixed in EVERY hillslope step, split or
+            // source coupled: step 1 has already put them at the level the step
+            // leaves them. The solvers themselves only treat 'o' edges as fixed, so
+            // without this a 'b' edge acted as a no-flux wall during a split
+            // hillslope step and was then snapped back afterwards.
             auto build_is_channel = [&]() -> std::vector<uint8_t>
             {
-                return build_channel_mask(
+                std::vector<uint8_t> fixed = build_channel_mask(
                     flow_hillslope ? &*flow_hillslope : nullptr, meta, opts);
+                if (fixed.size() != n_cells) fixed.assign(n_cells, 0u);
+                for (const std::int64_t flat : boundary_flats)
+                    if (flat >= 0 && static_cast<std::size_t>(flat) < n_cells)
+                        fixed[static_cast<std::size_t>(flat)] = 1u;
+                return fixed;
             };
+
+            // Source coupling: what uplift and incision have done to each cell, as
+            // a rate, and the fixed set that moves at it (channels, and the pixels
+            // in boundary_flats at the level the step will leave them).
+            std::vector<double>       source_rate;
+            std::vector<std::uint8_t> source_fixed;
+            if (source_coupling)
+            {
+                source_fixed = build_is_channel();
+                std::vector<float>& zf = current.get_data();
+                for (std::size_t i = 0; i < boundary_flats.size(); ++i)
+                {
+                    const auto flat = static_cast<std::size_t>(boundary_flats[i]);
+                    if (flat >= n_cells) continue;
+                    zf[flat] = boundary_elev[i] - baselevel_dz;
+                    source_fixed[flat] = 1u;
+                }
+                source_rate.assign(n_cells, 0.0);
+                const std::vector<std::uint8_t>& m = current.get_mask();
+                for (std::size_t i = 0; i < n_cells; ++i)
+                    if (m[i])
+                        source_rate[i] = (static_cast<double>(zf[i]) - z_before[i])
+                                       / static_cast<double>(opts.timestep);
+            }
 
             if (opts.hillslope_transport_model == "adi")
             {
@@ -446,34 +646,39 @@ run_lem_step(
                     is_channel
                 );
             }
-            else if (is_cellular)
+            else if (is_explicit_fv)
             {
-                std::vector<uint8_t> is_channel = build_is_channel();
-                lsdtt_hillslope_cellular_options cellular_options;
-                cellular_options.D = opts.hillslope_diffusivity;
-                cellular_options.U = 0.0;
-                cellular_options.Sc = opts.critical_hillslope_slope;
-                cellular_options.r_match = opts.cellular_r_match;
-                cellular_options.cfl_safety = opts.cellular_cfl_safety;
-                cellular_options.nonlocal_fraction =
-                    opts.cellular_nonlocal_fraction;
-                cellular_options.nonlocal_activation_ratio =
-                    opts.cellular_nonlocal_activation_ratio;
-                cellular_options.nonlocal_deposition_probability =
-                    opts.cellular_nonlocal_deposition_probability;
-                cellular_options.nonlocal_max_hops =
-                    opts.cellular_nonlocal_max_hops;
-                cellular_options.boundary_conditions = opts.boundary_conditions;
-                cellular_options.n_threads = opts.n_threads;
-                const lsdtt_hillslope_cellular_result cellular =
-                    compute_hillslope_cellular_transport(
-                        current, is_channel, opts.timestep,
-                        cellular_options, cellular_ws, particle_tracker);
-                if (!cellular.completed)
+                const std::vector<uint8_t> is_channel =
+                    source_coupling ? source_fixed : build_is_channel();
+                lsdtt_hillslope_explicit_fv_options explicit_fv_options;
+                explicit_fv_options.source_rate = std::move(source_rate);
+                explicit_fv_options.integrator = opts.explicit_fv_time_integrator;
+                explicit_fv_options.rkl2_max_stages = opts.explicit_fv_rkl2_max_stages;
+                explicit_fv_options.rkl2_error_tol = opts.explicit_fv_rkl2_error_tolerance_metres;
+                explicit_fv_options.D = opts.hillslope_diffusivity;
+                explicit_fv_options.U = 0.0;
+                explicit_fv_options.Sc = opts.critical_hillslope_slope;
+                explicit_fv_options.r_match = opts.explicit_fv_r_match;
+                explicit_fv_options.cfl_safety = opts.explicit_fv_cfl_safety;
+                explicit_fv_options.nonlocal_fraction =
+                    opts.explicit_fv_nonlocal_fraction;
+                explicit_fv_options.nonlocal_activation_ratio =
+                    opts.explicit_fv_nonlocal_activation_ratio;
+                explicit_fv_options.nonlocal_deposition_probability =
+                    opts.explicit_fv_nonlocal_deposition_probability;
+                explicit_fv_options.nonlocal_max_hops =
+                    opts.explicit_fv_nonlocal_max_hops;
+                explicit_fv_options.boundary_conditions = opts.boundary_conditions;
+                explicit_fv_options.n_threads = opts.n_threads;
+                const lsdtt_hillslope_explicit_fv_result explicit_fv =
+                    compute_hillslope_explicit_fv_transport(
+                        source_coupling ? dem : current, is_channel, opts.timestep,
+                        explicit_fv_options, explicit_fv_ws, particle_tracker);
+                if (!explicit_fv.completed)
                     throw std::runtime_error(
-                        "experimental cellular hillslope step failed: "
-                        + cellular.message);
-                current = cellular.elevation;
+                        "explicit finite-volume hillslope step failed: "
+                        + explicit_fv.message);
+                current = explicit_fv.elevation;
             }
             else if (opts.hillslope_transport_model == "linear" ||
                 opts.hillslope_transport_model == "roering")
@@ -495,10 +700,12 @@ run_lem_step(
                     opts.n_threads
                 );
             }
-            else if (opts.hillslope_transport_model == "roering_implicit")
+            else if (is_backward_euler_hillslope_model(opts.hillslope_transport_model))
             {
-                // Unconditionally-stable backward-Euler Roering solver (Sec8).
-                std::vector<uint8_t> is_channel = build_is_channel();
+                // Unconditionally-stable backward-Euler solver (Sec8): the Roering
+                // law for roering_implicit, linear diffusion for linear_implicit.
+                const std::vector<uint8_t> is_channel =
+                    source_coupling ? source_fixed : build_is_channel();
 
                 // NOTE (2026-08-27): this step used to be SKIPPED whenever the
                 // channel set was empty, on the reasoning that "without Dirichlet
@@ -523,9 +730,11 @@ run_lem_step(
                 {
                     lsdtt_roering_implicit_options ri = opts.roering_implicit_opts;
                     ri.D  = opts.hillslope_diffusivity;
-                    ri.U  = 0.0f;                       // uplift applied in step 3
+                    ri.U  = 0.0f;                       // uplift applied in step 1
                     ri.Sc = opts.critical_hillslope_slope;
-                    ri.nonlinear = opts.enable_nonlinear_hillslopes;
+                    // The law is fixed by the model name, not by
+                    // enable_nonlinear_hillslopes: roering_implicit is the Roering law.
+                    ri.nonlinear = (opts.hillslope_transport_model == "roering_implicit");
                     ri.boundary_conditions = opts.boundary_conditions;
                     ri.n_threads = opts.n_threads;
 
@@ -537,9 +746,11 @@ run_lem_step(
                     // Newton differentiates alpha and converges in an iteration
                     // count that does not grow with the grid. Picard is kept as the
                     // automatic fallback -- it is the only option in an Eigen-free
-                    // build, and a step Newton cannot take is worth retrying with a
-                    // damped method rather than failing the run.
+                    // build, and a step Newton cannot take is worth retrying with
+                    // Picard (damped only if hillslope_implicit_relaxation < 1)
+                    // rather than failing the run.
                     bool done = false;
+                    std::vector<uint8_t> picard_channels = is_channel;
                     if (!opts.hillslope_force_picard)
                     {
                         lsdtt_hillslope_newton_transient_options nt;
@@ -550,6 +761,7 @@ run_lem_step(
                         nt.newton.boundary_conditions = ri.boundary_conditions;
                         nt.newton.n_threads           = ri.n_threads;
                         nt.dt_init = (ri.dt_init > 0.0f) ? ri.dt_init : opts.timestep;
+                        nt.source_rate = std::move(source_rate);
 
                         // The workspace carries the factorisation between
                         // timesteps. For a LINEAR run with a fixed dt the matrix is
@@ -557,19 +769,31 @@ run_lem_step(
                         // assemble-analyse-factorise-solve into a solve.
                         const lsdtt_hillslope_newton_transient_result nr =
                             compute_hillslope_newton_transient(
-                                current, is_channel, opts.timestep, nt,
-                                hillslope_ws);
+                                source_coupling ? dem : current, is_channel,
+                                opts.timestep, nt, hillslope_ws);
 
                         if (nr.converged)
                         {
                             current = nr.elevation;
                             done    = true;
                         }
+                        else if (source_coupling && !source_is_automatic)
+                        {
+                            throw std::runtime_error(
+                                "Newton hillslope step with source coupling did not "
+                                "converge: " + nr.message);
+                        }
                         else
                         {
+                            // Under automatic source coupling this one step is taken
+                            // split. Newton is not retried from the split surface: backward
+                            // Euler solves the same equations from it.
                             std::cerr << "[lem] Newton hillslope step did not "
                                          "converge (" << nr.message
-                                      << "); falling back to Picard.\n";
+                                      << "); falling back to Picard"
+                                      << (source_coupling ? ", taking this step split" : "")
+                                      << ".\n";
+                            if (source_coupling) picard_channels = build_is_channel();
                         }
                     }
 
@@ -577,7 +801,8 @@ run_lem_step(
                     {
                         lsdtt_roering_implicit_result ri_res =
                             compute_roering_hillslope_transport_implicit(
-                                current, is_channel, opts.timestep, ri);
+                                current, picard_channels,
+                                opts.timestep, ri);
                         current = std::move(ri_res.elevation);
                     }
                 }
@@ -608,34 +833,26 @@ run_lem_step(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 3. Uplift (uniform)
-    // -------------------------------------------------------------------------
     const std::vector<uint8_t>& mask = current.get_mask();
     std::vector<float>& z = current.get_data();
 
-    if (opts.enable_uplift)
-    {
-        const float uplift_dz = opts.uplift_rate * opts.timestep;
-        for (std::size_t i = 0; i < n_cells; ++i)
-        {
-            if (mask[i])
-                z[i] += uplift_dz;
-        }
-    }
-
     // -------------------------------------------------------------------------
-    // 4. Statistics (computed before boundary restoration so they reflect the
-    //    full-domain change)
+    // 4. Fixed elevations, then statistics
     // -------------------------------------------------------------------------
     lsdtt_lem_step_stats stats{};
+    stats.fluvial_max_courant_number = fluvial_courant.max_courant_number;
+    stats.fluvial_incising_cells     = fluvial_courant.n_incising_cells;
+    stats.fluvial_courant_above_one  = fluvial_courant.n_courant_above_one;
+    stats.fluvial_n_substeps         = fluvial_n_substeps;
     // -------------------------------------------------------------------------
     // Restore the fixed-elevation boundaries BEFORE computing statistics.
     //
-    // The order matters and used to be wrong. Base-level cells receive uplift like
-    // everything else and are then reset to their pinned value, so they never
-    // actually move -- but with the restore happening after the statistics, every
-    // one of them contributed a spurious |dz| of exactly U*dt.
+    // The order matters and used to be wrong. Base-level cells were uplifted like
+    // everything else and then reset to their pinned value, so they never
+    // actually moved -- but with the restore happening after the statistics, every
+    // one of them contributed a spurious |dz| of exactly U*dt. The processes may
+    // also have moved a fixed pixel (a held channel pixel is incised), and a
+    // base-level fall leaves it fall_rate * dt below its pre-step elevation.
     //
     // On a 200 x 200 grid with two base-level rows that is 400 cells, a full 1% of
     // the domain, which pinned max|dz| AND the 99.9th percentile at U*dt for the
@@ -643,8 +860,6 @@ run_lem_step(
     // 6 Myr run sat at "max|dz| = 0.4 m" while the landscape's real p99.9 was
     // 0.028 m and no cell anywhere moved by U*dt.
     // -------------------------------------------------------------------------
-    const float baselevel_dz = opts.baselevel_fall_rate * opts.timestep;
-
     for (std::size_t i = 0; i < boundary_flats.size(); ++i)
     {
         const auto flat = static_cast<std::size_t>(boundary_flats[i]);
@@ -685,9 +900,7 @@ run_lem_step(
 
             // Erosion = how much lower the surface is now (before uplift, but
             // we already applied uplift, so we back it out for the rate)
-            const double uplift_dz = opts.enable_uplift
-                ? static_cast<double>(opts.uplift_rate * opts.timestep)
-                : 0.0;
+            const double uplift_dz = static_cast<double>(uplift_dz_at(i));
             const double erosion = zb - (za - uplift_dz);  // positive = erosion
 
             // The per-pixel field keeps the sign: deposition is a real, negative
@@ -721,13 +934,6 @@ run_lem_step(
         stats.max_erosion_rate           = static_cast<float>(max_erosion * inv_dt);
     }
 
-    // -------------------------------------------------------------------------
-    // 5. Restore fixed-elevation boundary pixels.
-    //
-    //    With a base-level fall the boundary is not restored to its pre-step
-    //    elevation but lowered by fall_rate * dt, so base level drops away from
-    //    the domain and a wave of incision propagates up the channel network.
-    // -------------------------------------------------------------------------
     return {std::move(current), stats};
 }
 

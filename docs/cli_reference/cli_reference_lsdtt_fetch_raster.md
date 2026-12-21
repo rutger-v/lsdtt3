@@ -8,6 +8,9 @@ high-resolution DEMs keylessly: USGS 3DEP (10 m), ArcticDEM and REMA (2–32 m),
 and national lidar models for Norway, the Netherlands, Spain, Poland, Canada,
 Switzerland, New Zealand, Scotland and Japan (0.5–10 m). See
 [High-resolution national and polar sources](#high-resolution-national-and-polar-sources).
+Google's near-global 15 m GEM-15 terrain model is `dem_source: gem15`; its holes
+(water bodies, salt pans) can be filled in the same run, see
+[Filling holes](#filling-holes-run_fetched_nodata_fill).
 
 Design notes and rationale: [Benchmarking and testing in lsdtt3](../developer_notes/testing_and_benchmarking.md).
 
@@ -602,6 +605,21 @@ explains their behaviour:
   or 1 m tile to the 10 m layer: missing tiles are reported, and you can ask for
   `source_resolution_metres: 10`.
 
+#### GEM-15 (`gem15`)
+
+Google's GEM-15 v1.1 (labelled experimental by Google): 15 m cells on the UTM
+zone of each 1 × 1 degree cell, from 60° S to 84° N except Russia, China,
+Mongolia, Greenland and Antarctica. Heights are above EGM2008, as for Copernicus.
+The default is the terrain model (bare earth); `surface_model_choice: dsm` gives
+the surface model (canopy and buildings included). The catalogue is followed, not
+guessed: a cell the catalogue does not list has no data, and only the part of
+each file covering your area is downloaded.
+
+Water bodies (with a 9 m buffer), salt pans and other low-texture surfaces, snow
+and ice, and some dense forest are holes (NoData). The run reports what
+percentage of your area they cover. GEM-15 is CC BY 4.0; cite Batchu et al.
+(2026), doi:10.31223/X55N75 (the run prints this).
+
 #### Surface or terrain model, and vertical datum
 
 A **DSM** (digital surface model) includes canopy and buildings; a **DTM**
@@ -671,6 +689,41 @@ limit.
   a border is not a cliff down to 0 m (which cubic resampling would turn into
   spurious negative heights). Cells of exactly 0 m on land, rare in lidar
   heights, become NoData too.
+
+#### Filling holes (`run_fetched_nodata_fill`)
+
+`run_fetched_nodata_fill: true` fills the fetched DEM's holes in the same run,
+from a second DEM fetched over the same area:
+
+```
+dem_source: gem15
+run_fetched_nodata_fill: true
+# the defaults, shown for clarity:
+nodata_fill_secondary_source: cop30_aws
+nodata_fill_method_choice: delta_surface
+nodata_fill_scope_choice: all
+# on a coast, give the coastline so every land hole is filled and the sea is not:
+# sea_mask_fname: coastline.gpkg
+```
+
+`delta_surface` keeps the second DEM's shape (a river's gradient, a lake's
+flatness), shifted to meet your DEM at the hole's edge. Scope `all` fills holes
+that touch the DEM edge too, such as a river leaving the area.
+
+**No valid cell is removed for its elevation** in `lsdtt-fetch-raster`: land
+below sea level is kept, and the sea stays as the source stores it. The fill
+never fills the sea. Hole cells joined to the DEM edge are classed as sea by,
+in order: `sea_mask_fname` (a coastline or sea vector; every other hole is
+filled), else `nodata_fill_min_elevation` (off by default), else the second DEM
+being nodata or within `nodata_fill_sea_tolerance_metres` (0.5 m) of 0 m. Every
+run prints a `WARNING: elevation thresholds in lsdtt-fetch-raster` block saying
+which rule was used.
+
+`write_nodata_fill_code_raster: true` writes what was done to each cell. The
+methods, the sea rules and measurements on real DEMs are in
+[Filling holes in a DEM](../design_and_algorithms/void_filling.md); the
+differences from `lsdtt-raster-preprocessing` are in
+[Raster data](../what_is_lsdtt3/raster_data.md#holes-seas-and-nodata).
 
 #### Scottish survey phases (`source_collection_choice`)
 
@@ -773,6 +826,30 @@ large spurious depression in flow routing.
 Keep the connect timeout short so an offline machine fails promptly rather than
 hanging. Cloud storage occasionally returns 5xx responses; the retries absorb
 those.
+
+#### When a download link stops working
+
+Providers move and retire data. When a fetch fails, the source's link is
+checked with one small keyless request (and, if that fails, a few well-known
+reference hosts), and the error says which case it is:
+
+- **stale**: the link fails while other hosts answer. The message starts "the
+  download link for this data product does not appear to be working, please
+  check with the provider", then names what you were trying to download (source,
+  product, resolution, provider) and the link tested, with any key masked.
+  Please report it;
+- **offline**: no host answered. The original error is kept; check your
+  connection, firewall or proxy;
+- **not judged**: HTTP 401, 403, 407 or 429 (a key, a proxy or throttling);
+  the original error is kept, with the status noted.
+
+`run_source_link_check: true` checks every source's link (or only `dem_source`
+when it is set), prints a table and stops; it downloads no DEM and needs no
+area. It exits 0 only if every link checked is fine.
+
+```
+run_source_link_check: true
+```
 
 ---
 
@@ -1073,6 +1150,22 @@ get the LINZ lidar DEMs from OpenTopography with an API key.
 A WCS server answered with a resampled grid. lsdtt3 refuses it rather than
 resample twice. This means the service changed; please report it.
 
+**`... the download link for this data product does not appear to be working, please check with the provider`**
+The source's link failed while other hosts answered: the provider has probably
+moved or removed the data. The message names the product and the link tested.
+Try another `dem_source`, and please report it. `run_source_link_check: true`
+checks every source at once.
+
+**`NOTE: the sea was found by the about-0 m rule ...`** (with `run_fetched_nodata_fill`)
+The about-0 m rule found sea: hole cells joined to the DEM edge where the second
+DEM is within 0.5 m of 0 m. Low coastal land near 0 m is classed with them. Give
+the coastline as `sea_mask_fname` to decide it yourself.
+
+**`WARNING: elevation thresholds in lsdtt-fetch-raster: none are applied`**
+Printed on every run. It says that no valid cell was removed for its elevation,
+and, with `run_fetched_nodata_fill`, which rule decided the sea. To remove the
+sea or an elevation range, run `lsdtt-raster-preprocessing` on the output.
+
 **`WARNING: N % of the output cells are NoData`**
 Part of the area has no data: outside the coverage, at sea, across a border, or
 in a gap in the survey. Check the output before analysing it.
@@ -1146,6 +1239,11 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `max_final_dem_area_km2` | `float` | `2500.0` | `param` | - | Maximum target area per final DEM group (km^2). | Must be &gt; 0. |
 | `split_overlap_km` | `float` | `2.0` | `param` | - | Overlap margin between adjacent split groups (km). | Must be &gt;= 0. |
 | `max_basins_per_dem` | `int` | `0` | `param` | - | Operational cap on number of basins per final DEM group. | 0 means unlimited. Must be &gt;= 0. |
+| `outlet_box_choice` | `string` | `radius` | `param` | - | How bounds_mode: outlets sizes the DEM around each outlet: radius or reported_area. | radius: a square of prefetch_initial_radius_km around every outlet. reported_area: fit the box to the basin. The outlet's reported drainage area (sample_points_reported_area_column, km^2) sets a first box; the basin is then delineated on it, the sides it reaches are moved outwards (prefetch_expand_factor, prefetch_max_iters) and the box is cropped to the basin. Basins share a DEM when that costs no extra area (max_final_dem_area_km2), and each is checked again on its final DEM. A final DEM whose only nodata is in its outermost ring of pixels has that ring trimmed off. The columns and snapping are the sample_points_* and sample_basin_* parameters of lsdtt-chi-analysis. Writes &lt;write_fname&gt;_outlet_dem_sizes.csv. The basin_nested_*, coastal_mask_*, basin_outlet_*, split_* and tight_* parameters are not used. |
+| `outlet_box_area_factor` | `float` | `1.5` | `param` | - | First box half-width as a multiple of the square root of the reported area. | The snap radius is added. Larger values need fewer widening passes but fetch more. Must be &gt; 0. |
+| `outlet_box_min_half_width_km` | `float` | `10.0` | `param` | - | Smallest half-width of the first box (km). | Used with outlet_box_choice: reported_area. Must be &gt; 0. |
+| `outlet_coarse_locate_min_area_km2` | `float` | `200.0` | `param` | - | Basins with a larger reported area are first located on a coarse grid (km^2). | 0 never uses the coarse grid. Where the coarse grid does not find a basin of the reported area, the search is repeated on the finer one. |
+| `outlet_coarse_locate_grid_spacing` | `float` | `450.0` | `param` | - | Grid spacing (m) of the coarse grid that locates large basins. | Smaller basins are located at grid_spacing, or at 90 m if that is coarser. |
 
 ### Linear feature frame
 
@@ -1163,14 +1261,14 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `dem_source` | `string` | `cop30_aws` | `param` | - | Which provider to fetch from. | cop30_aws: Copernicus GLO-30 on AWS Open Data. Public and keyless, global 30 m coverage -- start here. opentopography: the OpenTopography REST API, which offers other datasets but needs a free API key (see ot_dem_type). planetary_computer: Microsoft Planetary Computer. Also keyless -- its asset URLs are signed automatically for you -- and gives access to many other STAC collections (see pc_collection). us_3dep: USGS 3DEP seamless, a bare-earth terrain model at nominal 10 m (default) or 30 m, keyless, US coverage only. arctic_arcticdem / antarctic_rema: the Polar Geospatial Center ArcticDEM and REMA mosaics, SURFACE models at nominal 10 m (default), 2 m or 32 m, keyless, heights above the WGS84 ellipsoid. no_dtm (Norway, 1 m), nl_ahn (Netherlands, 0.5 m, dtm or dsm), es_mdt (Spain, 5 m), pl_nmt (Poland, 1 m): national lidar terrain models from the mapping agencies' WCS services, keyless, fetched on their native grid. ca_hrdem (Canada, 1 or 2 m, dtm or dsm, patchy) and ch_swissalti3d (Switzerland, 2 or 0.5 m): national lidar models from STAC catalogues, keyless. nz_lidar (New Zealand, 1 m, dtm or dsm; needs a GDAL with LERC, otherwise OpenTopography has the LINZ lidar with an API key) and gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see source_collection_choice): lidar tiles read straight from public buckets, keyless. jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI elevation tiles, keyless. Run -h dem_source for every source with its surface or terrain model, datum, resolutions and coverage. Any other value is an error rather than a silent substitution. |
+| `dem_source` | `string` | `cop30_aws` | `param` | - | Which provider to fetch from. | cop30_aws: Copernicus GLO-30 on AWS Open Data. Public and keyless, global 30 m coverage -- start here. cop90_aws: Copernicus GLO-90, the 90 m version, for large areas. opentopography: the OpenTopography REST API, which offers other datasets but needs a free API key (see ot_dem_type). planetary_computer: Microsoft Planetary Computer. Also keyless -- its asset URLs are signed automatically for you -- and gives access to many other STAC collections (see pc_collection). us_3dep: USGS 3DEP seamless, a bare-earth terrain model at nominal 10 m (default) or 30 m, keyless, US coverage only. arctic_arcticdem / antarctic_rema: the Polar Geospatial Center ArcticDEM and REMA mosaics, SURFACE models at nominal 10 m (default), 2 m or 32 m, keyless, heights above the WGS84 ellipsoid. no_dtm (Norway, 1 m), nl_ahn (Netherlands, 0.5 m, dtm or dsm), es_mdt (Spain, 5 m), pl_nmt (Poland, 1 m): national lidar terrain models from the mapping agencies' WCS services, keyless, fetched on their native grid. ca_hrdem (Canada, 1 or 2 m, dtm or dsm, patchy) and ch_swissalti3d (Switzerland, 2 or 0.5 m): national lidar models from STAC catalogues, keyless. nz_lidar (New Zealand, 1 m, dtm or dsm; needs a GDAL with LERC, otherwise OpenTopography has the LINZ lidar with an API key) and gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see source_collection_choice): lidar tiles read straight from public buckets, keyless. jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI elevation tiles, keyless. gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. Run -h dem_source for every source with its surface or terrain model, datum, resolutions and coverage. Any other value is an error rather than a silent substitution. |
 | `pc_collection` | `string` | `cop-dem-glo-30` | `param` | - | Planetary Computer STAC collection (only used when dem_source is planetary_computer). | Examples: cop-dem-glo-30, cop-dem-glo-90, nasadem, alos-dem, 3dep-seamless. Browse the full catalogue at https://planetarycomputer.microsoft.com/catalog. No account or key is needed: asset URLs are signed automatically. |
-| `source_resolution_metres` | `float` | `0` | `param` | - | Native resolution of the product to fetch (nominal metres). | 0 takes the source's default product (us_3dep, arctic_arcticdem, antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, nz_lidar and gb_sct_lidar offer one resolution each). For planetary_computer, 0 uses every item the search returns and a value keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). A value the source does not offer is an error listing what it offers. Not used by cop30_aws or opentopography. |
-| `surface_model_choice` | `string` | `source_default` | `param` | - | Surface model (dsm: canopy and buildings) or terrain model (dtm: bare earth). | source_default, dtm or dsm. source_default takes the terrain model where the source has one. Asking for a product the source lacks is an error; cop30_aws is a surface model only. |
+| `source_resolution_metres` | `float` | `0` | `param` | - | Native resolution of the product to fetch (nominal metres). | 0 takes the source's default product (us_3dep, arctic_arcticdem, antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For planetary_computer, 0 uses every item the search returns and a value keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). A value the source does not offer is an error listing what it offers. Not used by cop30_aws, cop90_aws or opentopography. |
+| `surface_model_choice` | `string` | `source_default` | `param` | - | Surface model (dsm: canopy and buildings) or terrain model (dtm: bare earth). | source_default, dtm or dsm. source_default takes the terrain model where the source has one. Asking for a product the source lacks is an error; cop30_aws and cop90_aws are surface models only. |
 | `source_collection_choice` | `string` | `latest` | `param` | - | Which survey collection to use, for sources published as several (gb_sct_lidar). | latest takes the newest collection with tiles in the area and warns if older ones also cover it. A collection name uses that one only: for gb_sct_lidar phase-1, phase-2 (1 m), phase-3, phase-4, phase-5, phase-6 or national-lidar-programme (0.5 m). Collections are never mixed in one DEM. Any other value, or a value other than latest for another source, is an error. |
 | `pc_asset` | `string` | `data` | `param` | - | Asset key within each Planetary Computer STAC item. | Most elevation collections expose the raster as 'data'. Change this only if the collection you are using names it differently. |
 | `ot_dem_type` | `string` | `COP30` | `param` | - | OpenTopography dataset identifier (only used when dem_source is opentopography). | One of: COP30, COP90, SRTMGL1, SRTMGL1_E, SRTMGL3, NASADEM, AW3D30, AW3D30_E, GEDTM30, EU_DTM, ANADEM, CA_MRDEM_DTM, CA_MRDEM_DSM, SRTM15Plus, GEBCOIceTopo, GEBCOSubIceTopo, GEDI_L3. Run -h ot_dem_type for a table giving data type, grid spacing, coverage and purpose, or see https://portal.opentopography.org/apidocs/#/Public/getGlobalDem. Anything else is rejected before the request is sent. Every one of these datasets carries a citation requirement; the citation for the dataset you used is printed at the end of a successful run. THE API KEY IS NOT A PARAMETER: set the OT_API_KEY environment variable, or set OT_API_KEY_FILE to a file containing it. Parameter files are routinely committed and every parameter is echoed at the end of a run, so a key must never be written here. |
-| `prefetch_source` | `string` | `cop30_aws` | `param` | - | Source for coarse prefetch in bounds_mode: outlets. | Defaults to keyless cop30_aws. Can be cop30_aws, planetary_computer, or opentopography. |
+| `prefetch_source` | `string` | `cop30_aws` | `param` | - | Source for coarse prefetch in bounds_mode: outlets. | Defaults to keyless cop30_aws. Can be cop30_aws, cop90_aws, planetary_computer, or opentopography. With outlet_box_choice: reported_area the default is cop90_aws. |
 | `coarse_prefetch_demtype` | `string` | `GEBCOIceTopo` | `param` | - | OpenTopography demtype used for coarse nested prefetch. | Used in outlet mode when prefetch_source is opentopography and credentials are available. |
 | `allow_auth_fallback_to_keyless` | `bool` | `true` | `param` | - | Allow fallback to a keyless source on OpenTopography auth failure. | When true, auth failures in opentopography can fall back to auth_fallback_source. |
 | `auth_fallback_source` | `string` | `cop30_aws` | `param` | - | Fallback source used after OpenTopography auth failure. | Must be keyless: cop30_aws or planetary_computer. |
@@ -1192,10 +1290,30 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `final_verify_expand_factor` | `float` | `1.25` | `param` | - | Expansion factor for final-stage refetch after failed verification. | Must be &gt; 1.0. |
 | `final_verify_max_iters` | `int` | `3` | `param` | - | Maximum final-stage refetch retries after failed verification. | Must be &gt;= 1 when verify_final_resolution_basins is true. |
 | `target_epsg` | `int` | `0` | `param` | - | EPSG code of the output projection. | 0 derives the UTM zone from the bounding box centre, which is normally what you want. Set explicitly to pin a projection, for example when fetching several adjacent areas that must share a grid. UTM is not defined beyond 84 N and 80 S: there use 3413 (Arctic) or 3031 (Antarctic) polar stereographic. |
-| `grid_spacing` | `float` | `30.0` | `param` | - | Output grid spacing in projection units (metres for UTM). | Cells are always square. Copernicus and the other 30 m sources are nominally 30 m. For a catalogue source (e.g. us_3dep) the default, when grid_spacing is not given, is the source's native resolution. Coarser values resample down; finer values interpolate and add no real detail. |
+| `grid_spacing` | `float` | `30.0` | `param` | - | Output grid spacing in projection units (metres for UTM). | Cells are always square. Copernicus and the other 30 m sources are nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, when grid_spacing is not given, is the source's native resolution. Coarser values resample down; finer values interpolate and add no real detail. |
 | `resampling_method` | `string` | `cubic` | `param` | - | GDAL resampling method used when reprojecting. | Cubic is the default because fetched DEM elevations are continuous; it is not a categorical-raster default. Allowed values follow GDAL warp methods: near, bilinear, cubic, cubicspline, lanczos, average, mode, max, min, med, q1, q3. |
 | `size_pixels` | `int` | `0` | `param` | - | Crop an exact square of this many pixels from the centre. | 0 keeps the full reprojected extent. Use a positive value when the output dimensions must be deterministic, for example for test fixtures. The bounding box must be large enough to contain the crop. |
 | `no_data_value` | `float` | `-9999.0` | `param` | - | NoData value written into the output raster. | Matches the lsdtt3 default. Cells outside the source footprint are set to this rather than zero, which would otherwise read as sea level and behave as a large spurious depression in flow routing. |
+
+### Sample points
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `sample_points_layer_name` | `string` | - | `param` | `outlet_points_fname` | Layer of a vector sample-points file. | Empty takes the only (or first) layer. Not used for CSV. |
+| `sample_points_id_columns` | `string` | `sample_id` | `param` | `outlet_points_fname` | Comma list of the columns that identify a sample (e.g. dataset,gauge_id). | Each is read as text and written verbatim as its own output column, so leading zeros survive. A column not in the file is an error. |
+| `sample_points_latitude_column` | `string` | `latitude` | `param` | `outlet_points_fname` | CSV column holding the sample latitude. | WGS84 decimal degrees. Not used for vector input. |
+| `sample_points_longitude_column` | `string` | `longitude` | `param` | `outlet_points_fname` | CSV column holding the sample longitude. | WGS84 decimal degrees. Not used for vector input. |
+| `sample_points_reported_area_column` | `string` | `reported_area_km2` | `param` | `outlet_points_fname` | Column holding each sample's reported drainage area in km^2. | Used for area-matched snapping, the DEM-vs-reported area check and too_small_for_dem (a reported area below threshold_contributing_pixels pixels is not snapped). Empty, or a column not in the file, skips all three. |
+
+### Sample basins
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | `outlet_points_fname` | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). Choosing a method, the sample statuses, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `sample_basin_snap_max_search_radius_metres` | `float` | `300` | `param` | `outlet_points_fname` | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres (still accepted, with a warning). |
+| `sample_basin_area_mismatch_tolerance` | `float` | `1.25` | `param` | `outlet_points_fname` | Ratio tolerance (&gt; 1) between the DEM drainage area and the reported area. | A basin with A_dem / A_reported outside [1/tol, tol] has area_check mismatch. Also the matching tolerance of reported_area snapping. Replaces erosion_rate_area_mismatch_tolerance (still accepted, with a warning). |
+| `sample_basin_coarse_coordinate_decimals` | `int` | `-1` | `param` | `outlet_points_fname` | Snap samples with coarse coordinates within a wider radius: a sample whose latitude or longitude, as written in a CSV, has at most this many decimal places. -1 = off. | Such a sample is snapped within sample_basin_coarse_coordinate_snap_max_search_radius_metres, every other one within sample_basin_snap_max_search_radius_metres; area matching applies either way. The precision of a vector layer's coordinates is unknown, so its samples always use the normal radius. |
+| `sample_basin_coarse_coordinate_snap_max_search_radius_metres` | `float` | `2000` | `param` | `outlet_points_fname` | Search radius in metres for samples with coarse coordinates. | Used only when sample_basin_coarse_coordinate_decimals &gt;= 0. Converted to pixels with the cell size and rounded up. |
 
 ### Size limits
 
@@ -1214,5 +1332,24 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `http_connect_timeout_seconds` | `int` | `15` | `param` | - | Maximum seconds to establish a connection. | Keep this short so an offline machine fails promptly. |
 | `http_max_retry` | `int` | `3` | `param` | - | Number of retries on a transient HTTP failure. | Cloud storage occasionally returns 5xx responses; retrying absorbs those without failing the run. |
 | `cache_dir` | `string` | - | `param` | - | Optional directory for caching fetched rasters. | Empty (the default) means no caching: the fetch always runs. When set, a previously fetched raster covering the same request is reused instead of downloading again. |
+| `run_source_link_check` | `bool` | `false` | `param` | - | Check that each download link this tool uses still works, then stop. | Sends one small keyless request per link (a catalogue or capabilities document, an API document, or the first kilobytes of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the tool needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every DEM source, or only dem_source when dem_source is set in the parameter file. Downloads no data and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
+
+### Void filling
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `run_fetched_nodata_fill` | `bool` | `false` | `switch` | - | Fill the NoData voids of the fetched DEM from a second DEM source. | After the fetch, nodata_fill_secondary_source is fetched over the same area (padded by one of its pixels plus the resampling kernel, at its native resolution, held in memory and discarded), put onto the fetched grid, and the voids are filled with nodata_fill_method_choice; the DEM is then rewritten with LSDTT_NODATA_FILL_* provenance. For GEM-15 (gem15), whose water bodies, salt pans, snow/ice and some dense forest are NoData. The sea is never filled (nodata_fill_sea_tolerance_metres). A secondary that cannot be fetched is fatal: no unfilled DEM is left in place of the filled one. An area with no valid cell is kept rather than refused, so it can be filled (with nodata_fill_scope_choice: all). Not available with bounds_mode: outlets. The cache (cache_dir) holds the raw fetch, never the filled one. |
+| `nodata_fill_secondary_source` | `string` | `cop30_aws` | `param` | `run_fetched_nodata_fill` | The DEM source the voids are filled from (any dem_source). | cop30_aws (the default: Copernicus GLO-30, keyless, global, EGM2008 like GEM-15 v1.1) covers the GEM-15 voids. GLO-30 is a SURFACE model: filling a terrain model (the gem15 default) from it carries canopy and buildings at the void rim, which delta_surface reduces with a robust rim offset. A keyed source (opentopography) uses the same key as dem_source (OT_API_KEY or OT_API_KEY_FILE). A failed or stale secondary link names the void-fill secondary in its message. |
+| `nodata_fill_method_choice` | `string` | `delta_surface` | `param` | `run_fetched_nodata_fill` | Method for filling nodata voids: laplacian, iterative_weighted_average, delta_surface, secondary_direct or flat_minimum. | laplacian: smooth Dirichlet interpolation from the void rim. iterative_weighted_average: fast, well-suited to thin voids. Both fill only voids not touching the raster edge, and turn a river void into a surface at bank height. delta_surface (needs nodata_fill_secondary_source): the secondary's shape kept, offset by the primary - secondary difference measured on a 2-pixel ring round each void (median, outliers beyond 3 MADs rejected) and interpolated across the void; after Grohman, Kroenung &amp; Strebeck (2006), recommended for rivers and lakes. secondary_direct (needs nodata_fill_secondary_source): secondary values pasted in, leaving a step at the rim (for comparison). flat_minimum: each void set to its lowest rim elevation (closed lakes; wrong for rivers). With delta_surface and secondary_direct, interior voids the secondary also misses are filled by laplacian. Used when run_fetched_nodata_fill is true. |
+| `nodata_fill_scope_choice` | `string` | `all` | `param` | `run_fetched_nodata_fill` | Which voids are filled: interior or all. | interior: only voids not connected to the raster edge through NoData. all: voids touching the edge too (a river or lake leaving the DEM, an all-NoData area); needs delta_surface or secondary_direct and nodata_fill_secondary_source, because extrapolating a membrane off the edge is refused. The sea is never filled in either case (see sea_mask_fname, nodata_fill_min_elevation and nodata_fill_sea_tolerance_metres). Used when run_fetched_nodata_fill is true. |
+| `nodata_fill_sea_tolerance_metres` | `float` | `0.5` | `param` | `run_fetched_nodata_fill` | Band around 0 m (metres, +/-) within which a secondary cell counts as sea. | A void cell is sea, and stays NoData, when a flood from the raster edge through void cells reaches it and the secondary there is NoData or within this band of 0 m (GLO-30 stores the sea surface at 0 m). Decided per cell, so an estuary joined to a river void is split. Land below sea level (a salt pan at -80 m, the Dead Sea) is not within the band and is filled. On a measured coast 99.27 % of the sea voids were within 0.5 m. Low coastal land near 0 m joined to the sea void can be called sea: give the coastline as sea_mask_fname to fill every land void. Not used when sea_mask_fname or nodata_fill_min_elevation is given. Used when run_fetched_nodata_fill is true. |
+| `nodata_fill_min_elevation` | `float` | `-9999` | `param` | `run_fetched_nodata_fill` | Edge-connected voids whose secondary is below this elevation (m) are sea and stay NoData. -9999 = off. | Replaces the about-0 m rule (nodata_fill_sea_tolerance_metres) when set: a void cell is sea when a flood from the raster edge through void cells reaches it and the secondary there is NoData or below this value. Interior voids are never sea by it. Off by default so that land below sea level is never removed unasked; set it below the lowest land in the area (e.g. -100 for a coast whose land dips below 0 m on the geoid). Ignored, with a warning, when sea_mask_fname is given. Used when run_fetched_nodata_fill is true. |
+| `nodata_fill_allow_datum_mismatch` | `bool` | `false` | `param` | `run_fetched_nodata_fill` | Fill even when the DEM and the secondary carry different vertical datums. | Each side's LSDTT_VERTICAL_DATUM tag (stamped by lsdtt-fetch-raster) is read. Both present and different: the fill is refused unless this is true. Either missing (most rasters not fetched by lsdtt3): a warning names the assumption that both are on the same datum. Used when run_fetched_nodata_fill is true. |
+| `write_nodata_fill_code_raster` | `bool` | `false` | `switch` | `run_fetched_nodata_fill` | Write a raster of what the void fill did per cell (&lt;write_fname&gt;_nodata_fill_code.tif). | uint8: 0 valid in the DEM, 1 filled by an algorithm (laplacian, iterative_weighted_average), 2 secondary + delta (delta_surface), 3 secondary pasted in, 4 left NoData, 5 flat_minimum, 6 sea; 255 is NoData. The counts are printed and recorded in the run summary either way. Used when run_fetched_nodata_fill is true. |
+| `nodata_fill_max_iter` | `int` | `10000` | `param` | `run_fetched_nodata_fill` | Maximum iterations for iterative nodata fill methods. | Used when run_fetched_nodata_fill is true. |
+| `sea_mask_fname` | `string` | - | `param` | `run_fetched_nodata_fill` | Vector file of sea (or land) polygons, or a coastline: void cells on the sea side stay NoData and every other void is filled. Empty = off. | For coastal areas: every land void is filled whatever its elevation (land below 0 m, the Dead Sea, Death Valley) and the sea never is; valid cells of the fetched DEM are not changed. Replaces nodata_fill_min_elevation and the about-0 m rule (nodata_fill_sea_tolerance_metres). Relative to read_path unless absolute; any OGR format and CRS (reprojected); only features meeting the DEM are read, so a national file is fine. Polygons: cells whose centre is inside. Lines (need not be closed): the sea is what a flood from the sea side of the lines reaches without crossing them; if it reaches the land side (a gap, or lines that do not cross the DEM) the sea side within sea_mask_max_distance_metres is used instead, and the log says so. A file with both polygons and lines is refused. |
+| `sea_mask_layer` | `string` | - | `param` | `sea_mask_fname` | Layer of sea_mask_fname to read (empty: the first). | - |
+| `sea_mask_side_choice` | `string` | `auto` | `param` | `sea_mask_fname` | Which side of the vector is sea: auto, sea_inside, land_inside, sea_left, sea_right. | sea_inside / land_inside for polygons; sea_left / sea_right for lines, looking along the direction they were digitised (OpenStreetMap coastlines have the land on the left: sea_right). auto decides from the DEM and logs the evidence: the side whose cells are already nodata much more often, else the side with the lower median elevation (by at least 0.5 m); for lines per line part, from the cells within 3 cells of it. auto refuses when neither tells the sides apart. |
+| `sea_mask_max_distance_metres` | `float` | `500` | `param` | `sea_mask_fname` | Lines only: the fallback after a leak, the sea side within this distance (m) of the lines. | - |
 
 <!-- END GENERATED CLI PARAMETERS -->

@@ -1,0 +1,10 @@
+# spectral_slope_min_wavelength_metres (1920) not less than spectral_slope_max_wavelength_metres (120).
+# Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: slopebandbad
+
+write_output_format: gtiff
+spectral_slope_min_wavelength_metres: 1920
+spectral_slope_max_wavelength_metres: 120

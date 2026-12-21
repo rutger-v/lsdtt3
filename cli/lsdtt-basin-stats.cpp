@@ -37,7 +37,9 @@
 //        b. Extract DEM elevations, slope magnitudes, flow distances
 //        c. Compute descriptive stats and percentiles for each quantity
 //        d. Accumulate channel length by Strahler order (1-6)
-//  14.  Write basin statistics to CSV
+//  14.  Optionally (run_holder_hypsometry) the Hölder exponent alpha on the
+//        whole DEM, then Hölder-conditioned hypsometry per basin
+//  15.  Write basin statistics to CSV
 //
 // IMPORTANT:
 //   - statistics functions assume the supplied flat data are already valid
@@ -53,6 +55,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -96,6 +99,8 @@
 #include "../src/core/lsdtt_csv_table.hpp"
 #include "../src/utils/lsdtt_string_utils.hpp"
 #include "../src/cpu/lsdtt_basin_stats_cpu.hpp"
+#include "../src/cpu/lsdtt_holder_exponent_cpu.hpp"
+#include "../src/cpu/lsdtt_holder_hypsometry_cpu.hpp"
 
 
 static const std::string k_status   = "stable";
@@ -221,7 +226,8 @@ static std::string join_boundary_conditions(
 static lsdtt::lsdtt_vector_schema basin_stats_schema(
     bool has_channel_stats,
     bool has_shape_metrics,
-    bool has_com_bearing)
+    bool has_com_bearing,
+    bool has_holder_hypsometry)
 {
     using FT = lsdtt::lsdtt_vector_field_type;
     lsdtt::lsdtt_vector_schema sch;
@@ -264,6 +270,28 @@ static lsdtt::lsdtt_vector_schema basin_stats_schema(
         for (int o = 1; o <= 6; ++o)
             add("channel_length_O" + std::to_string(o), FT::double_type);
     }
+    // Hölder-conditioned hypsometry (run_holder_hypsometry), last. Prefixed
+    // holder_ to keep holder_I_hyp apart from the shape metrics'
+    // hypsometric_integral.
+    if (has_holder_hypsometry)
+    {
+        add("holder_valid", FT::int64_type);
+        add("holder_message", FT::string_type);
+        for (const char* f : {"holder_n_cells", "holder_n_excluded_dem_nodata",
+                              "holder_n_excluded_alpha_below_floor",
+                              "holder_n_excluded_alpha_other", "holder_n_bands"})
+            add(f, FT::int64_type);
+        for (const char* f : {"holder_z_lower_bound", "holder_z_upper_bound",
+                              "holder_alpha_lower_bound", "holder_alpha_upper_bound",
+                              "holder_I_hyp", "holder_I_alpha",
+                              "holder_hyp_residual_sd", "holder_hyp_residual_skewness",
+                              "holder_hyp_residual_excess_kurtosis", "holder_hyp_theta",
+                              "holder_alpha_residual_sd", "holder_alpha_residual_skewness",
+                              "holder_alpha_residual_excess_kurtosis", "holder_alpha_theta"})
+            add(f, FT::double_type);
+        add("holder_n_single_value_alpha_bands", FT::int64_type);
+        add("holder_n_single_value_z_bands", FT::int64_type);
+    }
     return sch;
 }
 
@@ -271,7 +299,8 @@ static std::vector<lsdtt::lsdtt_vector_field_value> basin_stats_values(
     const basin_stats_record& row,
     bool has_channel_stats,
     bool has_shape_metrics,
-    bool has_com_bearing)
+    bool has_com_bearing,
+    bool has_holder_hypsometry)
 {
     std::vector<lsdtt::lsdtt_vector_field_value> v;
     v.emplace_back(static_cast<std::int64_t>(row.basin_id));
@@ -316,6 +345,39 @@ static std::vector<lsdtt::lsdtt_vector_field_value> basin_stats_values(
             v.emplace_back(it != row.channel_length_by_order.end() ? it->second : 0.0);
         }
     }
+    if (has_holder_hypsometry)
+    {
+        // For an invalid basin the statistics are NaN; the counts, n_bands
+        // (the number the band rule asked for) and the normalisation bounds
+        // keep whatever was reached (NaN if not reached), which is what the
+        // message refers to.
+        const lsdtt::lsdtt_holder_hypsometry_result& hy = row.holder_hypsometry;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const auto stat = [&](double d) { return hy.valid ? d : nan; };
+        v.emplace_back(static_cast<std::int64_t>(hy.valid ? 1 : 0));
+        v.emplace_back(hy.valid ? std::string() : hy.message);
+        v.emplace_back(static_cast<std::int64_t>(hy.n_cells));
+        v.emplace_back(static_cast<std::int64_t>(hy.n_excluded_z_invalid));
+        v.emplace_back(static_cast<std::int64_t>(row.holder_n_excluded_alpha_below_floor));
+        v.emplace_back(static_cast<std::int64_t>(hy.n_excluded_alpha_invalid -
+                                                 row.holder_n_excluded_alpha_below_floor));
+        v.emplace_back(static_cast<std::int64_t>(hy.n_bands));
+        for (double d : {hy.z_lower_bound, hy.z_upper_bound, hy.alpha_lower_bound,
+                         hy.alpha_upper_bound})
+            v.emplace_back(d);
+        for (double d : {hy.I_hyp, hy.I_alpha,
+                         hy.hyp_given_alpha.residual_sd,
+                         hy.hyp_given_alpha.residual_skewness,
+                         hy.hyp_given_alpha.residual_excess_kurtosis,
+                         hy.hyp_given_alpha.theta,
+                         hy.alpha_given_z.residual_sd,
+                         hy.alpha_given_z.residual_skewness,
+                         hy.alpha_given_z.residual_excess_kurtosis,
+                         hy.alpha_given_z.theta})
+            v.emplace_back(stat(d));
+        v.emplace_back(static_cast<std::int64_t>(hy.hyp_given_alpha.n_single_value_bands));
+        v.emplace_back(static_cast<std::int64_t>(hy.alpha_given_z.n_single_value_bands));
+    }
     return v;
 }
 
@@ -332,10 +394,12 @@ static void write_basin_stats_table(
     const std::string&                     crs_wkt,
     bool                                   has_channel_stats,
     bool                                   has_shape_metrics,
-    bool                                   has_com_bearing)
+    bool                                   has_com_bearing,
+    bool                                   has_holder_hypsometry)
 {
     const lsdtt::lsdtt_vector_schema sch =
-        basin_stats_schema(has_channel_stats, has_shape_metrics, has_com_bearing);
+        basin_stats_schema(has_channel_stats, has_shape_metrics, has_com_bearing,
+                           has_holder_hypsometry);
     lsdtt::lsdtt_data_loader writer;
     if (fmt == lsdtt::point_output_format::csv)
     {
@@ -345,7 +409,8 @@ static void write_basin_stats_table(
         {
             std::vector<std::string> line;
             for (const auto& value :
-                 basin_stats_values(row, has_channel_stats, has_shape_metrics, has_com_bearing))
+                 basin_stats_values(row, has_channel_stats, has_shape_metrics, has_com_bearing,
+                                    has_holder_hypsometry))
                 line.push_back(lsdtt::vector_field_value_to_string(value));
             cells.push_back(std::move(line));
         }
@@ -359,7 +424,7 @@ static void write_basin_stats_table(
     for (const auto& row : rows)
         writer.write_point(row.outlet_x, row.outlet_y,
                            basin_stats_values(row, has_channel_stats, has_shape_metrics,
-                                              has_com_bearing));
+                                              has_com_bearing, has_holder_hypsometry));
     writer.finish_vector_write();
 }
 
@@ -544,59 +609,21 @@ int main(int argc, char* argv[])
         "Output format", "io", ""};
 
     // --- Basin outlets ---
-    string_default_map["basin_outlet_fname"] = "NULL";
-    help_map["basin_outlet_fname"] = {"string","NULL",
-        "CSV file of requested basin outlet points.",
+    // The shared basin_outlet_* family, with two differences that say why in
+    // the help: the outlets are a CSV only (gauge columns kept), and snapping
+    // defaults to none.
+    lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map, float_default_map,
+                                           string_default_map, help_map);
+    help_map["basin_outlet_fname"][2] = "CSV file of requested basin outlet points.";
+    help_map["basin_outlet_fname"][3] =
         "Required. CSV must contain columns named latitude and longitude. "
         "Optional columns: gauge_id, gauge_name. "
-        "Coordinates are interpreted as WGS84 (EPSG:4326) decimal degrees.",
-        "Basin outlets", "param", ""};
-
-    // --- Basin outlet snapping ---
+        "Coordinates are interpreted as WGS84 (EPSG:4326) decimal degrees.";
     string_default_map["basin_outlet_snapping_method"] = "none";
-    help_map["basin_outlet_snapping_method"] = {"string","none",
-        "Optional snapping of basin outlet CSV points to pixels that exceed "
-        "a contributing-pixel threshold.",
-        "Unlike extraction workflows, basin statistics defaults to none so an "
-        "authoritative gauge/outlet pixel is not moved implicitly. Allowed values: "
-        "none, expanding_square, downstream, largest_area. "
-        "none: use the mapped raster pixel directly. "
-        "expanding_square: search outward ring-by-ring until a qualifying pixel "
-        "is found. downstream: follow the D8 receiver chain until a qualifying "
-        "pixel is found. largest_area: take the pixel with the most "
-        "contributing pixels in the square of half-width "
-        "basin_outlet_snap_max_search_radius_pixels, if it is a qualifying "
-        "pixel (a large radius can jump onto a bigger neighbouring river).",
-        "Basin outlet snapping", "param", ""
-    };
-
-    int_default_map["basin_outlet_contributing_pixels_threshold"] =
-        lsdtt::default_basin_outlet_contributing_pixels_threshold;
-    help_map["basin_outlet_contributing_pixels_threshold"] = {"int",
-        std::to_string(lsdtt::default_basin_outlet_contributing_pixels_threshold),
-        "Contributing-pixel threshold used for optional basin outlet snapping.",
-        "This is the total number of upslope contributing pixels from the "
-        "flow-routing object, not the number of direct donors to a pixel.",
-        "Basin outlet snapping", "param", ""
-    };
-
-    int_default_map["basin_outlet_snap_min_search_radius_pixels"] = 0;
-    help_map["basin_outlet_snap_min_search_radius_pixels"] = {"int","0",
-        "Minimum expanding-square snapping search radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square. "
-        "0 means the mapped input pixel is tested first.",
-        "Basin outlet snapping", "param", ""
-    };
-
-    int_default_map["basin_outlet_snap_max_search_radius_pixels"] = 25;
-    help_map["basin_outlet_snap_max_search_radius_pixels"] = {"int","25",
-        "Maximum expanding-square snapping search radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square or "
-        "largest_area. For expanding_square the search stops at the first radius "
-        "containing one or more qualifying pixels; for largest_area it is the "
-        "half-width of the square searched.",
-        "Basin outlet snapping", "param", ""
-    };
+    help_map["basin_outlet_snapping_method"][1] = "none";
+    help_map["basin_outlet_snapping_method"][3] +=
+        " Basin statistics defaults to none (not downstream as elsewhere) so an "
+        "authoritative gauge/outlet pixel is not moved implicitly.";
 
     // --- Sea removal ---
     lsdtt::declare_min_elevation_parameter(float_default_map, help_map, 0.0f, "Sea removal");
@@ -751,6 +778,54 @@ int main(int argc, char* argv[])
         "form factor, solidity) are unaffected.",
         "Basin shape metrics", "param", "calculate_shape_metrics"};
 
+    // --- Hölder-conditioned hypsometry per basin ---
+    // Declared here rather than shared: unlike lsdtt-spectral-analysis, alpha
+    // is computed inside this switch, so there is no run_holder_exponent.
+    bool_default_map["run_holder_hypsometry"] = false;
+    help_map["run_holder_hypsometry"] = {"bool","false",
+        "Compute Holder-conditioned hypsometry for each basin.",
+        "After Keylock et al. (2020). The pointwise Holder exponent alpha is "
+        "computed once on the whole DEM (after sea masking and the "
+        "interior_nodata_method; the holder_ window, scale, floor and estimator "
+        "options), so a window near a basin edge sees the neighbouring terrain; "
+        "only cells within the largest window radius of the DEM edge or of "
+        "nodata (and cells below the floor) get no alpha. Then, for each basin, "
+        "over its cells with both an elevation and an alpha: z and alpha are "
+        "normalised to z* and alpha* in [0, 1] within the basin "
+        "(holder_hypsometry_normalisation_choice) and split into equal-count "
+        "bands (holder_hypsometry_n_bands; automatic = N / 8000 clamped to "
+        "20..500 for N usable cells). I_hyp = mean z*, I_alpha = mean alpha*; "
+        "the profiles I_hyp|alpha* and I_alpha|z* give residual standard "
+        "deviation, skewness, excess kurtosis and the slope theta, as in "
+        "lsdtt-spectral-analysis. Each band must hold at least 3 cells, so a "
+        "basin needs at least 3 x n_bands usable cells (60 with the automatic "
+        "20 bands). A basin that fails this, or whose bounds coincide, is not "
+        "an error: its row has holder_valid 0, the reason in holder_message "
+        "and NaN statistics. Appends to the basin statistics table, after the "
+        "channel-length columns: holder_valid, holder_message, holder_n_cells, "
+        "holder_n_excluded_dem_nodata, holder_n_excluded_alpha_below_floor, "
+        "holder_n_excluded_alpha_other, holder_n_bands, holder_z_lower_bound, "
+        "holder_z_upper_bound, holder_alpha_lower_bound, "
+        "holder_alpha_upper_bound, holder_I_hyp, holder_I_alpha, "
+        "holder_hyp_residual_sd, holder_hyp_residual_skewness, "
+        "holder_hyp_residual_excess_kurtosis, holder_hyp_theta, "
+        "holder_alpha_residual_sd, holder_alpha_residual_skewness, "
+        "holder_alpha_residual_excess_kurtosis, holder_alpha_theta, "
+        "holder_n_single_value_alpha_bands, holder_n_single_value_z_bands. "
+        "holder_I_hyp under min_max normalisation is the hypsometric integral "
+        "of the cells with an alpha. The estimator, normalisation and window "
+        "radii are printed and recorded in the run summary. Not added to the "
+        "basin polygons.",
+        "Holder hypsometry", "switch", ""};
+
+    // The shared Hölder options (radii in pixels or metres, scales, floor,
+    // estimator) and hypsometry options, with the same names and defaults as
+    // in lsdtt-spectral-analysis.
+    lsdtt::declare_holder_exponent_parameters(
+        int_default_map, float_default_map, string_default_map, help_map);
+    lsdtt::declare_holder_hypsometry_parameters(
+        int_default_map, float_default_map, string_default_map, help_map);
+
     // --- Basin distribution output ---
     bool_default_map["write_basin_pdf_cdf_csv"] = false;
     help_map["write_basin_pdf_cdf_csv"] = {"bool","false",
@@ -865,6 +940,76 @@ int main(int argc, char* argv[])
     {
         std::cerr << "FATAL: basin_length_definition must be one of: "
                   << "flow_path, geometric.\n";
+        return 1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hölder-conditioned hypsometry options, validated before the DEM is read.
+    // As in lsdtt-spectral-analysis: the estimator and normalisation names are
+    // always checked, the numeric options only when run_holder_hypsometry is
+    // on. Radii in metres are converted (and checked) once the DEM is read.
+    // -------------------------------------------------------------------------
+    const bool do_holder_hypsometry = bf["run_holder_hypsometry"];
+
+    // Float options typed as decimals: rounding to 7 decimals restores the
+    // value the user typed (0.1, not 0.100000001).
+    const auto typed_value = [](float v)
+    { return std::round(static_cast<double>(v) * 1.0e7) / 1.0e7; };
+
+    lsdtt::lsdtt_holder_exponent_options hopts;
+    {
+        const std::vector<std::string> bc = pp.get_boundary_conditions();
+        if (!bc.empty()) hopts.boundary_conditions = join_boundary_conditions(bc);
+    }
+    hopts.min_window_radius_pixels = ifs["holder_min_window_radius_pixels"];
+    hopts.max_window_radius_pixels = ifs["holder_max_window_radius_pixels"];
+    hopts.n_window_scales          = ifs["holder_n_window_scales"];
+    hopts.min_valid_scales         = ifs["holder_min_valid_scales"];
+    hopts.min_oscillation_metres   =
+        static_cast<double>(ff["holder_min_oscillation_metres"]);
+    // Per-basin below-floor counts need the mask.
+    hopts.compute_below_floor_mask = true;
+    hopts.n_threads                = ifs["n_threads"];
+    // Window radii in metres: 0 = unset.
+    const double holder_min_radius_metres =
+        typed_value(ff["holder_min_window_radius_metres"]);
+    const double holder_max_radius_metres =
+        typed_value(ff["holder_max_window_radius_metres"]);
+    bool holder_radii_in_metres = false;
+
+    lsdtt::lsdtt_holder_hypsometry_options hyopts;
+    hyopts.min_percentile =
+        typed_value(ff["holder_hypsometry_normalisation_min_percentile"]);
+    hyopts.max_percentile =
+        typed_value(ff["holder_hypsometry_normalisation_max_percentile"]);
+    hyopts.n_bands            = ifs["holder_hypsometry_n_bands"];
+    // Only the summary goes in the table; no per-band vectors per basin.
+    hyopts.compute_profiles   = false;
+    // At least 3 cells per band in every basin (see run_holder_hypsometry).
+    hyopts.min_cells_per_band = 3;
+    hyopts.n_threads          = ifs["n_threads"];
+    try
+    {
+        hopts.estimator_choice = lsdtt::holder_estimator_from_name(
+            lsdtt::to_lower_ascii(sf["holder_estimator_algorithm_choice"]));
+        hyopts.normalisation_choice = lsdtt::holder_hypsometry_normalisation_from_name(
+            lsdtt::to_lower_ascii(sf["holder_hypsometry_normalisation_choice"]));
+        if (do_holder_hypsometry)
+        {
+            holder_radii_in_metres = lsdtt::validate_holder_window_radius_metres_options(
+                hopts.min_window_radius_pixels, hopts.max_window_radius_pixels,
+                hopts.n_window_scales, holder_min_radius_metres,
+                holder_max_radius_metres);
+            // With radii in metres the pixel options are at their defaults, so
+            // this checks the other options; the radii are checked once the
+            // DEM is read.
+            (void)lsdtt::validate_holder_exponent_options(hopts);
+            lsdtt::validate_holder_hypsometry_options(hyopts);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "\nFATAL: " << e.what() << "\n";
         return 1;
     }
 
@@ -996,6 +1141,30 @@ int main(int argc, char* argv[])
     // Load raster into CPU representation
     // -------------------------------------------------------------------------
     lsdtt::lsdtt_raster_cpu dem(loader);
+
+    // -------------------------------------------------------------------------
+    // Hölder window radii in metres -> pixels. An exception to validating every
+    // option before the DEM is read: the conversion needs the DEM's cell size
+    // (x cell size; x and y must agree to 1e-4 relative). It runs before any
+    // routing or analysis, so a refusal leaves no outputs.
+    // -------------------------------------------------------------------------
+    double holder_cell_size = std::fabs(dem.get_meta().cell_size);
+    if (do_holder_hypsometry && holder_radii_in_metres)
+    {
+        try
+        {
+            holder_cell_size = lsdtt::holder_cell_size_metres(dem.get_meta());
+            hopts.window_radii_pixels = lsdtt::holder_window_radii_from_metres(
+                holder_min_radius_metres, holder_max_radius_metres,
+                hopts.n_window_scales, holder_cell_size);
+            (void)lsdtt::validate_holder_exponent_options(hopts);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "\nFATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
 
     // com_bearing_deg and orientation_deg: grid-relative unless
     // bearings_relative_to_true_north.
@@ -1461,6 +1630,108 @@ int main(int argc, char* argv[])
     // The PDF/CDF writer needs the basin's elevation values, not the record.
     stats_options.collect_elevation_values   = bf["write_basin_pdf_cdf_csv"];
 
+    // -------------------------------------------------------------------------
+    // Hölder exponent on the whole DEM, for the per-basin hypsometry. On `dem`
+    // (sea-masked, interior nodata handled; the raster the statistics use),
+    // not on the pit-filled routing_dem. Each basin then takes its cells from
+    // this one alpha raster inside compute_basin_stats.
+    // -------------------------------------------------------------------------
+    lsdtt::lsdtt_holder_exponent_result holder_result;
+    std::string holder_radii_text, holder_radii_metres_text;
+    if (do_holder_hypsometry)
+    {
+        const std::string estimator_name =
+            lsdtt::holder_estimator_name(hopts.estimator_choice);
+        std::cout << "\n--- Holder exponent (" << estimator_name
+                  << " estimator, whole DEM) ---\n";
+        try
+        {
+            holder_result = lsdtt::compute_holder_exponent(dem, hopts);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: computing the Holder exponent: " << e.what() << "\n";
+            return 1;
+        }
+
+        const lsdtt::lsdtt_holder_exponent_diagnostics& hd = holder_result.diagnostics;
+        // Radii in pixels and in metres (radius x the x cell size), comma
+        // separated for the console and run summary.
+        std::ostringstream radii_text, radii_metres_text;
+        for (std::size_t k = 0; k < hd.radii_pixels.size(); ++k)
+        {
+            radii_text        << (k ? "," : "") << hd.radii_pixels[k];
+            radii_metres_text << (k ? "," : "")
+                              << lsdtt::csv_number(static_cast<double>(hd.radii_pixels[k]) *
+                                                   holder_cell_size);
+        }
+        holder_radii_text        = radii_text.str();
+        holder_radii_metres_text = radii_metres_text.str();
+
+        std::cout << "  Window radii (pixels)   : " << holder_radii_text << "\n";
+        std::cout << "  Window radii (metres)   : " << holder_radii_metres_text << "\n";
+        if (holder_radii_in_metres)
+            std::cout << "  Radii from              : holder_min/max_window_radius_metres ("
+                      << lsdtt::csv_number(holder_min_radius_metres) << " to "
+                      << lsdtt::csv_number(holder_max_radius_metres)
+                      << " m at cell size " << lsdtt::csv_number(holder_cell_size)
+                      << " m)\n";
+        else
+            std::cout << "  Radii from              : holder_min/max_window_radius_pixels\n";
+        std::cout << "  Cells with data         : " << hd.n_input_valid_cells << "\n";
+        std::cout << "  Cells given alpha       : " << hd.n_alpha_cells << "\n";
+        std::cout << "  Cells below the floor   : " << hd.n_below_floor_cells << "\n";
+        std::cout << "  Wall time               : " << hd.total_seconds << " s\n";
+
+        const bool percentile_norm = hyopts.normalisation_choice ==
+            lsdtt::lsdtt_holder_hypsometry_options::normalisation::percentile;
+        const std::string norm_name =
+            lsdtt::holder_hypsometry_normalisation_name(hyopts.normalisation_choice);
+        std::cout << "  Hypsometry normalisation: " << norm_name;
+        if (percentile_norm)
+            std::cout << " (percentiles " << hyopts.min_percentile << " to "
+                      << hyopts.max_percentile << ")";
+        std::cout << "\n  Hypsometry bands        : "
+                  << (hyopts.n_bands > 0 ? std::to_string(hyopts.n_bands)
+                                         : std::string("automatic per basin"))
+                  << ", at least " << hyopts.min_cells_per_band << " cells per band\n";
+
+        lsdtt::lsdtt_run_record::add_provenance("holder_estimator_algorithm_choice",
+                                                estimator_name);
+        lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_pixels",
+                                                holder_radii_text);
+        lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_metres",
+                                                holder_radii_metres_text);
+        if (holder_radii_in_metres)
+        {
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_min_window_radius_metres",
+                lsdtt::csv_number(holder_min_radius_metres));
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_max_window_radius_metres",
+                lsdtt::csv_number(holder_max_radius_metres));
+        }
+        lsdtt::lsdtt_run_record::add_provenance("holder_n_alpha_cells",
+                                                std::to_string(hd.n_alpha_cells));
+        lsdtt::lsdtt_run_record::add_provenance("holder_n_below_floor_cells",
+                                                std::to_string(hd.n_below_floor_cells));
+        lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_normalisation_choice",
+                                                norm_name);
+        if (percentile_norm)
+        {
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_hypsometry_normalisation_min_percentile",
+                lsdtt::csv_number(hyopts.min_percentile));
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_hypsometry_normalisation_max_percentile",
+                lsdtt::csv_number(hyopts.max_percentile));
+        }
+
+        stats_options.holder_alpha            = &holder_result.holder_exponent;
+        stats_options.holder_below_floor_mask = &holder_result.below_floor_mask;
+        stats_options.holder_hypsometry       = &hyopts;
+    }
+
     const std::vector<lsdtt::basin_stats_outlet_result> outlet_results =
         lsdtt::compute_basin_stats(
             *flow, dem, gradient_raster, flow_dist_raster,
@@ -1579,6 +1850,16 @@ int main(int argc, char* argv[])
             std::cout << "  Circularity Rc: " << row_out.circularity_ratio
                       << "  Solidity: " << row_out.solidity << "\n";
         }
+        if (row_out.holder_hypsometry_computed)
+        {
+            const lsdtt::lsdtt_holder_hypsometry_result& hy = row_out.holder_hypsometry;
+            if (hy.valid)
+                std::cout << "  Holder I_hyp  : " << hy.I_hyp << "  I_alpha: " << hy.I_alpha
+                          << "  (" << hy.n_cells << " cells, " << hy.n_bands
+                          << " bands)\n";
+            else
+                std::cout << "  Holder hypsometry not computed: " << hy.message << "\n";
+        }
         if (channel_network != nullptr)
         {
             std::cout << "  Channel len O1: "
@@ -1595,6 +1876,26 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    if (do_holder_hypsometry)
+    {
+        std::int64_t n_valid = 0, n_invalid = 0;
+        double seconds = 0.0;
+        for (const basin_stats_record& r : basin_rows)
+        {
+            (r.holder_hypsometry.valid ? n_valid : n_invalid) += 1;
+            seconds += r.holder_hypsometry.total_seconds;
+        }
+        std::cout << "\n--- Holder-conditioned hypsometry ---\n";
+        std::cout << "  Basins valid            : " << n_valid << "\n";
+        std::cout << "  Basins invalid          : " << n_invalid
+                  << (n_invalid > 0 ? "  (reason in holder_message)" : "") << "\n";
+        std::cout << "  Wall time (all basins)  : " << seconds << " s\n";
+        lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_n_basins_valid",
+                                                std::to_string(n_valid));
+        lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_n_basins_invalid",
+                                                std::to_string(n_invalid));
+    }
+
     // -------------------------------------------------------------------------
     // Write the basin statistics table (point layer or CSV)
     // -------------------------------------------------------------------------
@@ -1604,7 +1905,8 @@ int main(int argc, char* argv[])
             pp.make_output_path("_basin_stats" + lsdtt::output_extension(stats_fmt));
         std::cout << "\nWriting basin statistics: " << stats_out << "\n";
         write_basin_stats_table(stats_out, basin_rows, stats_fmt, meta.crs_wkt,
-                                has_channel_network, do_shape_metrics, do_com_bearing);
+                                has_channel_network, do_shape_metrics, do_com_bearing,
+                                do_holder_hypsometry);
     }
     catch (const std::exception& e)
     {

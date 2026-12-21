@@ -109,6 +109,17 @@ Pixels outside the elevation range are set to nodata. The masked raster is writt
 |---|---|---|---|
 | `min_elevation` | float | `0.0` | Pixels at or below this elevation (metres) are set to nodata. The default of 0.0 removes ocean and below-sea-level artefacts common in global DEMs. Negative values apply as given (for a basin below sea level, set it just below the lowest land); `-9999` disables. |
 | `maximum_elevation` | float | `30000` | Pixels above this elevation (metres) are set to nodata. Reduce to remove artefacts in low-relief study areas. |
+| `sea_mask_fname` | string | _(empty)_ | A coastline or sea vector: the sea side becomes nodata. With `min_elevation: -9999`, removes the sea while keeping land below 0 m. `-h sea_mask_fname` gives the details. |
+
+**The default `min_elevation` of 0 removes land below sea level too**: polders,
+fens, low coasts on some geoids, Death Valley, the Dead Sea. Every run prints a
+`WARNING: elevation thresholds in lsdtt-raster-preprocessing` block giving the
+values used, how many cells each removed, and how many of the removed cells were
+below −1 m. If those are land, lower `min_elevation` below the lowest land, or
+set it to `-9999` and give the coastline as `sea_mask_fname`. Removed cells that
+touch the raster edge are treated as sea and are never refilled.
+`lsdtt-fetch-raster` removes nothing by elevation; see
+[Raster data](../what_is_lsdtt3/raster_data.md#holes-seas-and-nodata).
 
 ---
 
@@ -185,13 +196,28 @@ easting,northing,value
 
 Fill nodata pixels that are completely surrounded by valid data (voids that do not touch the raster edge). Recommended before clipping to a rectangle.
 
+With a second DEM (`nodata_fill_secondary_raster_fname`, any GDAL raster with a
+CRS, warped onto the DEM grid in memory), `nodata_fill_method_choice:
+delta_surface` fills from its shape, shifted to meet the DEM at each hole's
+edge, which keeps rivers as channels where a smooth `laplacian` fill would not;
+and `nodata_fill_scope_choice: all` fills holes that touch the edge too. The
+sea is never filled: cells removed in Step 2 at the edge or by `sea_mask_fname`
+stay nodata, and with a second DEM and no vector, edge-connected holes where it
+is within `nodata_fill_sea_tolerance_metres` (0.5 m) of 0 m are sea. The
+methods, the sea rules and measurements are in
+[Filling holes in a DEM](../design_and_algorithms/void_filling.md).
+
 Output: `<write_fname>_nodata_filled.tif`
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `interior_nodata_method` | string | `sink` | `sink`: interior nodata stay nodata and flow ends there. `fill`: they are filled with `nodata_fill_method_choice` and breaching and pit filling run on the filled DEM. Nodata touching the raster edge is never filled. |
+| `interior_nodata_method` | string | `sink` | `sink`: interior nodata stay nodata and flow ends there. `fill`: they are filled with `nodata_fill_method_choice` and breaching and pit filling run on the filled DEM. Nodata touching the raster edge is filled only with `nodata_fill_scope_choice: all` and a second DEM. |
 | `write_filled_nodata_raster` | bool | `false` | Fill interior nodata and write the result. On its own, the later steps still use the unfilled DEM. |
-| `nodata_fill_method_choice` | string | `laplacian` | Filling algorithm. `laplacian`: smooth Dirichlet interpolation (recommended). `iterative_weighted_average`: faster; well-suited to thin voids. |
+| `nodata_fill_method_choice` | string | `laplacian` | Filling algorithm. `laplacian`: smooth Dirichlet interpolation. `iterative_weighted_average`: faster; well-suited to thin voids. `delta_surface` and `secondary_direct` need `nodata_fill_secondary_raster_fname`; `flat_minimum` sets each hole to its lowest rim elevation. |
+| `nodata_fill_secondary_raster_fname` | string | _(empty)_ | A second DEM to fill from (relative to `read_path`). |
+| `nodata_fill_scope_choice` | string | `interior` | `interior` or `all` (holes touching the edge too; needs a second DEM). |
+| `nodata_fill_sea_tolerance_metres` | float | `0.5` | With a second DEM and no `sea_mask_fname`: edge-connected holes where it is within this of 0 m are sea. |
+| `write_nodata_fill_code_raster` | bool | `false` | Write `<write_fname>_nodata_fill_code.tif`: what was done to each cell. |
 | `nodata_fill_max_iter` | int | `10000` | Maximum iterations for iterative methods. |
 
 ---
@@ -226,7 +252,7 @@ Output files:
 | `breach_before_fill` | bool | `false` | Run breaching before pit filling. The breached DEM is then used as input to the fill step. Recommended for lidar DEMs where channelised flow paths must be carved before residual pits are filled. |
 | `fill_remainder_after_breach` | bool | `true` | Fill pits that could not be fully breached. Used with `breach_before_fill` or least-cost breaching. |
 | `breach_algorithm_choice` | string | `lindsay2016` | Breaching algorithm. `lindsay2016`: Lindsay (2016) efficient breaching. `least_cost`: Lindsay (2020) pit-centric least-cost breaching. |
-| `breach_lc_max_dist` | int | `1000` | Maximum search radius in pixels for least-cost breaching. Only used when `breach_algorithm_choice` is `least_cost`. |
+| `breach_lc_max_dist` | int | `1000` (`breach_lc_edge_policy: outlet`) / `100` (`whitebox`) | Maximum breach path length in cells for least-cost breaching, counted in steps from the pit (a diagonal step counts as one), not a radius. Pits needing a longer path are left unbreached. Only used when `breach_algorithm_choice` is `least_cost`. |
 | `breach_lc_max_cost` | float | unlimited | Maximum total elevation lowering allowed for a breach path. Paths requiring more lowering are skipped. Only used when `breach_algorithm_choice` is `least_cost`. |
 | `breach_lc_flat_increment` | float | `0.0` | Small elevation increment added along flat breach paths to ensure drainage. Only used when `breach_algorithm_choice` is `least_cost`. |
 
@@ -516,8 +542,18 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `interior_nodata_method` | `string` | `sink` | `param` | - | How nodata pixels inside the DEM are treated: sink or fill. | Interior nodata are nodata pixels not connected to the raster edge through other nodata (isolated voids, moulins, masked lakes). sink (the default, unchanged behaviour): they are outlets, so flow that reaches them ends there, as at the DEM edge; use this for real internal drainage (e.g. moulins on an ice sheet). fill: they are interpolated with nodata_fill_method_choice before any filling or routing, so flow passes across them; use this for data voids. Nodata connected to the edge (e.g. sea removed by min_elevation) is never filled and always acts as an open boundary. |
-| `nodata_fill_method_choice` | `string` | `laplacian` | `param` | `interior_nodata_method=fill` | Method for filling interior nodata pixels. | laplacian: smooth Dirichlet interpolation (recommended). iterative_weighted_average: fast, well-suited to thin voids. Used when interior_nodata_method is fill. |
+| `nodata_fill_method_choice` | `string` | `laplacian` | `param` | - | Method for filling nodata voids: laplacian, iterative_weighted_average, delta_surface, secondary_direct or flat_minimum. | laplacian: smooth Dirichlet interpolation from the void rim. iterative_weighted_average: fast, well-suited to thin voids. Both fill only voids not touching the raster edge, and turn a river void into a surface at bank height. delta_surface (needs nodata_fill_secondary_raster_fname): the secondary's shape kept, offset by the primary - secondary difference measured on a 2-pixel ring round each void (median, outliers beyond 3 MADs rejected) and interpolated across the void; after Grohman, Kroenung &amp; Strebeck (2006), recommended for rivers and lakes. secondary_direct (needs nodata_fill_secondary_raster_fname): secondary values pasted in, leaving a step at the rim (for comparison). flat_minimum: each void set to its lowest rim elevation (closed lakes; wrong for rivers). With delta_surface and secondary_direct, interior voids the secondary also misses are filled by laplacian. Used when interior_nodata_method is fill or write_filled_nodata_raster is true. |
 | `nodata_fill_max_iter` | `int` | `10000` | `param` | `interior_nodata_method=fill` | Maximum iterations for iterative nodata fill methods. | Used when interior_nodata_method is fill. |
+
+### Void filling
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `nodata_fill_secondary_raster_fname` | `string` | - | `param` | - | A second DEM to fill the voids from (empty: none). | Relative to read_path unless absolute. Any GDAL raster with a CRS and any cell size: it is warped onto the DEM grid in memory (resampling_method; cells whose kernel touches its NoData or edge are not used), so give it a margin beyond the DEM. Needed by delta_surface and secondary_direct and by nodata_fill_scope_choice: all; with the other methods it only marks the sea (nodata_fill_sea_tolerance_metres). Elevations in metres. Used when interior_nodata_method is fill or write_filled_nodata_raster is true. |
+| `nodata_fill_scope_choice` | `string` | `interior` | `param` | - | Which voids are filled: interior or all. | interior: only voids not connected to the raster edge through NoData. all: voids touching the edge too (a river or lake leaving the DEM, an all-NoData area); needs delta_surface or secondary_direct and nodata_fill_secondary_raster_fname, because extrapolating a membrane off the edge is refused. The sea is never filled in either case (see sea_mask_fname, min_elevation and nodata_fill_sea_tolerance_metres). Used when interior_nodata_method is fill or write_filled_nodata_raster is true. |
+| `nodata_fill_sea_tolerance_metres` | `float` | `0.5` | `param` | - | Band around 0 m (metres, +/-) within which a secondary cell counts as sea. | A void cell is sea, and stays NoData, when a flood from the raster edge through void cells reaches it and the secondary there is NoData or within this band of 0 m (GLO-30 stores the sea surface at 0 m). Decided per cell, so an estuary joined to a river void is split. Land below sea level (a salt pan at -80 m, the Dead Sea) is not within the band and is filled. On a measured coast 99.27 % of the sea voids were within 0.5 m. Low coastal land near 0 m joined to the sea void can be called sea: give the coastline as sea_mask_fname to fill every land void. Cells removed by sea_mask_fname, and cells removed by min_elevation that touch the raster edge, are always sea; with sea_mask_fname every other void is land. Used when interior_nodata_method is fill or write_filled_nodata_raster is true. |
+| `nodata_fill_allow_datum_mismatch` | `bool` | `false` | `param` | - | Fill even when the DEM and the secondary carry different vertical datums. | Each side's LSDTT_VERTICAL_DATUM tag (stamped by lsdtt-fetch-raster) is read. Both present and different: the fill is refused unless this is true. Either missing (most rasters not fetched by lsdtt3): a warning names the assumption that both are on the same datum. Used when interior_nodata_method is fill or write_filled_nodata_raster is true. |
+| `write_nodata_fill_code_raster` | `bool` | `false` | `switch` | - | Write a raster of what the void fill did per cell (&lt;write_fname&gt;_nodata_fill_code.tif). | uint8: 0 valid in the DEM, 1 filled by an algorithm (laplacian, iterative_weighted_average), 2 secondary + delta (delta_surface), 3 secondary pasted in, 4 left NoData, 5 flat_minimum, 6 sea; 255 is NoData. The counts are printed and recorded in the run summary either way. Used when interior_nodata_method is fill or write_filled_nodata_raster is true. |
 
 ### Clip to rectangle
 

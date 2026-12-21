@@ -34,9 +34,10 @@ Keys use `snake_case`. All keys and their defaults are listed under
 1. Load the DEM, fill pits (skipped with `raster_is_filled: true`) and build
    D8 routing.
 2. Read the outlets from `basin_outlet_fname` (a CSV with `latitude` and
-   `longitude` columns, WGS84), snap them with `basin_outlet_snapping_method`
-   (default `downstream`; also `expanding_square`, `largest_area` and `none`)
-   and extract each basin.
+   `longitude` columns, WGS84, or a FlatGeobuf or GeoPackage point layer), snap them with `basin_outlet_snapping_method`
+   (default `downstream`; also `expanding_square`, `largest_area` and `none`;
+   see [From points to basins](../design_and_algorithms/points_to_basins.md))
+   and extract each basin. Basins that touch the DEM edge or nodata are kept.
 3. Trace each basin's outline.
 4. If a slope–area output is requested, build D-infinity routing on the filled
    DEM for the drainage area.
@@ -103,11 +104,21 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `raster_is_filled` | `bool` | `false` | `switch` | - | Assert that the input raster has ALREADY been pit-filled. | ASKS: has the input already been filled? Filling is REQUIRED for this analysis, so this switch does not choose whether to fill -- it only lets the tool skip filling a surface that is filled already. Setting it true for a DEM that still contains pits gives BAD routing, not different routing. Do not confuse this with fill_before_routing, which asks whether to fill at all. |
 | `fill_flat_resolution_choice` | `string` | `inline_gradient` | `param` | - | How flats are made drainable: inline_gradient, barnes2014b_gradient or barnes2014b_float_step. | inline_gradient (default, unchanged): the Priority-Flood fill imposes fill_min_slope during the flood. The barnes2014b options make flow converge across flats (Barnes et al. 2014, doi:10.1016/j.cageo.2013.01.009). barnes2014b_gradient uses fill_min_slope (m/m, must be &gt; 0) as the minimum gradient; flats are raised about 3-4x more, capped below their rims, and capped flats are reported. barnes2014b_float_step is equivalent to RichDEM ResolveFlats on float32 in its first pass: it ignores fill_min_slope and its slopes depend on elevation (of order ULP(z) / cell size). With either barnes2014b option the result is always routable: cells the first pass leaves without a lower neighbour are refilled and resolved again (up to 4 rounds), and any still left are raised by a final priority-flood pass by one float32 step each; the report gives the rounds and the cells changed after the first pass. |
 
+### Basin outlets
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of requested basin outlet points (CSV, FlatGeobuf or GeoPackage). | Format is auto-detected from the file extension: *.csv is read as a text file with latitude and longitude columns (WGS84 / EPSG:4326 decimal degrees); *.fgb or *.gpkg is read as a point vector layer in its own CRS, which is then transformed to the raster CRS. For CSV inputs the file must contain columns named exactly 'latitude' and 'longitude'. For vector inputs all features must be point geometry. |
+| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | How outlet points are snapped onto the channel network. | Allowed values: none, expanding_square, downstream, largest_area. none: use the mapped raster pixel directly. expanding_square: search outward ring-by-ring until a pixel reaching basin_outlet_contributing_pixels_threshold is found. downstream: follow the D8 receiver chain until a qualifying pixel is found. largest_area: take the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold (a large radius can jump onto a bigger neighbouring river). Choosing a method, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold a pixel must reach (&gt;=) to accept an outlet. | This is the total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Used only when basin_outlet_snapping_method is not none. It is a separate quantity from threshold_contributing_pixels, which sets where the channel network begins. |
+| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. 0 means the mapped input pixel is tested first. |
+| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area. For expanding_square the search stops at the first radius containing one or more qualifying pixels; for largest_area it is the half-width of the square searched. |
+| `write_basin_outlet_snap_csv` | `bool` | `false` | `param` | `basin_outlet_fname` | Write a per-point report of the basin outlet snapping (&lt;write_fname&gt;_basin_outlet_snap.csv). | One row per point read from basin_outlet_fname, in file order: the point as read, whether it mapped onto the grid, the snapping method and its result (snapped row/col/x/y, distance moved, search radius or downstream steps, contributing pixels). outcome is snapped, not_on_grid, snap_failed or not_snapped (method none, mapped pixel used as it is). It reports snapping only; a snapped outlet the analysis later leaves out (for example one that is off the channel network) is reported in the log. |
+
 ### Input &amp; Routing
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `basin_outlet_fname` | `string` | `NULL` | `param` | - | Required file of requested basin outlet points (CSV format). | Must contain columns exactly named 'latitude' and 'longitude'. |
 | `boundary_conditions` | `string` | `oooo` | `param` | - | Boundary conditions for flow routing. | Four characters (north, east, south, west). o = open, n = no-flux, p = periodic, b = forced baselevel outlet. |
 | `fill_min_slope` | `float` | `0.0001` | `param` | - | Minimum slope (m/m) imposed by pit filling or flat resolution. | inline_gradient (default): imposed during the Priority-Flood fill, so used only when raster_is_filled is false. barnes2014b_gradient: the minimum gradient across flats, also on a raster_is_filled input. barnes2014b_float_step: ignored. |
 
@@ -116,15 +127,6 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `threshold_contributing_pixels` | `int` | `1000` | `param` | - | Contributing-pixel threshold defining a channel head. | The total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Reduce this value to extract a denser network. This is a PIXEL COUNT and therefore depends on the grid resolution: the equivalent drainage area is threshold_contributing_pixels x cell area. Where a genuine area is wanted instead, the convention is &lt;what&gt;_area_threshold_m2. |
-
-### Snapping options
-
-| Parameter | Type | Default | Role | Parent | Description | Guidance |
-|---|---|---|---|---|---|---|
-| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | Method to snap CSV points to the routing object. | none: uses mapped pixel. downstream: follows flow path. expanding_square: searches outward until channel hit. largest_area: the pixel with the most contributing pixels within basin_outlet_snap_max_search_radius_pixels. |
-| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Pixel threshold for confirming an outlet snap. | Defines the required D8 accumulation to arrest snapping. |
-| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | `basin_outlet_snapping_method` | Minimum expanding-square search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. |
-| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | `basin_outlet_snapping_method` | Maximum expanding-square search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area (the half-width of the square searched). |
 
 ### Smoothing Scales &amp; Polyfit
 

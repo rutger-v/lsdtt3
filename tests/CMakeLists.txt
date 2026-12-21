@@ -422,6 +422,74 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "D8 round-trip fidelity (interior)"
 )
 
+# The OCN's own graph as an ArcMap D8 raster (write_arcmap_d8_flowdirection_raster).
+# Every land cell is coded (100 % valid); the engine-level identity (imposed
+# routing reproduces every OCN receiver) is unit_flow_d8_imposed_ocn_graph.
+# Also the fixture for smoke_channel_network_analysis_imposed_ocn.
+add_lsdtt_cli_smoke_test(
+    smoke_synthetic_networks_flow_direction
+    lsdtt-synthetic-networks
+    synthetic_networks_flow_direction.param.in
+    ocnfd_ocn_d8_flow_direction.tif
+    --expect ocnfd_ocn_dem.tif
+    --expect-raster-size ocnfd_ocn_d8_flow_direction.tif:48x48
+    --expect-valid-percent-100 ocnfd_ocn_d8_flow_direction.tif
+    --stdout-contains "(ArcMap D8 codes of the OCN receivers)"
+)
+lsdtt_set_tests_properties(smoke_synthetic_networks_flow_direction PROPERTIES
+    FIXTURES_SETUP ocn_flow_direction_fixture)
+
+# Tokunaga statistics on the OCN's own graph: the direction raster imposed on
+# the DEM with closed edges (nnnn), so no basin is truncated. 2303 cells
+# coded, one outlet; the order table is pinned (characterisation of the
+# fixed-seed OCN; the counts and fits themselves are verified against an
+# independent recount in unit_channel_tokunaga_dem_network).
+add_lsdtt_cli_smoke_test(
+    smoke_channel_network_analysis_imposed_ocn
+    lsdtt-channel-network-analysis
+    channel_network_analysis_imposed_ocn.param.in
+    cnaocn_tokunaga_summary_fit.csv
+    --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_synthetic_networks_flow_direction/out"
+    --expect cnaocn_tokunaga_summary_order_counts.csv
+    --expect cnaocn_tokunaga_summary_pair_counts.csv
+    --expect cnaocn_tokunaga_summary_offset_stats.csv
+    --expect cnaocn_tokunaga_channel_data.csv
+    --stdout-contains "Cells with a direction : 2303"
+    --stdout-contains "Cells coded as outlets : 1"
+    --stdout-contains "The DEM is not filled: routing follows the imposed directions."
+    --stdout-contains "      1       145           0            145"
+    --stdout-contains "      2        18           0             18"
+    --stdout-contains "      3         5           0              5"
+    --stdout-contains "      4         1           0              1"
+    --stdout-contains "creator channels (not side tributaries): 53"
+    --expect-file-contains "cnaocn_tokunaga_summary_fit.csv:method,valid,a,c,intercept,exponent,r_squared,n_offsets_used,rmse_log_space,exponent_se,n_pairs_used,n_creator_channels"
+    --expect-file-contains "cnaocn_tokunaga_summary_pair_counts.csv:donor_order,receiver_order,offset,n_side_tributaries,n_receiving_channels,t_ij"
+    --expect-file-contains "cnaocn_tokunaga_summary_offset_stats.csv:offset,n_receiver_orders,n_side_tributaries,n_receiving_channels,mean_t,pooled_t"
+    --expect-file-contains "cnaocn_tokunaga_channel_data.csv:mean_slope,side_tributary,basin_complete"
+)
+lsdtt_set_tests_properties(smoke_channel_network_analysis_imposed_ocn PROPERTIES
+    FIXTURES_REQUIRED ocn_flow_direction_fixture)
+
+# Bad imposed-routing rasters (tests/data/tiny_d8_*.asc on the 5 x 5 tiny DEM).
+foreach(_d8_fail_spec IN ITEMS
+        "bad_code|arcmap_d8_flowdirection_fname: the flow-direction raster value 3 at row 2, col 2 is not an ArcMap D8 code"
+        "cycle|flow routing failed: lsdtt_flowinfo: the imposed D8 directions contain a cycle"
+        "wrong_grid|arcmap_d8_flowdirection_fname: the flow-direction raster is not on the DEM's grid (DEM 5 x 5")
+    string(FIND "${_d8_fail_spec}" "|" _d8_bar)
+    string(SUBSTRING "${_d8_fail_spec}" 0 ${_d8_bar} _d8_case)
+    math(EXPR _d8_bar "${_d8_bar} + 1")
+    string(SUBSTRING "${_d8_fail_spec}" ${_d8_bar} -1 _d8_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_channel_network_analysis_d8_${_d8_case}
+        lsdtt-channel-network-analysis
+        channel_network_analysis_d8_${_d8_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_d8_msg}"
+        --expect-absent cnad8bad_tokunaga_summary_fit.csv
+    )
+endforeach()
+
 # The parameter declarations must all render; -h needs no parameter file.
 add_test(NAME smoke_synthetic_networks_help
          COMMAND lsdtt-synthetic-networks -h)
@@ -935,8 +1003,42 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "is not on the channel network"
     --stderr-contains "Set basin_outlet_contributing_pixels_threshold to at least threshold_contributing_pixels."
     --stdout-contains "Selected basins: 4"
+    --expect-file-contains "bx_basin_outlet_snap.csv:point_id,original_x,original_y,original_is_longitude_latitude,x,y,point_status,input_row,input_col,snapping_method,outcome,snap_status,snapped_row,snapped_col,snapped_x,snapped_y,snap_distance_m,search_radius_pixels,downstream_steps,input_contributing_pixels,snapped_contributing_pixels"
+    --expect-file-contains "bx_basin_outlet_snap.csv:,downstream,snap_failed,outlet_reached_before_threshold,"
 )
 lsdtt_set_tests_properties(smoke_basin_extraction_outlets_off_network PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The outlet-file path of two CLIs that had no test feeding them points
+# (plan_sample_basin_consolidation S4): which basins / junctions the snapped
+# outlets select.
+add_lsdtt_cli_smoke_test(
+    smoke_ridgeline_outlets_expanding_square
+    lsdtt-ridgeline-analysis
+    ridgeline_outlets_expanding_square.param.in
+    rlo_paired_flowpaths_summary.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Read 29 requested outlet points."
+    --stdout-contains "Basin filtering complete. 29 left."
+    --stdout-contains "Interfluvial divide detected between basin 36 and basin 83!"
+    --expect-file-contains "rlo_basin_outlet_snap.csv:,expanding_square,snapped,success,"
+    --expect-sha256 rlo_paired_flowpaths_summary.csv:3ddad5a0f818925f8b748bfd26ac4ccc9c3bc68f53fac0798f2c2432ed4885f0
+)
+lsdtt_set_tests_properties(smoke_ridgeline_outlets_expanding_square PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_channel_network_analysis_outlets_downstream
+    lsdtt-channel-network-analysis
+    channel_network_analysis_outlets_downstream.param.in
+    cnao_junction_angles.fgb
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Reading outlet file"
+    --stdout-contains "Complete-basin filter: kept 83 of 124 junctions."
+    --stdout-contains "Selected analysis junctions: 83"
+    --expect-file-contains "cnao_basin_outlet_snap.csv:,downstream,snapped,success,"
+)
+lsdtt_set_tests_properties(smoke_channel_network_analysis_outlets_downstream PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
 
 add_lsdtt_cli_smoke_test(
@@ -1010,6 +1112,7 @@ add_lsdtt_cli_smoke_test(
     raster_preprocessing_interior_nodata_fill.param.in
     tiny_interior_fill_fill.tif
     --stdout-contains "Interior nodata: 1 pixel(s) filled by laplacian"
+    --stderr-contains "min_elevation = 0 m (the default): 0 valid cell(s) at or below it were set to NoData"
     --expect-valid-percent-100 tiny_interior_fill_fill.tif
 )
 # A negative min_elevation is a threshold, not "disabled" (only -9999 or lower
@@ -1020,6 +1123,7 @@ add_lsdtt_cli_smoke_test(
     raster_preprocessing_min_elevation_negative.param.in
     tiny_below_sea_fill.tif
     --stdout-contains "Threshold masking changed 7 pixel(s)"
+    --stderr-contains "min_elevation = -80 m: 7 valid cell(s) at or below it were set to NoData"
     --expect-raster-stat tiny_below_sea_fill.tif:min:-79:-79
 )
 
@@ -1032,6 +1136,109 @@ add_lsdtt_cli_smoke_test(
     tiny_edge_nodata_filled.tif
     --expect-valid-percent tiny_edge_nodata_filled.tif:96
 )
+
+# fill_voids and the templated CG behind fill_interior_nodata: analytic checks
+# on synthetic in-memory DEMs (delta surface, robust rim delta, sea flood,
+# flat_minimum, codes and counts, refusals) and pinned output hashes of
+# fill_interior_nodata (laplacian re-pinned 2026-12-06 for the double CG).
+add_executable(lsdtt-test-void-fill cpp/test_void_fill.cpp)
+target_link_libraries(lsdtt-test-void-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_void_fill COMMAND lsdtt-test-void-fill)
+lsdtt_set_tests_properties(unit_void_fill PROPERTIES
+    LABELS "raster"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+# The void-fill stage (src/cpu/lsdtt_raster_fetch_void_fill_cpu) of
+# lsdtt-fetch-raster and lsdtt-raster-preprocessing on synthetic GeoTIFFs: the
+# secondary on another grid warped onto the primary's, the rewritten DEM's
+# grid, codes, counts and provenance, the datum guard, an all-void primary, the
+# refusals, the secondary request (through a fetcher hook) and no /vsimem
+# staging left after a success or a failure.
+add_executable(lsdtt-test-raster-fetch-void-fill cpp/test_raster_fetch_void_fill.cpp)
+target_link_libraries(lsdtt-test-raster-fetch-void-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_raster_fetch_void_fill
+         COMMAND lsdtt-test-raster-fetch-void-fill --offline
+                 --output-dir=${CMAKE_CURRENT_BINARY_DIR}/raster_fetch_void_fill_output)
+lsdtt_set_tests_properties(unit_raster_fetch_void_fill PROPERTIES
+    LABELS "fetch;raster"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+if(LSDTT_ENABLE_NETWORK_TESTS)
+    # One small GEM-15 DTM box over Lake Annecy filled from cop30_aws
+    # (delta_surface): the void, filled, left and sea percentages, the rim
+    # delta and the iterations are REPORTED; it asserts only that it ran on the
+    # primary grid and filled something. Skips (77) when offline.
+    add_test(NAME network_raster_fetch_void_fill
+             COMMAND lsdtt-test-raster-fetch-void-fill --network
+                     --output-dir=${CMAKE_CURRENT_BINARY_DIR}/raster_fetch_void_fill_network)
+    lsdtt_set_tests_properties(network_raster_fetch_void_fill
+        PROPERTIES LABELS "network;fetch" SKIP_RETURN_CODE 77)
+endif()
+
+# lsdtt-raster-preprocessing void fill from a local secondary
+# (tests/data/void_fill: a 10 m plane with an interior void of 9 cells and an
+# edge void of 16; the secondary the plane + 5 m on a 15 m grid). delta_surface,
+# scope interior: 384 of 400 cells valid, codes 9 x 2 and 16 x 4 (mean 0.205);
+# the untagged ASCII grids give the datum warning.
+add_lsdtt_cli_smoke_test(
+    smoke_raster_preprocessing_void_fill_delta
+    lsdtt-raster-preprocessing
+    raster_preprocessing_void_fill_delta.param.in
+    vfd_nodata_filled.tif
+    --expect vfd_nodata_fill_code.tif
+    --expect-valid-percent vfd_nodata_filled.tif:96
+    --expect-raster-stat vfd_nodata_fill_code.tif:mean:0.2049:0.2051
+    --stdout-contains "filled 36.00 %, left 64.00 %, sea 0.00 % of the voids"
+    --stderr-contains "is not recorded (no LSDTT_VERTICAL_DATUM tag)"
+)
+# Scope all: the edge void is filled too.
+add_lsdtt_cli_smoke_test(
+    smoke_raster_preprocessing_void_fill_scope_all
+    lsdtt-raster-preprocessing
+    raster_preprocessing_void_fill_scope_all.param.in
+    vfall_nodata_filled.tif
+    --expect-valid-percent-100 vfall_nodata_filled.tif
+)
+# Refused: delta_surface without a secondary DEM.
+add_lsdtt_cli_smoke_test(
+    failure_raster_preprocessing_void_fill_no_secondary
+    lsdtt-raster-preprocessing
+    raster_preprocessing_void_fill_no_secondary.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "nodata_fill_method_choice delta_surface fills from a secondary DEM, and none is given: set nodata_fill_secondary_raster_fname"
+)
+# The _nodata_filled.tif sea fix: an interior sea_mask_fname lagoon (36 cells)
+# is nodata in the written file (1564 / 1600 valid). The old code wrote it
+# before the sea was set back, so the file was 100 % valid.
+add_lsdtt_cli_smoke_test(
+    smoke_raster_preprocessing_sea_mask_nodata_filled
+    lsdtt-raster-preprocessing
+    raster_preprocessing_sea_mask_lagoon_nodata_filled.param.in
+    smlagf_nodata_filled.tif
+    --expect-valid-percent smlagf_nodata_filled.tif:97.75
+    --stdout-contains "Sea mask kept: 36 filled sea cell(s) set back to nodata"
+    --stderr-contains "min_elevation is off (-9999): no cell is removed for being low"
+)
+# The secondary methods are only in fetch-raster and raster-preprocessing:
+# every other CLI still refuses them with the existing message.
+add_lsdtt_cli_smoke_test(
+    failure_nodata_fill_delta_drainage_analysis
+    lsdtt-drainage-analysis
+    drainage_analysis_nodata_fill_delta_refused.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "nodata_fill_method_choice must be laplacian or iterative_weighted_average, not 'delta_surface'"
+)
+
+# Large-void solver measurement for the delta-surface fill (float vs double,
+# with and without the CG restart). REPORTED, NEVER ASSERTED; heavy, so it is
+# outside `ctest -LE heavy`.
+add_executable(lsdtt-measure-void-fill-solver cpp/measure_void_fill_solver.cpp)
+target_link_libraries(lsdtt-measure-void-fill-solver PRIVATE lsdtt3_cpu)
+add_test(NAME perf_void_fill_solver COMMAND lsdtt-measure-void-fill-solver)
+lsdtt_set_tests_properties(perf_void_fill_solver PROPERTIES
+    LABELS "raster;heavy"
+    TIMEOUT 3600)
 
 # Oblique frames in lsdtt-raster-preprocessing: rotation by a line, a polygon
 # and the valid-data footprint, the rotate-back mode, and the refusals. The
@@ -1207,7 +1414,11 @@ add_lsdtt_cli_smoke_test(
     basin_extraction_true_north.param.in
     tnbe_line_crossing_basins.csv
     --expect-file-contains "tnbe_line_crossing_basins.csv:outlet_to_com_bearing_deg"
-    --stdout-contains "(6 basins)"
+    # 6 channel crossings, 5 basins: the crossing at row 21 col 34 is a
+    # tributary that drains 3 cells into the trunk crossing at row 21 col 31,
+    # and line-crossing selection forces the nested filter on.
+    --stdout-contains "Channel crossings of the line (>= 30 contributing pixels): 6"
+    --stdout-contains "(5 basins)"
     --stdout-contains "${_tn_on}"
 )
 add_lsdtt_cli_smoke_test(
@@ -1573,6 +1784,8 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Outlet 2: row=50 col=30"
     --stdout-contains "Sub-basins         : 2"
     --expect-file-contains "hypesnapsq_hype_subbasins.csv:,45300,"
+    --expect-file-contains "hypesnapsq_basin_outlet_snap.csv:,expanding_square,snapped,success,16,21,"
+    --expect-file-contains "hypesnapsq_basin_outlet_snap.csv:,expanding_square,snapped,success,50,30,"
     --expect-file-not-contains "hypesnapsq_hype_discharge.csv:nan"
 )
 lsdtt_set_tests_properties(smoke_distributed_hydrology_hype_snap_square PROPERTIES
@@ -1773,7 +1986,8 @@ if(LSDTT_ENABLE_PYTHON_TESTS)
             --param-template "${LSDTT_TEST_PARAM_DIR}/basin_surface_metrics_expanding_square.param.in"
             --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
             --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_basin_surface_metrics_expanding_square"
-            --expect bsm_square_outline_curvature_flips.csv)
+            --expect bsm_square_outline_curvature_flips.csv
+            --expect-file-contains "bsm_square_basin_outlet_snap.csv:,expanding_square,snapped,success,")
 else()
     lsdtt_mark_test_unregistered(python smoke_basin_surface_metrics_expanding_square)
 endif()
@@ -2402,7 +2616,7 @@ add_lsdtt_cli_smoke_test(
     --expect ad_modelled_log10_drainage_area.png
     --expect-raster-size ad_modelled_topography.tif:50x40
     --expect-sha256 ad_initial_topography.tif:abc51334ceca974a70a49068686ac00a1c3234dedcd8766e5604af3295b8f846
-    --expect-sha256 ad_modelled_topography.tif:bde15e44e80df6d1d6e5279fed20d53f6325c71061506ca2ecc2e728b8b8680b
+    --expect-sha256 ad_modelled_topography.tif:38be7bfe884010c097410686062377737b302864525204072fb3233547e9dc5a
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion PROPERTIES
     FIXTURES_SETUP advection_diffusion_run)
@@ -2415,7 +2629,7 @@ add_lsdtt_cli_smoke_test(
     --read-path "${LSDTT_ADVECTION_DIFFUSION_RUN_DIR}"
     --stdout-contains "Resuming from intermediate output at iteration 20"
     --expect ../../smoke_advection_diffusion/out/ad_model_iteration_30.tif
-    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:ce85d0bfb321c5ea2d1ed27b3e42b59825279131595e222feb2846972b3ed1f7
+    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:e2b0f14ab6bfa301c151c5a8f9d3a6791a55ea237e877d4fff5267e03f305b7d
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion_resume PROPERTIES
     FIXTURES_REQUIRED advection_diffusion_run)
@@ -2506,13 +2720,37 @@ add_lsdtt_cli_smoke_test(
     --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
     --expect sa_lambda_90m.csv
     --expect sa_lambda_150m.csv
-    --expect sa_lambda_90m_slope.tif
-    --expect sa_lambda_150m_slope.tif
+    # The default polyfit runs on the input DEM (2026-11-18, step 2b), and
+    # its slope rasters are named _input_dem_slope.tif; the old name
+    # _slope.tif belongs to polyfit_on_routing_surface (see the
+    # smoke_slope_area_reproduce_* tests).
+    --expect sa_lambda_90m_input_dem_slope.tif
+    --expect sa_lambda_150m_input_dem_slope.tif
+    --expect-absent sa_lambda_90m_slope.tif
+    --expect sa_conditioned_pixels.tif
+    --stdout-contains "Conditioned pixels: 1646 filled (4.115%), 2492 carved (6.23%) of 40000"
+    --stdout-contains "excluded from the measurements"
+    # The least-cost breach raises 1646 single-cell pits itself (to just below
+    # their lowest neighbour; median 1.6 m), so they count as filled although
+    # the fill after it changes nothing. The input-DEM polyfit raster is the
+    # same as in the fill-only run (smoke_slope_area_fill_only pins this hash).
+    --expect-sha256 sa_lambda_90m_input_dem_slope.tif:4ea18f716e55bb400359fb88c64ba27d8ed4e17993fb3c2d8046fbe0ab4003d4
     --expect sa_dinf_drainage_area.tif
     --expect-absent sa_d8_flow_direction.tif
-    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,3962.762065"
-    --expect-file-contains "sa_maximum_d50_slope_area.csv:150,3952.876248"
-    --expect-valid-percent sa_lambda_90m_slope.tif:96.04
+    # Re-pinned 2026-11-18 (slope-area plan, step 2a): the routing surface is
+    # now carved (least-cost breach) before the fill by default; on this DEM
+    # the carve solves all 1484 pits it searches, so nothing is filled. The
+    # fill-only values of before are kept by the smoke_slope_area_reproduce_*
+    # tests (breach_before_fill: false). Step 2b (polyfit on the input DEM,
+    # filled pixels excluded) changes the bins but not these peak bins.
+    # Fill-only pins were: 90,3962.762065
+    # and 150,3952.876248.
+    # Re-pinned again 2026-11-18 (step 2c, plan section 10 F2): carved pixels
+    # (2492 here) are excluded as well as filled ones. 2a/2b pins were: 90,3914.495107
+    # and 150,10429.1897.
+    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,3887.373015"
+    --expect-file-contains "sa_maximum_d50_slope_area.csv:150,10310.15877"
+    --expect-valid-percent sa_lambda_90m_input_dem_slope.tif:96.04
 )
 lsdtt_set_tests_properties(smoke_slope_area PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
@@ -2526,7 +2764,17 @@ add_lsdtt_cli_smoke_test(
     --expect sa_d8_drainage_area.tif
     --expect sa_d8_flow_direction.tif
     --expect-absent sa_dinf_drainage_area.tif
-    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,3965.578391"
+    # Re-pinned 2026-11-18 (slope-area plan, step 2a): the routing surface is
+    # now carved (least-cost breach) before the fill by default; on this DEM
+    # the carve solves all 1484 pits it searches, so nothing is filled. The
+    # fill-only values of before are kept by the smoke_slope_area_reproduce_*
+    # tests (breach_before_fill: false). Step 2b (polyfit on the input DEM,
+    # filled pixels excluded) changes the bins but not these peak bins.
+    # Fill-only pins were: 90,3965.578391.
+    # Re-pinned again 2026-11-18 (step 2c, plan section 10 F2): carved pixels
+    # (2492 here) are excluded as well as filled ones. 2a/2b pins were: 90,3911.546956 (the peak moves up two bins: the d50
+    # curve is nearly flat around its maximum here).
+    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,10296.3157"
 )
 lsdtt_set_tests_properties(smoke_slope_area_d8 PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
@@ -2538,7 +2786,17 @@ add_lsdtt_cli_smoke_test(
     sa_maximum_d50_slope_area.csv
     --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
     --expect-absent sa_dinf_drainage_area.tif
-    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,3962.762065"
+    # Re-pinned 2026-11-18 (slope-area plan, step 2a): the routing surface is
+    # now carved (least-cost breach) before the fill by default; on this DEM
+    # the carve solves all 1484 pits it searches, so nothing is filled. The
+    # fill-only values of before are kept by the smoke_slope_area_reproduce_*
+    # tests (breach_before_fill: false). Step 2b (polyfit on the input DEM,
+    # filled pixels excluded) changes the bins but not these peak bins.
+    # Fill-only pins were: 90,3962.762065
+    # (the same row as smoke_slope_area, with the flow rasters off).
+    # Re-pinned again 2026-11-18 (step 2c, plan section 10 F2): carved pixels
+    # (2492 here) are excluded as well as filled ones. 2a/2b pins were: 90,3914.495107.
+    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,3887.373015"
 )
 lsdtt_set_tests_properties(smoke_slope_area_no_flowinfo PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
@@ -2549,17 +2807,202 @@ add_lsdtt_cli_smoke_test(
     slope_area_clip.param.in
     sa_maximum_d50_slope_area.csv
     --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
-    --expect-valid-percent sa_lambda_90m_slope.tif:53.79
-    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,3906.624295"
+    --expect-valid-percent sa_lambda_90m_input_dem_slope.tif:53.79
+    # Re-pinned 2026-11-18 (slope-area plan, step 2a): the routing surface is
+    # now carved (least-cost breach) before the fill by default; on this DEM
+    # the carve solves all 1484 pits it searches, so nothing is filled. The
+    # fill-only values of before are kept by the smoke_slope_area_reproduce_*
+    # tests (breach_before_fill: false). Step 2b (polyfit on the input DEM,
+    # filled pixels excluded) changes the bins but not these peak bins.
+    # Fill-only pins were: 90,3906.624295.
+    # Re-pinned again 2026-11-18 (step 2c, plan section 10 F2): carved pixels
+    # (2492 here) are excluded as well as filled ones. 2a/2b pins were: 90,3836.11712 (the peak moves up two bins).
+    --expect-file-contains "sa_maximum_d50_slope_area.csv:90,10057.4503"
 )
 lsdtt_set_tests_properties(smoke_slope_area_clip PROPERTIES
     FIXTURES_REQUIRED "basin_stats_fixture;slope_area_mask")
 
+# The Lindsay (2016) breach path (breach_algorithm_choice: lindsay2016): runs,
+# says so, and writes the summary.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_lindsay2016
+    lsdtt-slope-area
+    slope_area_lindsay2016.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect sa_lambda_90m.csv
+    --stdout-contains "Breaching (Lindsay 2016 efficient breaching)"
+)
+lsdtt_set_tests_properties(smoke_slope_area_lindsay2016 PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# Fill alone: 7459 filled pixels (and no carved ones) excluded; the input-DEM polyfit raster equals
+# the default run's (same sha256 as in smoke_slope_area), so the polyfit does
+# not depend on the conditioning (plan Q12).
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_fill_only
+    lsdtt-slope-area
+    slope_area_fill_only.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Conditioned pixels: 7459 filled (18.6475%), 0 carved (0%) of 40000"
+    --stdout-contains "excluded from the measurements"
+    --expect sa_conditioned_pixels.tif
+    --expect-sha256 sa_lambda_90m_input_dem_slope.tif:4ea18f716e55bb400359fb88c64ba27d8ed4e17993fb3c2d8046fbe0ab4003d4
+)
+lsdtt_set_tests_properties(smoke_slope_area_fill_only PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The D8 flow-path gradient (slope_algorithm_choice: d8_flow_path): the window
+# rasters, CSVs (same columns as the lambda CSVs) and their own summary; no
+# polyfit outputs and no polyfit summary.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_d8_flow_path
+    lsdtt-slope-area
+    slope_area_d8_flow_path.param.in
+    sa_maximum_d50_slope_area_d8window.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect sa_d8window_150m.csv
+    --expect sa_d8window_300m.csv
+    --expect sa_d8window_150m_slope.tif
+    --expect sa_d8window_300m_slope.tif
+    --expect-file-contains "sa_d8window_150m.csv:drainage_area,d05_slope,d25_slope,d50_slope,d75_slope,d95_slope,number_of_pixels"
+    --expect-file-contains "sa_maximum_d50_slope_area_d8window.csv:d8_gradient_window_metres,drainage_area_with_max_d50_slope"
+    --expect-absent sa_maximum_d50_slope_area.csv
+    --expect-absent sa_lambda_15m.csv
+    --stdout-contains "D8 flow-path gradient, window 300 m"
+)
+lsdtt_set_tests_properties(smoke_slope_area_d8_flow_path PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The low-concavity finder (step 3 of the slope-area plan): runs, writes the
+# theta and flag rasters and the point table, and reports its counts. On this
+# pitty fixture 1457 of the 2320 channel pixels were carved or filled and are
+# excluded, and 602 more have too few usable pairs in their window; the fit
+# itself is tested in unit_slope_area_d8_flow_path_gradient.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_low_concavity
+    lsdtt-slope-area
+    slope_area_low_concavity.param.in
+    sa_low_concavity_points.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect sa_low_concavity_theta.tif
+    --expect sa_low_concavity_flag.tif
+    --expect-file-contains "sa_low_concavity_points.csv:flat,x,y,drainage_area_m2,slope,theta,theta_se,r2,n_pixels,log10_area_range,n_junctions_in_window,low_concavity"
+    --expect sa_low_concavity_theta_se.tif
+    --stdout-contains "Low concavity (|theta| < 0.15, window 10 pixels, gradient window 150 m): 29 low-concavity, 232 not, 2059 without a valid fit, of 2320 channel pixels"
+    # step 4: the segments file (it partitions the 2320 channel pixels; the
+    # partition and the flags are tested in unit_slope_area_d8_flow_path_gradient)
+    --expect sa_low_concavity_segments.fgb
+    --stdout-contains "Low-concavity segments: 367 segments, 19 low concavity"
+)
+lsdtt_set_tests_properties(smoke_slope_area_low_concavity PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# flow_algorithm was renamed without an alias: an old file stops with a
+# message naming drainage_area_algorithm_choice.
+add_lsdtt_cli_smoke_test(
+    failure_slope_area_removed_flow_algorithm
+    lsdtt-slope-area
+    slope_area_removed_flow_algorithm.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect-failure
+    --stderr-contains "flow_algorithm has been renamed drainage_area_algorithm_choice"
+)
+lsdtt_set_tests_properties(failure_slope_area_removed_flow_algorithm PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# -----------------------------------------------------------------------------
+# REPRODUCTION GUARD for lsdtt-slope-area (pinned 2026-11-18, before the
+# carve-then-fill, exclusion and input-DEM polyfit changes of that date; see
+# the "Reproducing runs made before 2026-11-18" section of
+# docs/cli_reference/cli_reference_lsdtt_slope_area.md).
+# A ridgeline paper in review uses the lambda CSVs and the summary CSV of this
+# CLI. These four runs (dinf / d8, with and without the basin mask) pin, by
+# sha256, every output that code wrote on a DEM whose fill raises 18.6% of the
+# cells: lambda CSVs, summary CSV, slope rasters, drainage-area raster (and the
+# D8 flow direction). Pinned from the code of commit 14c2ce5; repeat runs are
+# byte-identical, and turning the fill off changes the CSVs and rasters, so
+# the pins see the fill path. Later steps may change the param files ONLY to
+# the new parameter names plus the switches that restore the old behaviour;
+# the hashes must not change. NEVER re-pin without Simon.
+# -----------------------------------------------------------------------------
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_reproduce_dinf
+    lsdtt-slope-area
+    slope_area_reproduce_dinf.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect-sha256 sa_lambda_90m.csv:2b663b68924de1571c98e20fce5aad4c7ebd868c6c6f5a07aade4982d46d2d5f
+    --expect-sha256 sa_lambda_150m.csv:a507f79fcc82d0565e2f5e3a72162c9ff8bf4f032c43459c452e21af6d741b2d
+    --expect-sha256 sa_maximum_d50_slope_area.csv:8fcdf1f4071a4af0961d489fc6fb67913dd1b5b3263a2bf365dcc8eada067031
+    --expect-sha256 sa_lambda_90m_slope.tif:778526faa752b2cdf672b20e4d92f455584d285f06e6eaa7793e8adf56c9e28c
+    --expect-sha256 sa_lambda_150m_slope.tif:3f927f8f339b367cb7c282a3388dc00e33914d7ac1c692d0a1fb15ad9b4cdcb1
+    --expect-sha256 sa_dinf_drainage_area.tif:126729beb6384b9a32fa8fa91ac45fd548b9bef01849a5824ba948fff0208a0e
+)
+lsdtt_set_tests_properties(smoke_slope_area_reproduce_dinf PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_reproduce_d8
+    lsdtt-slope-area
+    slope_area_reproduce_d8.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect-sha256 sa_lambda_90m.csv:9403d586fd0ec2d5213802af9fffcf9f56b2ce0059e0141acb3a1e12c9aad91d
+    --expect-sha256 sa_lambda_150m.csv:d7201d507a27b695cde9697a5f9c28ccb98b2f12e633ee99be411202cba38011
+    --expect-sha256 sa_maximum_d50_slope_area.csv:f13341f3a6b887ad22292ae7b512bf95dca3298956da67a8dd80d18e10a0c4fc
+    --expect-sha256 sa_lambda_90m_slope.tif:778526faa752b2cdf672b20e4d92f455584d285f06e6eaa7793e8adf56c9e28c
+    --expect-sha256 sa_lambda_150m_slope.tif:3f927f8f339b367cb7c282a3388dc00e33914d7ac1c692d0a1fb15ad9b4cdcb1
+    --expect-sha256 sa_d8_drainage_area.tif:0a8ceb9e6a2784e590e6606c4cf95846adc101c26ca49bf09751e61ff21c6c9e
+    --expect-sha256 sa_d8_flow_direction.tif:5f5647a86f1ca70b131a893450ed4f50976b56b599082a7e23ee2aab82cd1e8f
+)
+lsdtt_set_tests_properties(smoke_slope_area_reproduce_d8 PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_reproduce_dinf_clip
+    lsdtt-slope-area
+    slope_area_reproduce_dinf_clip.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect-sha256 sa_lambda_90m.csv:5986906d7e73faca8251a2008905ab55e2548f68821d8f793505cb7c9d5bc737
+    --expect-sha256 sa_lambda_150m.csv:0fd800718f1024fa33cf9dac1144650b865a65cc15f45ad9f40ea07d36b88ae4
+    --expect-sha256 sa_maximum_d50_slope_area.csv:a021d79f2ed7b0650a7b4959ca44947215ba96ef7eb8ab254d6e2911fbe58f8b
+    --expect-sha256 sa_lambda_90m_slope.tif:4b03eda663a75fc804deef393a543e066e6ecd6d2b16727ec90fcf0ab5533ced
+    --expect-sha256 sa_lambda_150m_slope.tif:e834417bb14b9e8bfeadbc66dbe23a1bb8b875c915fa8b600b763fff549c311a
+    --expect-sha256 sa_dinf_drainage_area.tif:126729beb6384b9a32fa8fa91ac45fd548b9bef01849a5824ba948fff0208a0e
+)
+lsdtt_set_tests_properties(smoke_slope_area_reproduce_dinf_clip PROPERTIES
+    FIXTURES_REQUIRED "basin_stats_fixture;slope_area_mask")
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_area_reproduce_d8_clip
+    lsdtt-slope-area
+    slope_area_reproduce_d8_clip.param.in
+    sa_maximum_d50_slope_area.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect-sha256 sa_lambda_90m.csv:0a070ac018febd15f9129f06fbbf42e45cbf4e5408b11906a0c306dc8e342afb
+    --expect-sha256 sa_lambda_150m.csv:6854e673b345d252e779abf90491603251213a1fea83ced4294ecebee138401a
+    --expect-sha256 sa_maximum_d50_slope_area.csv:0ed17b8c5d29022e17e95aa00a578c6effec3ffe8cd8424c742771f076682b42
+    --expect-sha256 sa_lambda_90m_slope.tif:4b03eda663a75fc804deef393a543e066e6ecd6d2b16727ec90fcf0ab5533ced
+    --expect-sha256 sa_lambda_150m_slope.tif:e834417bb14b9e8bfeadbc66dbe23a1bb8b875c915fa8b600b763fff549c311a
+    --expect-sha256 sa_d8_drainage_area.tif:0a8ceb9e6a2784e590e6606c4cf95846adc101c26ca49bf09751e61ff21c6c9e
+    --expect-sha256 sa_d8_flow_direction.tif:5f5647a86f1ca70b131a893450ed4f50976b56b599082a7e23ee2aab82cd1e8f
+)
+lsdtt_set_tests_properties(smoke_slope_area_reproduce_d8_clip PROPERTIES
+    FIXTURES_REQUIRED "basin_stats_fixture;slope_area_mask")
+
 foreach(_sa_bad
-        "bad_flow_algorithm|flow_algorithm must be dinf or d8"
+        "bad_drainage_area_algorithm|drainage_area_algorithm_choice must be dinf or d8"
+        "bad_slope_algorithm|slope_algorithm_choice must be polyfit or d8_flow_path"
+        "d8_window_too_short|d8_gradient_window_metres_list: a window of 100 m is under four cell sizes (120 m)"
+        "low_concavity_bad_min_pixels|low_concavity_min_pixels must be at least 3 and at most low_concavity_window_pixels"
         "bad_clip_mode|basin_clip_mode must be none, mask, or polygon"
         "empty_lambdas|polyfit_lambda_metres_list cannot be empty"
-        "mask_grid_mismatch|Basin clip does not have exactly the same grid settings as the DEM")
+        "mask_grid_mismatch|Basin clip does not have exactly the same grid settings as the DEM"
+        "bad_breach_algorithm|breach_algorithm_choice must be least_cost or lindsay2016")
     string(REPLACE "|" ";" _sa_bad "${_sa_bad}")
     list(GET _sa_bad 0 _sa_case)
     list(GET _sa_bad 1 _sa_message)
@@ -2581,6 +3024,624 @@ add_lsdtt_cli_smoke_test(
     lsdtt-slope-area
     slope_area_geographic_dem.param.in
     sa_maximum_d50_slope_area.csv
+    --expect-failure
+    --stderr-contains "only works on projected data"
+)
+
+# =============================================================================
+# lsdtt-hillslope-channel-tagging
+#
+# The numerics are in lsdtt-test-hillslope-channel-tagging. These tests carry the
+# plumbing: the routing front end, output names, the basin and attribute inputs
+# and the refusals.
+# =============================================================================
+set(LSDTT_HILLSLOPE_TAGGING_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/hillslope_tagging_fixture")
+file(MAKE_DIRECTORY "${LSDTT_HILLSLOPE_TAGGING_FIXTURE_DIR}")
+add_test(NAME fixture_hillslope_tagging_inputs
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out/basin_stats_diamond_square.tif"
+        "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out/basin_stats_outlets.csv"
+        "${LSDTT_TEST_DATA_DIR}/hillslope_tagging_channel_attributes.csv"
+        "${LSDTT_HILLSLOPE_TAGGING_FIXTURE_DIR}/")
+lsdtt_set_tests_properties(fixture_hillslope_tagging_inputs PROPERTIES
+    LABELS "fixture;hillslope_tagging"
+    FIXTURES_SETUP hillslope_tagging_fixture
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+function(add_hillslope_tagging_cli_test TEST_NAME PARAM_TEMPLATE EXPECTED_OUTPUT)
+    add_lsdtt_cli_smoke_test(${TEST_NAME} lsdtt-hillslope-channel-tagging
+        ${PARAM_TEMPLATE} "${EXPECTED_OUTPUT}"
+        --read-path "${LSDTT_HILLSLOPE_TAGGING_FIXTURE_DIR}"
+        ${ARGN})
+    if(TEST ${TEST_NAME})
+        lsdtt_set_tests_properties(${TEST_NAME} PROPERTIES
+            LABELS "cli;hillslope_tagging"
+            FIXTURES_REQUIRED hillslope_tagging_fixture)
+    endif()
+endfunction()
+
+add_hillslope_tagging_cli_test(smoke_hillslope_channel_tagging
+    hillslope_channel_tagging_smoke.param.in hct_relative_height.tif
+    --expect hct_ridge_relief.tif
+    --expect hct_HAND.tif
+    --expect-absent hct_ridge_status.tif
+    --expect-file-contains "hct_channel_pixel_summary.csv:flat,row,col,latitude,longitude,n_hillslope_pixels"
+    --stdout-contains "Hillslope pixels: "
+    --expect-raster-stat hct_ridge_relief.tif:min:0:100000)
+
+add_hillslope_tagging_cli_test(smoke_hillslope_channel_tagging_aspect_ray
+    hillslope_channel_tagging_aspect_ray.param.in hcr_relative_height.tif
+    --expect hcr_ridge_status.tif
+    --stdout-contains "Rays: crest on a divide "
+    --expect-raster-stat hcr_relative_height.tif:min:0:0.01
+    --expect-raster-stat hcr_relative_height.tif:max:0.99:1
+    --expect-raster-values hcr_ridge_status.tif:0,1,3,4,5,6)
+
+# Two records on one pixel give their median (2.0), and -9999 and an empty cell
+# are nodata, so sinuosity spans 1.5 to 2.0 with the gap fill off.
+add_hillslope_tagging_cli_test(smoke_hillslope_channel_tagging_tags
+    hillslope_channel_tagging_tags.param.in hcg_tag_chi.tif
+    --expect hcg_tag_k_sn.tif
+    --expect hcg_tag_sinuosity.tif
+    --stdout-contains "Basins: 27 candidates, 19 kept"
+    --stdout-contains "have a record"
+    --stdout-contains "2 have a record (1 with several), 0 gap-filled"
+    --expect-raster-stat hcg_tag_sinuosity.tif:min:1.5:1.5
+    --expect-raster-stat hcg_tag_sinuosity.tif:max:2:2)
+
+add_hillslope_tagging_cli_test(failure_hillslope_channel_tagging_no_baselevel
+    hillslope_channel_tagging_no_baselevel.param.in unused_expected_output
+    --expect-failure
+    --stderr-contains "chi_max_outlet_elevation_metres")
+
+add_hillslope_tagging_cli_test(failure_hillslope_channel_tagging_ray_grouping
+    hillslope_channel_tagging_ray_grouping.param.in unused_expected_output
+    --expect-failure
+    --stderr-contains "does not apply to aspect_ray")
+
+add_hillslope_tagging_cli_test(failure_hillslope_channel_tagging_missing_column
+    hillslope_channel_tagging_missing_column.param.in unused_expected_output
+    --expect-failure
+    --stderr-contains "column 'curvature'")
+
+# =============================================================================
+# lsdtt-slope-stability: SINMAP
+#
+# The numerics are tested in the lsdtt-test-slope-stability-sinmap driver
+# (equations, Monte Carlo, analytic surfaces, regions, threads). These CLI tests
+# carry the plumbing: the carve-then-fill front end, output names, the region
+# raster and table reader, edge exclusion and the refusals.
+#
+# The region tests need the DEM, the region raster and the tables in ONE
+# read_path, so a setup step copies them together (as fixture_basin_stats_outlets
+# does). tests/data/slope_stability_regions.tif is on the basin_stats fixture
+# grid (Watopia UTM 58S, 200 x 200, 30 m): west half id 1, east half id 7, the
+# ten northern rows nodata. tests/data/slope_stability_layer_depth.tif is on the
+# same grid: a layer 4 m deep in the west half and 8 m deep in the east.
+# =============================================================================
+set(LSDTT_SLOPE_STABILITY_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/slope_stability_fixture")
+# cmake -E copy needs the target directory to exist when it copies several files.
+file(MAKE_DIRECTORY "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}")
+add_test(NAME fixture_slope_stability_inputs
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out/basin_stats_diamond_square.tif"
+        "${LSDTT_TEST_DATA_DIR}/slope_stability_regions.tif"
+        "${LSDTT_TEST_DATA_DIR}/slope_stability_region_table.csv"
+        "${LSDTT_TEST_DATA_DIR}/slope_stability_region_table_bad_column.csv"
+        "${LSDTT_TEST_DATA_DIR}/slope_stability_region_table_missing_id.csv"
+        "${LSDTT_TEST_DATA_DIR}/slope_stability_recharge_series.csv"
+        "${LSDTT_TEST_DATA_DIR}/slope_stability_layer_depth.tif"
+        "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}/")
+lsdtt_set_tests_properties(fixture_slope_stability_inputs PROPERTIES
+    LABELS "fixture;slope_stability"
+    FIXTURES_SETUP slope_stability_fixture
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability
+    lsdtt-slope-stability
+    slope_stability_smoke.param.in
+    ss_sinmap_stability_index.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ss_sinmap_stability_class.tif
+    --expect ss_sinmap_probability_stable.tif
+    --expect ss_sinmap_fs_min.tif
+    --expect ss_sinmap_fs_max.tif
+    --expect ss_sinmap_saturation.tif
+    --expect ss_specific_catchment_area.tif
+    --expect ss_dinf_slope.tif
+    --expect ss_conditioned_pixels.tif
+    --expect ss_sinmap_class_areas.csv
+    --expect ss_sinmap_slope_area_curves.csv
+    --expect-absent ss_edge_contaminated.tif
+    --expect ss_rupture_safety_factor.tif
+    --expect ss_rupture_depth.tif
+    --expect ss_rupture_unstable.tif
+    --expect ss_rupture_length.tif
+    --expect ss_rupture_slope.tif
+    --expect ss_rupture_topographic_slope.tif
+    --expect-raster-values ss_rupture_unstable.tif:0,1
+    --expect ss_landslide_catalogue.csv
+    --expect ss_landslide_catalogue_amalgamated.csv
+    --expect ss_landslide_label.tif
+    --expect ss_landslide_label_amalgamated.tif
+    --expect-file-contains "ss_landslide_catalogue.csv:landslide_id,daylight_x,daylight_y,n_cells,area_m2,mean_depth_m"
+    --expect-file-contains "ss_landslide_catalogue_amalgamated.csv:landslide_id,n_daylight_points,n_cells"
+    --stdout-contains "Landslide catalogues: "
+    --stdout-contains "Rupture planes: "
+    --stdout-contains "Conditioned pixels: 1646 filled, 2492 carved"
+    # All six classes occur on this DEM with SINMAP's default bounds (measured
+    # 2026-11-21: 56.6 % stable ... 0.17 % defended).
+    --expect-raster-values ss_sinmap_stability_class.tif:1,2,3,4,5,6
+    --expect-raster-stat ss_sinmap_probability_stable.tif:min:0:0
+    --expect-raster-stat ss_sinmap_probability_stable.tif:max:1:1
+    --expect-file-contains "ss_sinmap_class_areas.csv:region_id,stability_class,n_cells,area_m2,fraction_of_region"
+    --expect-file-contains "ss_sinmap_slope_area_curves.csv:0,fs_min_1.0,"
+    --expect-file-contains "ss_sinmap_slope_area_curves.csv:0,never_saturated_below,"
+)
+lsdtt_set_tests_properties(smoke_slope_stability PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_regions
+    lsdtt-slope-stability
+    slope_stability_regions.param.in
+    ssr_sinmap_stability_index.tif
+    --read-path "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}"
+    --expect ssr_sinmap_class_areas.csv
+    --expect-file-contains "ssr_sinmap_class_areas.csv:\n1,"
+    --expect-file-contains "ssr_sinmap_class_areas.csv:\n7,"
+    --expect-file-not-contains "ssr_sinmap_class_areas.csv:\n0,"
+    --expect-file-contains "ssr_sinmap_slope_area_curves.csv:\n7,fs_max_1.0,"
+    --expect ssr_rupture_depth.tif
+)
+lsdtt_set_tests_properties(smoke_slope_stability_regions PROPERTIES
+    FIXTURES_REQUIRED slope_stability_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_rupture_only
+    lsdtt-slope-stability
+    slope_stability_rupture_only.param.in
+    ssp_rupture_depth.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssp_rupture_safety_factor.tif
+    --expect-absent ssp_sinmap_stability_index.tif
+    --expect-absent ssp_sinmap_class_areas.csv
+    --expect-absent ssp_landslide_label.tif
+    --expect ssp_landslide_catalogue.csv
+    --expect ssp_landslide_frequency_area.csv
+    --expect-file-contains "ssp_landslide_frequency_area_fit.csv:catalogue,n_landslides,method,area_min_m2,eta"
+    --stdout-contains "Rupture planes: "
+    --stdout-contains "0 of "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_rupture_only PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# lsdtt-slope-stability: potential landslides from a DEM of difference, on a
+# plane with noise, a 600-cell scar and a 300-cell deposit.
+set(LSDTT_DEM_CHANGE_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/slope_stability_dem_change_fixture")
+add_test(NAME fixture_slope_stability_dem_change
+    COMMAND lsdtt-test-slope-stability-dem-change --write-cli-fixture "${LSDTT_DEM_CHANGE_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_slope_stability_dem_change PROPERTIES
+    LABELS "fixture;slope_stability"
+    FIXTURES_SETUP slope_stability_dem_change_fixture)
+
+function(add_dem_change_cli_test TEST_NAME PARAM_TEMPLATE EXPECTED_OUTPUT)
+    add_lsdtt_cli_smoke_test(${TEST_NAME} lsdtt-slope-stability
+        ${PARAM_TEMPLATE} "${EXPECTED_OUTPUT}"
+        --read-path "${LSDTT_DEM_CHANGE_FIXTURE_DIR}"
+        ${ARGN})
+    if(TEST ${TEST_NAME})
+        lsdtt_set_tests_properties(${TEST_NAME} PROPERTIES
+            FIXTURES_REQUIRED slope_stability_dem_change_fixture)
+    endif()
+endfunction()
+
+add_dem_change_cli_test(smoke_slope_stability_dem_change
+    slope_stability_dem_change.param.in sdc_dem_change_patches.csv
+    --expect sdc_dem_change_uncertainty.csv
+    --expect sdc_dem_change_uncertainty_by_slope.csv
+    --expect sdc_dem_change_variogram.csv
+    --expect sdc_dem_change_coverage.csv
+    --expect sdc_dem_change_sensitivity.csv
+    --expect sdc_dem_change_false_detection.csv
+    --expect sdc_dem_change_false_detection_by_area.csv
+    --expect sdc_dem_change_class.tif
+    --expect sdc_dem_change_label.tif
+    --expect sdc_dem_change_sigma.tif
+    --expect sdc_dem_change_z.tif
+    --expect sdc_dem_change_corrected.tif
+    --expect-absent sdc_sinmap_stability_index.tif
+    --expect-file-contains "sdc_dem_change_coverage.csv:loss,1,540000,"
+    --expect-file-contains "sdc_dem_change_coverage.csv:gain,1,270000,"
+    --expect-raster-stat sdc_dem_change_class.tif:min:-1:-1
+    --expect-raster-stat sdc_dem_change_class.tif:max:1:1)
+# R3: an exclusion mask over the deposit removes it; the scar is written as a
+# polygon, with the scaling tables.
+add_dem_change_cli_test(smoke_slope_stability_dem_change_exclusion_polygons
+    slope_stability_dem_change_exclusion.param.in sdx_dem_change_patches.fgb
+    --expect sdx_dem_change_exclusion.tif
+    --expect sdx_dem_change_volume_area_fit.csv
+    --expect sdx_dem_change_depth_area_fit.csv
+    --expect sdx_dem_change_frequency_volume.csv
+    --expect sdx_dem_change_frequency_volume_fit.csv
+    --stdout-contains "Exclusion mask change_exclusion.tif: 750 cells"
+    --expect-file-contains "sdx_dem_change_coverage.csv:loss,1,540000,"
+    --expect-file-contains "sdx_dem_change_coverage.csv:gain,0,0,"
+    --expect-file-contains "sdx_dem_change_volume_area_fit.csv:loss,ols,1,0,")
+# R6: the polygon over the scar matches its patch exactly; the other matches nothing.
+add_dem_change_cli_test(smoke_slope_stability_dem_change_inventory
+    slope_stability_dem_change_inventory.param.in sdi_inventory_dod_match.csv
+    --expect sdi_inventory_dod_patch_match.csv
+    --expect sdi_inventory_dod_summary.csv
+    --stdout-contains "Inventory against the DoD: 1 of 2 polygons touch a loss patch"
+    --expect-file-contains "sdi_inventory_dod_summary.csv:detected_area_mapped_fraction,1"
+    --expect-file-contains "sdi_inventory_dod_summary.csv:mapped_area_detected_fraction,0.8571428571"
+    --expect-file-contains "sdi_inventory_dod_match.csv:quiet,1,100,90000,100,"
+    --expect-file-contains "sdi_inventory_dod_patch_match.csv:1,loss,600,540000,600,1,1,scar")
+add_dem_change_cli_test(failure_slope_stability_dem_change_no_difference
+    slope_stability_dem_change_no_difference.param.in unused_expected_output
+    --expect-failure --stderr-contains "needs dem_difference_fname")
+add_dem_change_cli_test(failure_slope_stability_dem_change_bad_sign
+    slope_stability_dem_change_bad_sign.param.in unused_expected_output
+    --expect-failure --stderr-contains "dem_change_sign")
+
+# Scar drape through the CLI: a pit dug in a bowl, the bowl as the reference DEM.
+set(LSDTT_SCAR_DRAPE_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/slope_stability_scar_drape_fixture")
+add_test(NAME fixture_slope_stability_scar_drape
+    COMMAND lsdtt-test-slope-stability-scar-drape --write-cli-fixture "${LSDTT_SCAR_DRAPE_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_slope_stability_scar_drape PROPERTIES
+    LABELS "fixture;slope_stability"
+    FIXTURES_SETUP slope_stability_scar_drape_fixture)
+
+function(add_scar_drape_cli_test TEST_NAME PARAM_TEMPLATE EXPECTED_OUTPUT)
+    add_lsdtt_cli_smoke_test(${TEST_NAME} lsdtt-slope-stability
+        ${PARAM_TEMPLATE} "${EXPECTED_OUTPUT}"
+        --read-path "${LSDTT_SCAR_DRAPE_FIXTURE_DIR}"
+        ${ARGN})
+    if(TEST ${TEST_NAME})
+        lsdtt_set_tests_properties(${TEST_NAME} PROPERTIES
+            FIXTURES_REQUIRED slope_stability_scar_drape_fixture)
+    endif()
+endfunction()
+
+# Membrane on a bowl: too deep (2.12 x the reference), the control counts the
+# bowl; the buffer spread columns are written.
+add_scar_drape_cli_test(smoke_slope_stability_scar_drape
+    slope_stability_scar_drape.param.in sdm_scar_drape_volumes.csv
+    --expect sdm_scar_drape_volume_area_fit.csv
+    --expect sdm_scar_drape_validation.csv
+    --expect sdm_scar_drape_surface.tif
+    --expect sdm_scar_drape_depth.tif
+    --expect sdm_scar_drape_label.tif
+    --stdout-contains "drape / reference 2.12"
+    --expect-file-contains "sdm_scar_drape_volumes.csv:volume_buffer_spread_m3"
+    --expect-file-contains "sdm_scar_drape_validation.csv:surface_type,membrane"
+    --expect-raster-stat sdm_scar_drape_depth.tif:max:4.1:4.3)
+# rim_quadric is exact on the bowl (ratio 1, control 0); DEM-error samples.
+add_scar_drape_cli_test(smoke_slope_stability_scar_drape_quadric
+    slope_stability_scar_drape_quadric.param.in sdq_scar_drape_volumes.csv
+    --expect sdq_scar_drape_validation.csv
+    --stdout-contains "drape / reference 0.99999"
+    --expect-file-contains "sdq_scar_drape_validation.csv:surface_type,rim_quadric"
+    --expect-file-contains "sdq_scar_drape_volumes.csv:n_uncertainty_samples,volume_sigma_m3,volume_noise_bias_m3"
+    --expect-raster-stat sdq_scar_drape_depth.tif:max:2.17:2.20)
+# DEM error from the reference DoD: the fixture's 5 cm noise is recovered.
+add_scar_drape_cli_test(smoke_slope_stability_scar_drape_reference_error
+    slope_stability_scar_drape_reference_error.param.in sdr_scar_drape_volumes.csv
+    --expect-absent sdr_scar_drape_depth.tif
+    --stdout-contains "DEM error from the reference DEM of difference (off the scars): NMAD 0.050"
+    --expect-file-contains "sdr_scar_drape_volumes.csv:volume_sigma_m3")
+add_scar_drape_cli_test(failure_slope_stability_scar_drape_bad_quadric
+    slope_stability_scar_drape_bad_quadric.param.in unused_expected_output
+    --expect-failure --stderr-contains "rim_quadric needs a rim fit width of at least 2")
+add_scar_drape_cli_test(failure_slope_stability_scar_drape_no_sigma
+    slope_stability_scar_drape_no_sigma.param.in unused_expected_output
+    --expect-failure --stderr-contains "needs scar_drape_dem_sigma_metres > 0 or scar_drape_reference_dem_fname")
+
+# Coseismic hazard area: an exact profile through the CLI.
+set(LSDTT_HAZARD_AREA_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/slope_stability_hazard_area_fixture")
+add_test(NAME fixture_slope_stability_hazard_area
+    COMMAND lsdtt-test-slope-stability-hazard-area --write-cli-fixture "${LSDTT_HAZARD_AREA_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_slope_stability_hazard_area PROPERTIES
+    LABELS "fixture;slope_stability"
+    FIXTURES_SETUP slope_stability_hazard_area_fixture)
+
+function(add_hazard_area_cli_test TEST_NAME PARAM_TEMPLATE EXPECTED_OUTPUT)
+    add_lsdtt_cli_smoke_test(${TEST_NAME} lsdtt-slope-stability
+        ${PARAM_TEMPLATE} "${EXPECTED_OUTPUT}"
+        --read-path "${LSDTT_HAZARD_AREA_FIXTURE_DIR}"
+        ${ARGN})
+    if(TEST ${TEST_NAME})
+        lsdtt_set_tests_properties(${TEST_NAME} PROPERTIES
+            FIXTURES_REQUIRED slope_stability_hazard_area_fixture)
+    endif()
+endfunction()
+
+add_hazard_area_cli_test(smoke_slope_stability_hazard_area
+    slope_stability_hazard_area.param.in sha_hazard_area.tif
+    --expect sha_hazard_area_steepest_slope.tif
+    --expect sha_hazard_area_zone.tif
+    --expect sha_hazard_area_edge_influenced.tif
+    --expect sha_hazard_area_summary.csv
+    --expect-absent sha_sinmap_stability_index.tif
+    --expect-file-contains "sha_hazard_area_summary.csv:n_source_cells,400"
+    --expect-file-contains "sha_hazard_area_summary.csv:n_zero_hazard_cells,280"
+    --expect-raster-stat sha_hazard_area.tif:min:0:0
+    --expect-raster-stat sha_hazard_area.tif:max:199.99:200.01)
+add_hazard_area_cli_test(failure_slope_stability_hazard_area_bad_slopes
+    slope_stability_hazard_area_bad_slopes.param.in unused_expected_output
+    --expect-failure --stderr-contains "stopping slope")
+add_hazard_area_cli_test(smoke_slope_stability_rupture_pga
+    slope_stability_rupture_pga.param.in ssg_rupture_safety_factor.tif
+    --expect ssg_rupture_unstable.tif
+    --expect ssg_landslide_catalogue.csv
+    --stdout-contains "Pseudo-static shaking: PGA 0.400000006 to 0.400000006 g, k = 0.5 x PGA")
+add_hazard_area_cli_test(failure_slope_stability_rupture_pga_with_water
+    slope_stability_rupture_pga_with_water.param.in unused_expected_output
+    --expect-failure --stderr-contains "cannot be combined with water_table_method")
+
+# Probability of failure of the rupture planes (parameter_uncertainty). The
+# numerics are in lsdtt-test-slope-stability-rupture-probability; these carry
+# the plumbing, output names and the per-region normal path.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_uncertainty
+    lsdtt-slope-stability
+    slope_stability_uncertainty.param.in
+    ssu_rupture_failure_probability.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssu_rupture_safety_factor_mean.tif
+    --expect ssu_rupture_safety_factor_sd.tif
+    --expect ssu_rupture_safety_factor.tif
+    --expect ssu_landslide_catalogue.csv
+    --stdout-contains "Rupture probability of failure: 25 (c, mu) combinations per cell"
+    --stdout-contains "(catalogues use the central values)"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_uncertainty PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_uncertainty_regions
+    lsdtt-slope-stability
+    slope_stability_uncertainty_regions.param.in
+    ssur_rupture_failure_probability.tif
+    --read-path "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}"
+    --expect ssur_rupture_safety_factor_sd.tif
+    --expect-absent ssur_landslide_catalogue.csv
+    --stdout-contains "Rupture probability of failure: 9 (c, mu) combinations per cell"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_uncertainty_regions PROPERTIES
+    FIXTURES_REQUIRED slope_stability_fixture)
+
+# Slip surfaces by the method of slices. The numerics are in
+# lsdtt-test-slope-stability-slip-surface; these carry the plumbing and names.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_slip_circular
+    lsdtt-slope-stability
+    slope_stability_slip_circular.param.in
+    ssc_slip_safety_factor.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssc_slip_sagitta.tif
+    --expect ssc_slip_body_depth.tif
+    --expect ssc_slip_evaluated.tif
+    --expect ssc_slip_failure_probability.tif
+    --expect ssc_slip_body_catalogue.csv
+    --expect ssc_slip_body_frequency_area.csv
+    --expect ssc_slip_body_frequency_area_fit.csv
+    --expect ssc_slip_body_catalogue_amalgamated.csv
+    --expect ssc_slip_body_label_amalgamated.tif
+    --expect-raster-values ssc_slip_evaluated.tif:0,1
+    --stdout-contains "Slip surfaces (circular, bishop, seeded search): "
+    --stdout-contains "Slip-surface probability of failure"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_slip_circular PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_slip_plane
+    lsdtt-slope-stability
+    slope_stability_slip_plane.param.in
+    ssi_slip_safety_factor.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect-absent ssi_slip_sagitta.tif
+    --expect-absent ssi_slip_body_catalogue.csv
+    --stdout-contains "Slip surfaces (plane_integrated, ordinary, seeded search): "
+    --stdout-contains " 0 screened out"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_slip_plane PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# Compound, structural and 3-D slip surfaces (C3, C4, C6). The numerics are in
+# lsdtt-test-slope-stability-slip-compound and lsdtt-test-slope-stability-columns.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_slip_bilinear
+    lsdtt-slope-stability
+    slope_stability_slip_bilinear.param.in
+    ssk_slip_safety_factor.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssk_slip_basal_gradient.tif
+    --expect ssk_slip_spencer_safety_factor.tif
+    --expect ssk_slip_failure_probability.tif
+    --expect-absent ssk_slip_sagitta.tif
+    --stdout-contains "Slip surfaces (bilinear, janbu, seeded search): "
+    --stdout-contains "Spencer check on the critical surfaces: "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_slip_bilinear PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_slip_structural
+    lsdtt-slope-stability
+    slope_stability_slip_structural.param.in
+    ssj_slip_safety_factor.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssj_slip_basal_gradient.tif
+    --expect ssj_slip_sinuosity.tif
+    --stdout-contains "Slip surfaces (structural, ordinary, seeded search): "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_slip_structural PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_slip_rankine
+    lsdtt-slope-stability
+    slope_stability_slip_rankine.param.in
+    ssq_slip_body_depth.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssq_slip_sagitta.tif
+    --stdout-contains "Slip surfaces (circular, bishop, seeded search): "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_slip_rankine PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_slip_ellipsoid
+    lsdtt-slope-stability
+    slope_stability_slip_ellipsoid.param.in
+    sse3_slip_safety_factor.tif
+    --read-path "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}"
+    --expect sse3_slip_half_width.tif
+    --expect sse3_slip_cover_safety_factor.tif
+    --expect sse3_slip_cover_failure_probability.tif
+    --expect sse3_slip_failure_probability.tif
+    --expect sse3_slip_body_catalogue_amalgamated.csv
+    --expect-absent sse3_slip_sinuosity.tif
+    --stdout-contains "Slip surfaces (ellipsoid, xie_revised columns, seeded search): "
+    --stdout-contains " too small)"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_slip_ellipsoid PROPERTIES
+    FIXTURES_REQUIRED slope_stability_fixture)
+
+# The water table from the Dupuit - Boussinesq aquifer, steady and
+# transient. The numerics are in lsdtt-test-groundwater-dupuit; these carry the
+# plumbing, output names and the time series.
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_groundwater_steady
+    lsdtt-slope-stability
+    slope_stability_groundwater_steady.param.in
+    ssg_water_table_depth.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect ssg_saturated_thickness.tif
+    --expect ssg_seepage.tif
+    --expect ssg_rupture_safety_factor.tif
+    --expect ssg_landslide_catalogue.csv
+    --stdout-contains "Groundwater steady state: converged (implicit) after "
+    --stdout-contains "Groundwater steady rates (m3/s): "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_groundwater_steady PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_groundwater_steady_explicit
+    lsdtt-slope-stability
+    slope_stability_groundwater_steady_explicit.param.in
+    sgx_water_table_depth.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect sgx_rupture_safety_factor.tif
+    --stdout-contains "Groundwater steady state: converged (explicit) after "
+    --stdout-contains "Groundwater budget (m3): "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_groundwater_steady_explicit PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_groundwater_transient
+    lsdtt-slope-stability
+    slope_stability_groundwater_transient.param.in
+    sst_groundwater_time_series.csv
+    --read-path "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}"
+    --expect sst_t3600s_water_table_depth.tif
+    --expect sst_t3600s_rupture_safety_factor.tif
+    --expect sst_t43200s_water_table_depth.tif
+    --expect sst_water_table_depth.tif
+    --expect sst_rupture_safety_factor.tif
+    --expect-absent sst_t172800s_water_table_depth.tif
+    --expect-file-contains "sst_groundwater_time_series.csv:time_s,storage_m3,saturated_cells,rupture_unstable_cells"
+    --expect-file-contains "sst_groundwater_time_series.csv:\n172800,"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_groundwater_transient PROPERTIES
+    FIXTURES_REQUIRED slope_stability_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_groundwater_transient_implicit
+    lsdtt-slope-stability
+    slope_stability_groundwater_transient_implicit.param.in
+    sti_groundwater_time_series.csv
+    --read-path "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}"
+    --expect sti_t3600s_water_table_depth.tif
+    --expect sti_t3600s_rupture_safety_factor.tif
+    --expect sti_t43200s_water_table_depth.tif
+    --expect sti_water_table_depth.tif
+    --expect sti_rupture_safety_factor.tif
+    --expect-file-contains "sti_groundwater_time_series.csv:time_s,storage_m3,saturated_cells,rupture_unstable_cells"
+    --expect-file-contains "sti_groundwater_time_series.csv:\n172800,"
+    --stdout-contains "Groundwater transient (implicit): "
+    --stdout-contains "Groundwater budget (m3): "
+)
+lsdtt_set_tests_properties(smoke_slope_stability_groundwater_transient_implicit PROPERTIES
+    FIXTURES_REQUIRED slope_stability_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_slope_stability_edge_exclusion
+    lsdtt-slope-stability
+    slope_stability_edge.param.in
+    sse_edge_contaminated.tif
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --expect sse_sinmap_stability_index.tif
+    --expect-absent sse_sinmap_slope_area_curves.csv
+    --expect-raster-values sse_edge_contaminated.tif:0,1
+    --stdout-contains "excluded as edge-contaminated"
+)
+lsdtt_set_tests_properties(smoke_slope_stability_edge_exclusion PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+foreach(_ss_case_message
+        "bad_bounds|SINMAP: dimensionless cohesion minimum exceeds its maximum"
+        "region_bad_column|unknown column 'sinmap_cohesion_min'"
+        "region_missing_id|region ids with no parameter row: 7"
+        "region_without_table|must be given together"
+        "region_not_integer|region ids must be integers"
+        "rupture_bad_cohesion|rupture: cohesion must be finite and >= 0"
+        "rupture_bad_threshold|threshold_contributing_pixels must be at least 1"
+        "rupture_bad_neighbours|rupture_min_daylight_neighbours must be 0 to 8"
+        "groundwater_bad_method|water_table_method must be none, dupuit_steady or dupuit_transient"
+        "groundwater_no_series|dupuit_transient needs groundwater_recharge_series_fname"
+        "groundwater_bad_times|groundwater_output_times_s must be positive and increasing"
+        "groundwater_bad_steady_method|groundwater_steady_method must be implicit or explicit"
+        "groundwater_bad_transient_method|groundwater_transient_method must be implicit or explicit"
+        "uncertainty_bad_method|parameter_uncertainty must be none or equal_density"
+        "uncertainty_bad_distribution|rupture_cohesion_distribution must be uniform or normal"
+        "uncertainty_bad_bounds|rupture_cohesion_pa_min must not exceed rupture_cohesion_pa_max"
+        "uncertainty_bad_samples|uncertainty_samples_per_parameter must be at least 1"
+        "slip_bad_family|slip_surface_family must be none, plane_integrated, circular, bilinear, structural or ellipsoid"
+        "slip_no_rupture|slip_surface_family needs run_rupture_planes"
+        "slip_bad_method|slip_surface_method must be auto, ordinary, bishop, janbu or spencer"
+        "slip_bad_slices|slip surfaces: slices per cell must be at least 1"
+        "slip_bilinear_rankine|bilinear already has a Rankine back segment"
+        "slip_bad_scarp|slip_surface_back_scarp must be vertical or rankine"
+        "slip_bad_column_method|slip_surface_column_method must be xie_revised or hovland"
+        "slip_bad_ellipsoid_search|slip_surface_ellipsoid_search must be seeded or random")
+    string(REPLACE "|" ";" _ss_pair "${_ss_case_message}")
+    list(GET _ss_pair 0 _ss_case)
+    list(GET _ss_pair 1 _ss_message)
+    add_lsdtt_cli_smoke_test(
+        failure_slope_stability_${_ss_case}
+        lsdtt-slope-stability
+        slope_stability_${_ss_case}.param.in
+        ssb_sinmap_stability_index.tif
+        --read-path "${LSDTT_SLOPE_STABILITY_FIXTURE_DIR}"
+        --expect-failure
+        --stderr-contains "${_ss_message}"
+    )
+    lsdtt_set_tests_properties(failure_slope_stability_${_ss_case} PROPERTIES
+        FIXTURES_REQUIRED slope_stability_fixture)
+endforeach()
+
+add_lsdtt_cli_smoke_test(
+    failure_slope_stability_geographic_dem
+    lsdtt-slope-stability
+    slope_stability_geographic_dem.param.in
+    ssg_sinmap_stability_index.tif
     --expect-failure
     --stderr-contains "only works on projected data"
 )
@@ -3044,7 +4105,10 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Strahler channels           : 6"
     --stderr-contains "'source_pixels_threshold' is deprecated"
     --stderr-contains "use 'threshold_contributing_pixels'"
-    --expect-sha256 cna_legacy_tokunaga_channel_data.csv:dd48f4ace30af5b591dc788c6930bb084da2f8274d6a5403e718f8e65b04d923
+    # Re-frozen 2026-12-05: side_tributary and basin_complete appended (the
+    # Tokunaga correction). Check made then: the first 11 columns of the new
+    # file hash to the old oracle (dd48f4ac...), so nothing else changed.
+    --expect-sha256 cna_legacy_tokunaga_channel_data.csv:5dfe71d1749fc7865559d0b3518e2fc58998cd1999405a84895cf75e7de0ee90
 )
 
 # =============================================================================
@@ -3305,6 +4369,61 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "FATAL: threshold_contributing_pixels must be > 0."
 )
 
+# DEM of difference grid handling. The numerics are in
+# lsdtt-test-dem-difference-alignment; these run the CLI on planes in degrees, on
+# the grids of the real products, where a mislocated cell is a height error.
+add_executable(lsdtt-test-dem-difference-alignment cpp/test_dem_difference_alignment.cpp)
+target_link_libraries(lsdtt-test-dem-difference-alignment PRIVATE lsdtt3_cpu)
+add_test(NAME unit_raster_calculator_alignment COMMAND lsdtt-test-dem-difference-alignment)
+lsdtt_set_tests_properties(unit_raster_calculator_alignment PROPERTIES
+    LABELS "raster"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+set(LSDTT_DEM_DIFFERENCE_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/dem_difference_fixture")
+add_test(NAME fixture_raster_calculator_planes
+    COMMAND lsdtt-test-dem-difference-alignment --write-cli-fixture "${LSDTT_DEM_DIFFERENCE_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_raster_calculator_planes PROPERTIES
+    LABELS "fixture;raster"
+    FIXTURES_SETUP dem_difference_fixture)
+
+function(add_dem_difference_cli_test TEST_NAME PARAM_TEMPLATE EXPECTED_OUTPUT)
+    add_lsdtt_cli_smoke_test(${TEST_NAME} lsdtt-raster-calculator
+        ${PARAM_TEMPLATE} "${EXPECTED_OUTPUT}"
+        --read-path "${LSDTT_DEM_DIFFERENCE_FIXTURE_DIR}"
+        ${ARGN})
+    if(TEST ${TEST_NAME})
+        lsdtt_set_tests_properties(${TEST_NAME} PROPERTIES
+            FIXTURES_REQUIRED dem_difference_fixture)
+    endif()
+endfunction()
+
+add_dem_difference_cli_test(smoke_raster_calculator_half_pixel
+    raster_calculator_half_pixel.param.in dod_and_s_difference.tif
+    --expect-raster-stat dod_and_s_difference.tif:min:-0.01:0.01
+    --expect-raster-stat dod_and_s_difference.tif:max:-0.01:0.01)
+add_dem_difference_cli_test(smoke_raster_calculator_non_square
+    raster_calculator_non_square.param.in dod_and_s_difference.tif
+    --expect-raster-stat dod_and_s_difference.tif:min:-0.05:0.05
+    --expect-raster-stat dod_and_s_difference.tif:max:-0.05:0.05)
+add_dem_difference_cli_test(smoke_raster_calculator_vertical_units
+    raster_calculator_feet.param.in dod_and_s_difference.tif
+    --expect-raster-stat dod_and_s_difference.tif:min:-0.01:0.01
+    --expect-raster-stat dod_and_s_difference.tif:max:-0.01:0.01)
+add_dem_difference_cli_test(smoke_raster_calculator_metric_grid
+    raster_calculator_metric_grid.param.in dod_and_s_difference.tif
+    --stdout-contains "m grid"
+    --expect-raster-stat dod_and_s_difference.tif:min:-0.05:0.05
+    --expect-raster-stat dod_and_s_difference.tif:max:-0.05:0.05)
+add_dem_difference_cli_test(failure_raster_calculator_geographic_coreg
+    raster_calculator_geographic_coreg.param.in unused_expected_output
+    --expect-failure --stderr-contains "reproject_to_metric_grid")
+add_dem_difference_cli_test(failure_raster_calculator_one_datum
+    raster_calculator_one_datum.param.in unused_expected_output
+    --expect-failure --stderr-contains "or neither")
+add_dem_difference_cli_test(failure_raster_calculator_no_overlap
+    raster_calculator_no_overlap.param.in unused_expected_output
+    --expect-failure --stderr-contains "do not overlap")
+
 # Refused: no second raster.
 add_lsdtt_cli_smoke_test(
     failure_raster_calculator_missing_second
@@ -3358,6 +4477,7 @@ add_lsdtt_cli_smoke_test(
     --expect divmig_nocluster_divide_migration_metrics.csv
     --expect-vector-feature-min divmig_nocluster_divides.fgb:2
     --expect-vector-feature-min divmig_nocluster_channel_heads.fgb:69
+    --expect-file-contains "divmig_nocluster_basin_outlet_snap.csv:,none,not_snapped,"
     --expect-file-contains "divmig_nocluster_divide_migration_metrics.csv:head_id,outlet_id,unit_id,pair_id_nearest,head_x,head_y,head_elevation_m,chi,nearest_divide_x,nearest_divide_y,divide_elevation_m,distance_to_divide_m,relief_m,gradient_to_divide"
     --stdout-contains "mapped units     : 3"
     --stdout-contains "selected basins  : 3"
@@ -3816,6 +4936,88 @@ lsdtt_add_lem_k_compare(regression_lem_erodibility_forcing_after --compare-raste
     "${LEMK_FIXTURE_DIR}/lemk_k_two_region_half.tif"
     "smoke_lem_erodibility_forcing_scale")
 
+# Uplift rasters (uplift_rate_fname). They reuse the K fixtures as rates in m/yr.
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_uniform
+    lem_uplift_uniform.param.in lemuuniform_modelled_topography.tif
+    --stdout-contains "Uplift rate raster")
+# The topography from a uniform uplift raster is identical to the topography
+# from the same scalar uplift rate.
+lsdtt_add_lem_k_compare(regression_lem_uplift_uniform_vs_scalar --compare-rasters
+    "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_erodibility_scalar_d8/out/lemkscalar_modelled_topography.tif"
+    "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_uplift_uniform/out/lemuuniform_modelled_topography.tif"
+    "smoke_lem_erodibility_scalar_d8;smoke_lem_uplift_uniform")
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_forcing_scale
+    lem_uplift_forcing_scale.param.in lemuforce_modelled_topography.tif
+    --stdout-contains "x0.500000 on the uplift raster"
+    --expect-file-contains lemuforce_model_elevation_stats.csv:uplift_field_mean)
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_negative
+    lem_uplift_negative.param.in lemuneg_modelled_topography.tif
+    --stderr-contains "subside")
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_snap_default
+    lem_uplift_snap_default.param.in lemusd_modelled_topography.tif
+    --stdout-contains "snap_initial_surface_to_steady_state is switched off")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_forcing_without_reference
+    lem_uplift_forcing_without_reference.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "supply uplift_rate")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_nodata
+    lem_uplift_nodata.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "nodata" --stderr-contains "uplift_rate raster")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_steady_state
+    lem_uplift_steady_state.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "cannot be used with run_steady_state")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_snap_requested
+    lem_uplift_snap_requested.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "cannot be used with snap_initial_surface_to_steady_state")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_disabled
+    lem_uplift_disabled.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "enable_uplift is false")
+
+# hillslope_coupling_scheme: source.
+lsdtt_add_lem_k_cli_test(smoke_lem_source_explicit
+    lem_source_explicit.param.in lemsexp_modelled_topography.tif
+    --stdout-contains "Coupling scheme   : source")
+lsdtt_add_lem_k_cli_test(smoke_lem_source_newton
+    lem_source_newton.param.in lemsnew_modelled_topography.tif
+    --stdout-contains "Coupling scheme   : source")
+lsdtt_add_lem_k_cli_test(failure_lem_source_cidre
+    lem_source_cidre.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "needs hillslope_model: roering_explicit_fv, roering_implicit or linear_implicit")
+lsdtt_add_lem_k_cli_test(failure_lem_source_picard
+    lem_source_picard.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "hillslope_force_sor")
+lsdtt_add_lem_k_cli_test(failure_lem_source_bad_scheme
+    lem_source_bad_scheme.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected one of: auto, split, source")
+
+# explicit_fv_integrator.
+lsdtt_add_lem_k_cli_test(smoke_lem_rkl2_run
+    lem_rkl2_run.param.in lemrk_modelled_topography.tif
+    --stdout-contains "rkl2")
+# fluvial_incision_algorithm_choice: the explicit TVD fluvial scheme runs, reports its
+# substeps, and is refused with D-infinity routing or bad settings.
+lsdtt_add_lem_k_cli_test(smoke_lem_tvd_run
+    lem_tvd_run.param.in lemtvd_modelled_topography.tif
+    --stdout-contains "Fluvial incision  : tvd (van_leer, cfl_safety 0.9)"
+    --expect-file-contains lemtvd_model_elevation_stats.csv:fluvial_n_substeps)
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_dinf
+    lem_tvd_dinf.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "tvd needs D8 routing")
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_bad_name
+    lem_tvd_bad_name.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected implicit or tvd")
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_bad_cfl
+    lem_tvd_bad_cfl.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "fluvial_cfl_safety must be in (0, 1]")
+lsdtt_add_lem_k_cli_test(failure_lem_rkl2_particles
+    lem_rkl2_particles.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "cannot be used with enable_hillslope_particles")
+lsdtt_add_lem_k_cli_test(failure_lem_rkl2_bad_name
+    lem_rkl2_bad_name.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected one of: ftcs, rkl2, auto")
+lsdtt_add_lem_k_cli_test(failure_lem_rkl2_bad_tol
+    lem_rkl2_bad_tol.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "explicit_fv_rkl2_error_tolerance_metres")
+
 # C9-C13: refused K rasters.
 lsdtt_add_lem_k_cli_test(failure_lem_erodibility_grid_mismatch
     lem_erodibility_grid_mismatch.param.in unused.tif --expect-exit-code 1
@@ -4149,8 +5351,8 @@ add_lsdtt_cli_smoke_test(
     lemstrip_run_modelled_topography.tif
     --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_strip_fixture/out"
     --expect lemstrip_run_model_elevation_stats.csv
-    --expect-raster-stat lemstrip_run_modelled_topography.tif:max:4.90:4.99
-    --expect-raster-stat lemstrip_run_modelled_topography.tif:mean:3.24:3.31
+    --expect-raster-stat lemstrip_run_modelled_topography.tif:max:4.845:4.860
+    --expect-raster-stat lemstrip_run_modelled_topography.tif:mean:3.175:3.190
     --expect-raster-stat lemstrip_run_modelled_topography.tif:min:0.0:0.0
     --expect-valid-percent-100 lemstrip_run_modelled_topography.tif
     --stdout-contains "Hillslope transp. : on  (model=roering_implicit"
@@ -4214,49 +5416,49 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_lem_hillslope_on_loaded_dem_cs_coupled PROPERTIES
     LABELS "cli;hillslope")
 
-# lsdtt-lem with the cellular hillslope model and particles writes the
+# lsdtt-lem with the explicit finite-volume hillslope model and particles writes the
 # topography and the particle table with its documented columns.
 add_lsdtt_cli_smoke_test(
-    smoke_lem_cellular_particles
+    smoke_lem_hillslope_particles
     lsdtt-lem
-    lem_cellular_particles.param.in
-    cellular_modelled_topography.tif
-    --expect cellular_cellular_particles.csv
-    --expect-file-contains "cellular_cellular_particles.csv:id,cell,weight,source_id,age_yr,distance_cells,status,mixing_depth,seed,substep_index"
-    --stdout-contains "Hillslope transp. : on  (model=cellular"
-    --stdout-contains "Writing cellular particles:"
+    lem_hillslope_particles.param.in
+    explicit_fv_modelled_topography.tif
+    --expect explicit_fv_hillslope_particles.csv
+    --expect-file-contains "explicit_fv_hillslope_particles.csv:id,cell,weight,source_id,age_yr,distance_cells,status,mixing_depth,seed,substep_index"
+    --stdout-contains "Hillslope transp. : on  (model=roering_explicit_fv"
+    --stdout-contains "Writing hillslope particles:"
 )
-lsdtt_set_tests_properties(smoke_lem_cellular_particles PROPERTIES
-    LABELS "cli;hillslope;cellular"
-    FIXTURES_SETUP cellular_particle_fixture)
+lsdtt_set_tests_properties(smoke_lem_hillslope_particles PROPERTIES
+    LABELS "cli;hillslope;explicit_fv"
+    FIXTURES_SETUP hillslope_particle_fixture)
 
 if(LSDTT_ENABLE_PYTHON_TESTS)
-    # Restarting lsdtt-lem from the previous run's topography loads the cellular
+    # Restarting lsdtt-lem from the previous run's topography loads the hillslope
     # particles and writes a new topography and particle table.
-    lsdtt_add_harness_test(smoke_lem_cellular_particles_restart
+    lsdtt_add_harness_test(smoke_lem_hillslope_particles_restart
                 --exe "$<TARGET_FILE:lsdtt-lem>"
-                --param-template "${LSDTT_TEST_PARAM_DIR}/lem_cellular_particles_restart.param.in"
-                --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_cellular_particles/out"
-                --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_cellular_particles_restart"
-                --expect cellularrestart_modelled_topography.tif
-                --expect cellularrestart_cellular_particles.csv
-                --stdout-contains "Loading cellular particles:"
+                --param-template "${LSDTT_TEST_PARAM_DIR}/lem_hillslope_particles_restart.param.in"
+                --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_hillslope_particles/out"
+                --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_hillslope_particles_restart"
+                --expect explicitfvrestart_modelled_topography.tif
+                --expect explicitfvrestart_hillslope_particles.csv
+                --stdout-contains "Loading hillslope particles:"
     )
 else()
-    lsdtt_mark_test_unregistered(python smoke_lem_cellular_particles_restart)
+    lsdtt_mark_test_unregistered(python smoke_lem_hillslope_particles_restart)
 endif()
-lsdtt_set_tests_properties(smoke_lem_cellular_particles_restart PROPERTIES
-    LABELS "cli;hillslope;cellular"
-    FIXTURES_REQUIRED cellular_particle_fixture)
+lsdtt_set_tests_properties(smoke_lem_hillslope_particles_restart PROPERTIES
+    LABELS "cli;hillslope;explicit_fv"
+    FIXTURES_REQUIRED hillslope_particle_fixture)
 
-# Refused: enable_cellular_particles with a hillslope model other than cellular.
+# Refused: enable_hillslope_particles with a hillslope model other than explicit finite-volume.
 add_lsdtt_cli_smoke_test(
-    failure_lem_cellular_particles_wrong_model
+    failure_lem_hillslope_particles_wrong_model
     lsdtt-lem
-    lem_cellular_particles_wrong_model.param.in
+    lem_hillslope_particles_wrong_model.param.in
     unused.tif
     --expect-failure
-    --stderr-contains "enable_cellular_particles requires hillslope_model: cellular"
+    --stderr-contains "enable_hillslope_particles requires hillslope_model: roering_explicit_fv"
 )
 # Refused: an unknown hillslope_model, named in the message.
 add_lsdtt_cli_smoke_test(
@@ -4265,7 +5467,7 @@ add_lsdtt_cli_smoke_test(
     lem_unknown_hillslope_model.param.in
     unused.tif
     --expect-failure
-    --stderr-contains "unknown hillslope_model 'typo_cellular'"
+    --stderr-contains "unknown hillslope_model 'typo_explicit_fv'"
 )
 
 # The mode selects WHICH surface the solve runs on; it does not switch the solve
@@ -4621,8 +5823,7 @@ add_lsdtt_cli_smoke_test(
 )
 lsdtt_set_tests_properties(smoke_chi_tributaries_knickpoints PROPERTIES LABELS "chi")
 
-# Step changes and the step-aware fit (run_step_change_detection,
-# plan_chi_knickpoints.md Parts B and C): the steps file, the stage 2
+# Step changes and the step-aware fit (run_step_change_detection): the steps file, the stage 2
 # (_stepaware) fit and knickpoint files with their is_step columns, the stage 1
 # knickpoint cross-reference columns and the summary lines, with a low
 # gradient threshold so the tiny DEM has reaches. The values are tested in
@@ -5895,6 +7096,9 @@ target_link_libraries(lsdtt-test-raster-vectorise PRIVATE lsdtt3_cpu)
 # trace_labelled_polygons writes polygons of known shapes (a block, an L, a
 # single cell, a diagonal pair) whose areas and boxes match their pixels (before
 # 2026-10-27 every file it wrote was empty).
+# The attribute-table overload writes one feature per 4-connected part, with
+# holes and per-label fields, to FlatGeobuf and GPKG; the polygons rasterise
+# back to their cells.
 add_test(NAME unit_raster_vectorise_polygons COMMAND lsdtt-test-raster-vectorise)
 lsdtt_set_tests_properties(unit_raster_vectorise_polygons PROPERTIES
     LABELS "raster")
@@ -5925,6 +7129,26 @@ target_link_libraries(lsdtt-test-boundary-conditions PRIVATE lsdtt3_cpu)
 add_test(NAME unit_boundary_conditions COMMAND lsdtt-test-boundary-conditions)
 lsdtt_set_tests_properties(unit_boundary_conditions PROPERTIES
     LABELS "flow")
+
+# Nested 3-point dilation (src/utils/lsdtt_nested_extrema.hpp), the window
+# max/min/OR primitive of the Hölder exponent. brute_force: every requested
+# radius equals a brute-force window max, min and OR bitwise (random fields
+# with nodata, periodic and non-periodic edges, narrow grids, several radius
+# sequences); threads: 1, 3 and 4 threads bitwise identical; invalid: periodic
+# mismatches, steps that are not exact and bad radius lists throw.
+add_executable(lsdtt-test-nested-extrema cpp/test_nested_extrema.cpp)
+target_link_libraries(lsdtt-test-nested-extrema PRIVATE lsdtt3_cpu)
+add_test(NAME unit_raster_nested_extrema_brute_force
+         COMMAND lsdtt-test-nested-extrema brute_force)
+add_test(NAME unit_raster_nested_extrema_thread_invariance
+         COMMAND lsdtt-test-nested-extrema threads)
+add_test(NAME unit_raster_nested_extrema_invalid_input
+         COMMAND lsdtt-test-nested-extrema invalid)
+lsdtt_set_tests_properties(
+    unit_raster_nested_extrema_brute_force
+    unit_raster_nested_extrema_thread_invariance
+    unit_raster_nested_extrema_invalid_input
+    PROPERTIES LABELS "raster")
 
 # Stage 8: open-for-write helper (C14).
 add_executable(lsdtt-test-output-file cpp/test_output_file.cpp)
@@ -5996,6 +7220,340 @@ add_test(NAME unit_cosmo_raster_axis_order COMMAND lsdtt-test-cosmo-raster-axis-
 lsdtt_set_tests_properties(unit_cosmo_raster_axis_order PROPERTIES
     LABELS "cosmo")
 
+# The basin erosion-rate inversion is bit-identical from call to call and at
+# any OpenMP thread count (its basin sums used to be OpenMP reductions, whose
+# thread partials are added in finishing order).
+add_executable(lsdtt-test-cosmo-inversion-determinism cpp/test_cosmo_inversion_determinism.cpp)
+target_link_libraries(lsdtt-test-cosmo-inversion-determinism PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_inversion_determinism COMMAND lsdtt-test-cosmo-inversion-determinism)
+lsdtt_set_tests_properties(unit_cosmo_inversion_determinism PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Stage 0 (detectability): the per-pathway
+# closed forms equal lsdtt_crn_particle for every non-emulator muon scheme, the
+# inversion round-trips, the two-isotope island lines meet at saturation, and
+# stone / lsdn / CRONUS-emulator site production behaves as each scheme says.
+add_executable(lsdtt-test-cosmo-storage-detectability cpp/test_cosmo_storage_detectability.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-detectability PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_detectability
+         COMMAND lsdtt-test-cosmo-storage-detectability
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_detectability PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the atom-carrying stratigraphic
+# stack. A deposit buried in place has the particle burial profile at every
+# depth, before and after a partial removal; a thin released slab equals the
+# Stage 0 point value; removals conserve mass and atoms; lazy update equals
+# annual stepping; split removals equal one removal.
+add_executable(lsdtt-test-cosmo-storage-stratigraphy cpp/test_cosmo_storage_stratigraphy.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-stratigraphy PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_stratigraphy
+         COMMAND lsdtt-test-cosmo-storage-stratigraphy
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_stratigraphy PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the network engine. With no storage
+# the routed concentration is the accumulation kernel's, bit for bit; mixing is
+# in atoms at confluences; a one-year hold at every link conserves mass and
+# atoms; links are receiver chains with one outlet pixel.
+add_executable(lsdtt-test-cosmo-storage-network cpp/test_cosmo_storage_network.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-network PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_network COMMAND lsdtt-test-cosmo-storage-network)
+lsdtt_set_tests_properties(unit_cosmo_storage_network PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the reach_capacity storage model
+# (event deposits in each link's valley floor, depth removal most recent
+# first, borrowed event supply repaid by withholding outflow, network fill
+# held at a target). Width law, zero-event identity, exact sediment budget,
+# equilibrium and relaxed fill, determinism, stored fraction and residence.
+add_executable(lsdtt-test-cosmo-storage-reach-capacity cpp/test_cosmo_storage_reach_capacity.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-reach-capacity PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_reach_capacity
+         COMMAND lsdtt-test-cosmo-storage-reach-capacity
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_reach_capacity PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the active layer (active-bed
+# reference run). Closed-form annual reservoir update = RK4, mass conserved,
+# steady state, transit signal zero at infinite velocity, storage signal zero
+# with no floods, production in transit raises Be-10.
+add_executable(lsdtt-test-cosmo-storage-active-layer cpp/test_cosmo_storage_active_layer.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-active-layer PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_active_layer
+         COMMAND lsdtt-test-cosmo-storage-active-layer
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_active_layer PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the three runs (instantaneous,
+# active-bed reference, full) on one forcing stream, transit and storage
+# signals, basinwide inversion at sample points, network profiles.
+add_executable(lsdtt-test-cosmo-storage-scenario cpp/test_cosmo_storage_scenario.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-scenario PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_scenario
+         COMMAND lsdtt-test-cosmo-storage-scenario
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_scenario PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the well_mixed storage model
+# against Lauer & Willenbring (2010) eqs. 17 and 20 (Neuse case 2),
+# Pizzuto & Huffman (2025) eqs. 36-38, and the Yanites (2009) bucket.
+add_executable(lsdtt-test-cosmo-storage-well-mixed cpp/test_cosmo_storage_well_mixed.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-well-mixed PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-well-mixed)
+lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 2: Benda & Dunne (1997b) routing and
+# the 1997a supply coupled to the tracer network (oregon_coast_range preset).
+add_executable(lsdtt-test-cosmo-storage-benda-dunne-routing cpp/test_cosmo_storage_benda_dunne_routing.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-benda-dunne-routing PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_benda_dunne_routing COMMAND lsdtt-test-cosmo-storage-benda-dunne-routing)
+lsdtt_set_tests_properties(unit_cosmo_storage_benda_dunne_routing PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 2: the Benda & Dunne (1997a)
+# stochastic supply model (oregon_coast_range preset): equations, Table 1,
+# store balance and fire recurrence asserted; their published results printed.
+add_executable(lsdtt-test-cosmo-storage-benda-dunne cpp/test_cosmo_storage_benda_dunne.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-benda-dunne PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_benda_dunne COMMAND lsdtt-test-cosmo-storage-benda-dunne)
+lsdtt_set_tests_properties(unit_cosmo_storage_benda_dunne PROPERTIES
+    LABELS "cosmo")
+
+# Shared cosmo site: crn_nc_fname resolution (relative to read_path, absolute
+# as given, a missing named file throws instead of falling back to the
+# standard atmosphere).
+add_executable(lsdtt-test-cosmo-site-crn-path cpp/test_cosmo_site_crn_path.cpp)
+target_link_libraries(lsdtt-test-cosmo-site-crn-path PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_site_crn_path
+         COMMAND lsdtt-test-cosmo-site-crn-path
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_site_crn_path PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 2: hollows (one per first-order
+# channel head; prescribed or steep-patch capacity; supply-limited filling;
+# storm-driven failure on the flood stream).
+add_executable(lsdtt-test-cosmo-storage-hollow cpp/test_cosmo_storage_hollow.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-hollow PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_hollow
+         COMMAND lsdtt-test-cosmo-storage-hollow
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
+    LABELS "cosmo")
+
+# Global sensitivity designs and estimators in src/utils/lsdtt_sensitivity
+# (Morris elementary effects; Saltelli A/B/AB_i with S1 and Jansen ST) against
+# a linear model and the Ishigami function, whose indices are known exactly.
+add_executable(lsdtt-test-sensitivity-design cpp/test_sensitivity_design.cpp)
+target_link_libraries(lsdtt-test-sensitivity-design PRIVATE lsdtt3_cpu)
+add_test(NAME unit_sensitivity_design COMMAND lsdtt-test-sensitivity-design)
+lsdtt_set_tests_properties(unit_sensitivity_design PROPERTIES
+    LABELS "cosmo;statistics")
+
+# Cosmogenic sand-storage tracer, Phase 5: attribution of a signal at a sample
+# point to process ensembles (detection ellipse, priors, both views, Be-10-only
+# reading) against synthetic ensembles with closed-form fractions.
+add_executable(lsdtt-test-cosmo-storage-attribution cpp/test_cosmo_storage_attribution.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-attribution PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_attribution COMMAND lsdtt-test-cosmo-storage-attribution)
+lsdtt_set_tests_properties(unit_cosmo_storage_attribution PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 4: grain_history (SedRes mode of
+# Ben-Israel et al. 2022, Torres et al. 2017 tempered-Pareto durations): the
+# episode update, production with depth, the SedRes Stone scaling against the
+# paper's Table 1 rates, the draws, the n-event transit identity (T-R8) and the
+# SedRes match window against the closed form.
+add_executable(lsdtt-test-cosmo-storage-grain-history cpp/test_cosmo_storage_grain_history.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-grain-history PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_grain_history COMMAND lsdtt-test-cosmo-storage-grain-history)
+lsdtt_set_tests_properties(unit_cosmo_storage_grain_history PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 3: event_fill floor primitives (strips,
+# split, merge, cut to level, proportional column removal) and one link's
+# pathways (slot incision, riser retreat, flood flush, debris-flow scour),
+# with residence statistics.
+add_executable(lsdtt-test-cosmo-storage-event-fill cpp/test_cosmo_storage_event_fill.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-event-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_event_fill
+         COMMAND lsdtt-test-cosmo-storage-event-fill
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_event_fill PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: end-to-end coupling by file (T-V4).
+# A driver writes a projected synthetic DEM and both parameter files;
+# lsdtt-cosmo-prediction writes the per-pixel concentration, quartz weight and
+# accumulated rasters; lsdtt-cosmo-storage (analysis_mode: network) reads them
+# and runs the three runs; the driver then checks the instantaneous rasters
+# equal the accumulated ones at every pixel, bit for bit. No Python.
+set(LSDTT_COSMO_STORAGE_COUPLING_DIR "${CMAKE_CURRENT_BINARY_DIR}/cosmo_storage_coupling")
+file(MAKE_DIRECTORY "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+add_executable(lsdtt-test-cosmo-storage-coupling cpp/test_cosmo_storage_coupling.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-coupling PRIVATE lsdtt3_cpu)
+add_test(NAME fixture_cosmo_storage_coupling
+         COMMAND lsdtt-test-cosmo-storage-coupling --write-fixture "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(fixture_cosmo_storage_coupling PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_SETUP cosmo_storage_coupling_inputs)
+add_test(NAME fixture_cosmo_storage_coupling_prediction
+         COMMAND lsdtt-cosmo-prediction "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cpred.param)
+lsdtt_set_tests_properties(fixture_cosmo_storage_coupling_prediction PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_coupling_prediction)
+add_test(NAME smoke_cosmo_storage_network
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_network
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_no_samples
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_lw.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_no_samples PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_hollows
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_hollow.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_hollows PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_hollows
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_hollow_network
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_hn.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_hollow_network PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_hollow_network
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+# event_fill (hybrid): no hollows and no events (full run = reference run),
+# and prescribed hollows plus one 500 m^3 landslide on the trunk.
+add_test(NAME smoke_cosmo_storage_network_event_fill
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_ef.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_event_fill
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_event_fill_events
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_ef_events.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill_events PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_event_fill
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+# grain_history (Phase 4; no DEM): SedRes match on three Po samples and a
+# forward run with Torres durations; the outputs are checked by
+# unit_cosmo_storage_grain_history_cli.
+add_test(NAME smoke_cosmo_storage_grain_history_sedres
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cgh_sedres.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_grain_history_sedres PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_grain_history
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_grain_history_forward
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cgh_forward.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_grain_history_forward PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_grain_history
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_grain_history_cli
+         COMMAND lsdtt-test-cosmo-storage-coupling --compare-grain-history "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_grain_history_cli PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED cosmo_storage_grain_history)
+add_test(NAME unit_cosmo_storage_coupling
+         COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_coupling_network;cosmo_storage_coupling_hollows;cosmo_storage_coupling_hollow_network;cosmo_storage_coupling_event_fill")
+
+# Cosmogenic sand-storage tracer, Phase 5: analysis_mode ensemble (seeds,
+# Morris, Sobol and list designs run in process) and attribution, on the
+# coupling fixture. The driver writes cens_* parameter, factor and list files
+# and three sample points (outlet and mid-trunk from the coupling network run's
+# profile, and a channel head);
+# two plain network runs give the reference for the seeds ensemble; the unit
+# test checks ensemble rows against them, the Morris and Sobol tables against
+# lsdtt_sensitivity on the written rows, the list overrides, the relaxed
+# mode (target_fill_drift_per_kyr moves the final fill; drift 0 equals the
+# seeds run), and the attribution against direct calls of the attribution
+# module. The failure_* cases are the refusals, checked on their FATAL
+# messages.
+add_executable(lsdtt-test-cosmo-storage-ensemble-cli cpp/test_cosmo_storage_ensemble_cli.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-ensemble-cli PRIVATE lsdtt3_cpu)
+add_test(NAME fixture_cosmo_storage_ensemble_cli
+         COMMAND lsdtt-test-cosmo-storage-ensemble-cli --write-fixture "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(fixture_cosmo_storage_ensemble_cli PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_network
+    FIXTURES_SETUP cosmo_storage_ensemble_inputs)
+foreach(_cens_case network_seed33:cens_plain33 network_seed34:cens_plain34 seeds:cens_seeds
+                   morris:cens_morris sobol:cens_sobol list:cens_list list_none:cens_none
+                   drift:cens_drift)
+    string(REPLACE ":" ";" _cens_pair "${_cens_case}")
+    list(GET _cens_pair 0 _cens_name)
+    list(GET _cens_pair 1 _cens_param)
+    add_test(NAME smoke_cosmo_storage_ensemble_${_cens_name}
+             COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" ${_cens_param}.param)
+    lsdtt_set_tests_properties(smoke_cosmo_storage_ensemble_${_cens_name} PROPERTIES
+        LABELS "cli;cosmo"
+        FIXTURES_REQUIRED "cosmo_storage_coupling_prediction;cosmo_storage_ensemble_inputs"
+        FIXTURES_SETUP cosmo_storage_ensemble_runs
+        PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+endforeach()
+# A sample off the DEM and one with no channel pixel in reach are each named in
+# a warning; the third sample is kept.
+add_test(NAME smoke_cosmo_storage_samples_left_out
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_left_out.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_samples_left_out PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_coupling_prediction;cosmo_storage_ensemble_inputs"
+    PASS_REGULAR_EXPRESSION "WARNING: sample 2 .snap_failed.: threshold_not_found_in_search_window .threshold_contributing_pixels 20.. skipped.*WARNING: sample 3 .outside_dem.: the point is not on the DEM grid. skipped.*1 of 3 points snapped")
+add_test(NAME smoke_cosmo_storage_attribution
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_attr.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_attribution PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_ensemble_runs
+    FIXTURES_SETUP cosmo_storage_ensemble_attribution
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_ensemble_cli
+         COMMAND lsdtt-test-cosmo-storage-ensemble-cli --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_ensemble_cli PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_ensemble_runs;cosmo_storage_ensemble_attribution")
+foreach(_cens_case
+        "unknown_factor:cens_bad_unknown:FATAL: ensemble_factors_fname: .not_a_parameter. is not a network-mode parameter"
+        "string_factor:cens_bad_string:FATAL: ensemble_factors_fname: storage_model is a string parameter"
+        "seed_factor:cens_bad_seed:FATAL: ensemble_factors_fname: random_seed cannot be a factor"
+        "no_sample_points:cens_bad_nopoints:FATAL: analysis_mode ensemble needs sample_points_fname"
+        "max_runs:cens_bad_maxruns:FATAL: the design has 40 runs .* more than ensemble_max_runs .5.")
+    string(REPLACE ":" ";" _cens_pair "${_cens_case}")
+    list(GET _cens_pair 0 _cens_name)
+    list(GET _cens_pair 1 _cens_param)
+    list(SUBLIST _cens_pair 2 -1 _cens_rest)
+    list(JOIN _cens_rest ":" _cens_regex)
+    add_test(NAME failure_cosmo_storage_ensemble_${_cens_name}
+             COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" ${_cens_param}.param)
+    lsdtt_set_tests_properties(failure_cosmo_storage_ensemble_${_cens_name} PROPERTIES
+        LABELS "cli;cosmo"
+        FIXTURES_REQUIRED cosmo_storage_ensemble_inputs
+        PASS_REGULAR_EXPRESSION "${_cens_regex}")
+endforeach()
+
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
 add_executable(lsdtt-test-raster-central-difference cpp/test_raster_central_difference.cpp)
@@ -6028,6 +7586,181 @@ target_link_libraries(lsdtt-test-order-statistics PRIVATE lsdtt3_cpu)
 add_test(NAME unit_order_statistics COMMAND lsdtt-test-order-statistics)
 lsdtt_set_tests_properties(unit_order_statistics PROPERTIES
     LABELS "statistics")
+
+# compute_log_binned_quantiles (src/utils/lsdtt_histogram): the slope-area
+# binning moved out of cli/lsdtt-slope-area.cpp, compared bit for bit with the
+# CLI's removed make_bins / percentile, kept verbatim in the driver (a
+# ridgeline paper in review reads the CSVs these numbers go into).
+add_executable(lsdtt-test-log-binned-quantiles cpp/test_log_binned_quantiles.cpp)
+target_link_libraries(lsdtt-test-log-binned-quantiles PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_area_log_binned_quantiles COMMAND lsdtt-test-log-binned-quantiles)
+lsdtt_set_tests_properties(unit_slope_area_log_binned_quantiles PROPERTIES
+    LABELS "statistics;slope_area")
+
+# Slope stability (src/utils): CDFs of sums and products of uniform
+# random variables (against their defining integrals, Monte Carlo, the SINMAP
+# manual's piecewise product CDF, and exact identities); equal-density sampling
+# (CDF levels, trapezoid weights, convergence to closed-form expectations and
+# probabilities); and the bounded Brent minimiser (known minima, NaN regions,
+# the scaLr rupture safety factor against a grid search and its closed-form
+# optimal depth).
+add_executable(lsdtt-test-uniform-combination-cdfs cpp/test_uniform_combination_cdfs.cpp)
+target_link_libraries(lsdtt-test-uniform-combination-cdfs PRIVATE lsdtt3_cpu)
+add_test(NAME unit_uniform_combination_cdfs COMMAND lsdtt-test-uniform-combination-cdfs)
+lsdtt_set_tests_properties(unit_uniform_combination_cdfs PROPERTIES
+    LABELS "statistics;slope_stability")
+
+add_executable(lsdtt-test-equal-density-sampling cpp/test_equal_density_sampling.cpp)
+target_link_libraries(lsdtt-test-equal-density-sampling PRIVATE lsdtt3_cpu)
+add_test(NAME unit_equal_density_sampling COMMAND lsdtt-test-equal-density-sampling)
+lsdtt_set_tests_properties(unit_equal_density_sampling PROPERTIES
+    LABELS "statistics;slope_stability")
+
+# Slope stability: the SINMAP component (src/cpu/lsdtt_slope_stability_sinmap_cpu)
+# against its own equations, Monte Carlo, and analytic surfaces (plane, cone,
+# convergent bowl); regions, exclusion, thread independence, SA-plot curves.
+add_executable(lsdtt-test-slope-stability-sinmap cpp/test_slope_stability_sinmap.cpp)
+target_link_libraries(lsdtt-test-slope-stability-sinmap PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_sinmap COMMAND lsdtt-test-slope-stability-sinmap)
+lsdtt_set_tests_properties(unit_slope_stability_sinmap PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: planar rupture surfaces after scaLr
+# (src/cpu/lsdtt_slope_stability_rupture_cpu): the stable optimal-depth form
+# against Brent and a dense search; planar and parabolic hillslopes against
+# their equations; channel stops, geometry checks, regions, threads.
+add_executable(lsdtt-test-slope-stability-rupture cpp/test_slope_stability_rupture.cpp)
+target_link_libraries(lsdtt-test-slope-stability-rupture PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_rupture COMMAND lsdtt-test-slope-stability-rupture)
+lsdtt_set_tests_properties(unit_slope_stability_rupture PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: probability of failure of planar rupture surfaces
+# (equal-density samples of cohesion and friction): the deterministic limit;
+# on a plane, Pf against the exact probability from the continuous uniform and
+# truncated-normal distributions, within the trapezoid-rule bound; water
+# table, regions, threads, bad inputs.
+add_executable(lsdtt-test-slope-stability-rupture-probability cpp/test_slope_stability_rupture_probability.cpp)
+target_link_libraries(lsdtt-test-slope-stability-rupture-probability PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_rupture_probability COMMAND lsdtt-test-slope-stability-rupture-probability)
+lsdtt_set_tests_properties(unit_slope_stability_rupture_probability PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: slip surfaces by the method of slices (plane_integrated and
+# circular; src/cpu/lsdtt_slope_stability_slip_surface_cpu): the infinite-slope
+# closed form, scaLr's plane with the cohesion term doubled, circles against
+# the continuous arc integrals, Bishop >= ordinary, search properties, guards,
+# sinuosity, trends, seeded vs full, bodies, catalogues and fixed-surface Pf.
+add_executable(lsdtt-test-slope-stability-slip-surface cpp/test_slope_stability_slip_surface.cpp)
+target_link_libraries(lsdtt-test-slope-stability-slip-surface PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_slip_surface COMMAND lsdtt-test-slope-stability-slip-surface)
+lsdtt_set_tests_properties(unit_slope_stability_slip_surface PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: compound (bilinear) and structural slip surfaces, the Rankine
+# back scarp, and the Janbu and Spencer methods: closed-form wedges and
+# triangles, limits, the Janbu correction, Spencer against Bishop and Janbu.
+add_executable(lsdtt-test-slope-stability-slip-compound cpp/test_slope_stability_slip_compound.cpp)
+target_link_libraries(lsdtt-test-slope-stability-slip-compound PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_slip_compound COMMAND lsdtt-test-slope-stability-slip-compound)
+lsdtt_set_tests_properties(unit_slope_stability_slip_compound PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: 3-D ellipsoids by the method of columns
+# (src/cpu/lsdtt_slope_stability_columns_cpu): the column infinite-slope
+# identity, area and apparent dip, the ellipsoid surface, volume convergence on
+# flat ground, rasters, cover F, truncation, seeded vs random, fixed-surface Pf.
+add_executable(lsdtt-test-slope-stability-columns cpp/test_slope_stability_columns.cpp)
+target_link_libraries(lsdtt-test-slope-stability-columns PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_columns COMMAND lsdtt-test-slope-stability-columns)
+lsdtt_set_tests_properties(unit_slope_stability_columns PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: landslide catalogues (src/cpu/lsdtt_slope_stability_catalogue_cpu):
+# each grouping rule on hand-built rupture results, statistics against closed
+# forms, and catalogue properties through compute_rupture_planes.
+# Potential landslides from a DEM of difference.
+add_executable(lsdtt-test-slope-stability-dem-change cpp/test_slope_stability_dem_change.cpp)
+target_link_libraries(lsdtt-test-slope-stability-dem-change PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_dem_change COMMAND lsdtt-test-slope-stability-dem-change)
+lsdtt_set_tests_properties(unit_slope_stability_dem_change PROPERTIES
+    LABELS "slope_stability"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+# Coseismic hazard area, SHALRUN-EQ (src/cpu/lsdtt_slope_stability_hazard_area_cpu).
+add_executable(lsdtt-test-slope-stability-hazard-area cpp/test_slope_stability_hazard_area.cpp)
+target_link_libraries(lsdtt-test-slope-stability-hazard-area PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_hazard_area COMMAND lsdtt-test-slope-stability-hazard-area)
+lsdtt_set_tests_properties(unit_slope_stability_hazard_area PROPERTIES
+    LABELS "slope_stability"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+# Scar volumes from a draped cloth (src/cpu/lsdtt_slope_stability_scar_drape_cpu).
+add_executable(lsdtt-test-slope-stability-scar-drape cpp/test_slope_stability_scar_drape.cpp)
+target_link_libraries(lsdtt-test-slope-stability-scar-drape PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_scar_drape COMMAND lsdtt-test-slope-stability-scar-drape)
+lsdtt_set_tests_properties(unit_slope_stability_scar_drape PROPERTIES
+    LABELS "slope_stability"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+add_executable(lsdtt-test-slope-stability-catalogue cpp/test_slope_stability_catalogue.cpp)
+target_link_libraries(lsdtt-test-slope-stability-catalogue PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_catalogue COMMAND lsdtt-test-slope-stability-catalogue)
+lsdtt_set_tests_properties(unit_slope_stability_catalogue PROPERTIES
+    LABELS "slope_stability")
+
+# Slope stability: the Dupuit - Boussinesq groundwater component
+# (src/cpu/lsdtt_groundwater_dupuit_cpu) against Dupuit mound and divide,
+# kinematic and TOPMODEL steady states, linear transient decay, the water
+# budget and the thickness update's ODE.
+add_executable(lsdtt-test-groundwater-dupuit cpp/test_groundwater_dupuit.cpp)
+target_link_libraries(lsdtt-test-groundwater-dupuit PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_stability_groundwater_dupuit COMMAND lsdtt-test-groundwater-dupuit)
+lsdtt_set_tests_properties(unit_slope_stability_groundwater_dupuit PROPERTIES
+    LABELS "slope_stability;distributed_hydrology")
+
+# Hillslope pixels linked to a channel pixel and a ridge pixel by D8
+# (src/cpu/lsdtt_hillslope_channel_tagging_cpu): ridge relief and relative height.
+add_executable(lsdtt-test-hillslope-channel-tagging cpp/test_hillslope_channel_tagging.cpp)
+target_link_libraries(lsdtt-test-hillslope-channel-tagging PRIVATE lsdtt3_cpu)
+add_test(NAME unit_hillslope_channel_tagging COMMAND lsdtt-test-hillslope-channel-tagging)
+lsdtt_set_tests_properties(unit_hillslope_channel_tagging PROPERTIES
+    LABELS "hillslope_tagging")
+
+# Power-law tail fits (Clauset et al. 2009 MLE with KS choice of x_min) and the
+# log-binned probability density, for frequency-area plots (src/utils).
+add_executable(lsdtt-test-power-law-tail-fit cpp/test_power_law_tail_fit.cpp)
+target_link_libraries(lsdtt-test-power-law-tail-fit PRIVATE lsdtt3_cpu)
+add_test(NAME unit_power_law_tail_fit COMMAND lsdtt-test-power-law-tail-fit)
+lsdtt_set_tests_properties(unit_power_law_tail_fit PROPERTIES
+    LABELS "statistics;slope_stability")
+
+# Power-law scaling y = alpha x^gamma, OLS and RMA with bootstrap (src/utils).
+add_executable(lsdtt-test-scaling-fit cpp/test_scaling_fit.cpp)
+target_link_libraries(lsdtt-test-scaling-fit PRIVATE lsdtt3_cpu)
+add_test(NAME unit_scaling_fit COMMAND lsdtt-test-scaling-fit)
+lsdtt_set_tests_properties(unit_scaling_fit PROPERTIES
+    LABELS "statistics;slope_stability"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+add_executable(lsdtt-test-brent-minimiser cpp/test_brent_minimiser.cpp)
+target_link_libraries(lsdtt-test-brent-minimiser PRIVATE lsdtt3_cpu)
+add_test(NAME unit_brent_minimiser COMMAND lsdtt-test-brent-minimiser)
+lsdtt_set_tests_properties(unit_brent_minimiser PROPERTIES
+    LABELS "statistics;slope_stability")
+
+# lsdtt_slope_area_cpu: d8_flow_path_gradient and the options form of
+# channel_slope_at (exact gradients on planes, row and diagonal paths;
+# one-sided windows incl. 30 m cells; exclusion; donor ranking by an area
+# raster), conditioned_pixel_mask codes, and the low-concavity fit
+# (fit_log_slope_area exact on arrays; find_low_concavity flag rule, outlet
+# cut, exclusion, junction count; theta recovered within 0.05 on a valley
+# built with S = k A^-theta); refusals; thread independence.
+add_executable(lsdtt-test-slope-area cpp/test_slope_area.cpp)
+target_link_libraries(lsdtt-test-slope-area PRIVATE lsdtt3_cpu)
+add_test(NAME unit_slope_area_d8_flow_path_gradient COMMAND lsdtt-test-slope-area)
+lsdtt_set_tests_properties(unit_slope_area_d8_flow_path_gradient PROPERTIES
+    LABELS "slope_area")
 
 # Stage 2 part B: records the D7 change from the private ols_fit to
 # compute_linear_regression in the drainage-area exceedance scaling.
@@ -6694,6 +8427,50 @@ add_test(NAME unit_lem_forcing_history
          COMMAND lsdtt-test-lem-forcing-history "${CMAKE_CURRENT_BINARY_DIR}")
 lsdtt_set_tests_properties(unit_lem_forcing_history PROPERTIES LABELS "lem")
 
+# Uplift in run_lem_step: uplift acts during the implicit incision, so steady
+# river profiles are exact above a fixed base level at any timestep; per-pixel
+# uplift rates; a uniform field equals the scalar bit for bit.
+add_executable(lsdtt-test-lem-uplift cpp/test_lem_uplift.cpp)
+target_link_libraries(lsdtt-test-lem-uplift PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_uplift COMMAND lsdtt-test-lem-uplift)
+lsdtt_set_tests_properties(unit_lem_uplift PROPERTIES LABELS "lem")
+
+# Uplift and incision as a rate per cell in the explicit and Newton hillslope
+# solvers and in run_lem_step: exact hills between lowering channels, mass
+# balance, agreement of the two solvers, and the refusals.
+# Flux-limiter primitives for the TVD river-incision scheme (src/utils/lsdtt_flux_limiters.hpp):
+# closed forms, the TVD property and maximum principle on periodic advection with
+# unequal link lengths, negative controls, and second order restored by the weight.
+add_executable(lsdtt-test-flux-limiters cpp/test_flux_limiters.cpp)
+target_link_libraries(lsdtt-test-flux-limiters PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_flux_limiters COMMAND lsdtt-test-flux-limiters)
+lsdtt_set_tests_properties(unit_lem_flux_limiters PROPERTIES LABELS "lem")
+
+# Explicit D8 river incision (TVD plan): the fluvial Courant number against an exact
+# tilted-plane answer, reported by run_lem_step without changing the implicit step.
+add_executable(lsdtt-test-stream-power-tvd cpp/test_stream_power_tvd.cpp)
+target_link_libraries(lsdtt-test-stream-power-tvd PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_stream_power_tvd COMMAND lsdtt-test-stream-power-tvd)
+lsdtt_set_tests_properties(unit_lem_stream_power_tvd PROPERTIES LABELS "lem")
+# The network suite: junctions (tie-break, a knickpoint splitting at an asymmetric
+# junction), slope patches under pulsed uplift against the exact solution (tvd,
+# upwind and implicit), a shock (n = 1.5) and a fan (n = 0.7), thread invariance.
+add_test(NAME rigorous_lem_stream_power_tvd_network COMMAND lsdtt-test-stream-power-tvd --suite network)
+lsdtt_set_tests_properties(rigorous_lem_stream_power_tvd_network PROPERTIES LABELS "lem")
+
+add_executable(lsdtt-test-hillslope-source-coupling cpp/test_hillslope_source_coupling.cpp)
+target_link_libraries(lsdtt-test-hillslope-source-coupling PRIVATE lsdtt3_cpu)
+add_test(NAME unit_hillslope_source_coupling COMMAND lsdtt-test-hillslope-source-coupling)
+lsdtt_set_tests_properties(unit_hillslope_source_coupling PROPERTIES LABELS "lem;hillslope")
+
+# The explicit finite-volume hillslope solver: the fast kernel against the shared
+# stencil, and the RKL2 integrator against exact decay rates and hills,
+# forward Euler and Newton; order, stability, mass balance, threads.
+add_executable(lsdtt-test-explicit-fv-rkl2 cpp/test_explicit_fv_rkl2.cpp)
+target_link_libraries(lsdtt-test-explicit-fv-rkl2 PRIVATE lsdtt3_cpu)
+add_test(NAME unit_hillslope_explicit_fv_rkl2 COMMAND lsdtt-test-explicit-fv-rkl2)
+lsdtt_set_tests_properties(unit_hillslope_explicit_fv_rkl2 PROPERTIES LABELS "lem;hillslope;explicit_fv")
+
 # Lithology maps to erodibility: property table, crosswalk, the categorical
 # polygon rasteriser and the K raster (lsdtt-lithology-erodibility's library).
 add_executable(lsdtt-test-lithology-erodibility cpp/test_lithology_erodibility.cpp)
@@ -6755,7 +8532,7 @@ target_link_libraries(lsdtt-test-chi-knickpoints PRIVATE lsdtt3_cpu)
 add_test(NAME unit_chi_knickpoints COMMAND lsdtt-test-chi-knickpoints)
 lsdtt_set_tests_properties(unit_chi_knickpoints PROPERTIES LABELS "chi")
 
-# The split hierarchy of the chi fit (plan_chi_knickpoints.md, Part A), on
+# The split hierarchy of the chi fit, on
 # synthetic one-row channels fitted by fit_chi_network: a reach change with
 # one-node steps below must be the first split and rank first by the
 # scale-weighted k_sn change (while a step has the larger raw change); a
@@ -6771,7 +8548,7 @@ add_test(NAME unit_chi_split_hierarchy COMMAND lsdtt-test-chi-split-hierarchy)
 lsdtt_set_tests_properties(unit_chi_split_hierarchy PROPERTIES LABELS "chi")
 
 # Step-change (waterfall) detection on chi network branches and the
-# step-aware fit (plan_chi_knickpoints.md, Parts B and C): window gradients up
+# step-aware fit: window gradients up
 # to the maximum window length, reach trimming, the minimum drop, uphill pairs
 # bridged and flagged, 10 m and 30 m pixels, bad options; on a fitted network
 # a diagonal tributary mouth step, the outlet and mouth flags, distance to
@@ -6786,6 +8563,14 @@ target_link_libraries(lsdtt-test-chi-step-changes PRIVATE lsdtt3_cpu)
 # trim and minimum-drop cases, and the outlet / tributary-mouth flags.
 add_test(NAME unit_chi_step_changes COMMAND lsdtt-test-chi-step-changes)
 lsdtt_set_tests_properties(unit_chi_step_changes PROPERTIES LABELS "chi")
+
+# Steady-state (single linear chi-z fit) metrics of sample basins over an m/n
+# sweep: synthetic steady-state network at a known m/n, a propagating
+# knickpoint, a two-lithology basin and a short network.
+add_executable(lsdtt-test-chi-steady-state cpp/test_chi_steady_state.cpp)
+target_link_libraries(lsdtt-test-chi-steady-state PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_steady_state COMMAND lsdtt-test-chi-steady-state)
+lsdtt_set_tests_properties(unit_chi_steady_state PROPERTIES LABELS "chi")
 
 # Erodibility calibration from basin erosion rates: the York regression
 # (Pearson's data with York's weights), the erosion-rate sample reader and its
@@ -6970,6 +8755,150 @@ foreach(_f "no_units;erosion_rate_units must be one of"
     lsdtt_set_tests_properties(failure_chi_analysis_erodibility_calibration_${_name} PROPERTIES
         FIXTURES_REQUIRED chi_erodibility_calibration_cli)
 endforeach()
+
+# Sample basins (lsdtt_sample_basins_cpu): snapping, too_small_for_dem, the
+# per-sample snap radius from coordinate precision, the area check, nesting and
+# the next sample downstream, lithologic composition, the sample-points reader
+# and the writers, on a V valley whose areas follow from its construction.
+add_executable(lsdtt-test-sample-basins cpp/test_sample_basins.cpp)
+target_link_libraries(lsdtt-test-sample-basins PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_sample_basins
+         COMMAND lsdtt-test-sample-basins "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_work")
+lsdtt_set_tests_properties(unit_chi_sample_basins PROPERTIES LABELS "chi")
+
+# Sample-basin characterisation (plan_sample_basin_consolidation S0): every
+# point -> snapped outlet -> basin path as it stands (library paths called,
+# CLI-inline paths by their exact snap entry point and options) on the V and T
+# valleys, compared row by row with a frozen file. Also asserts the min-radius
+# 0 vs 1 behaviour from the V valley's construction and prints the D4
+# measurements (incl. the cosmo oracle's sample).
+add_executable(lsdtt-test-sample-basin-characterisation cpp/test_sample_basin_characterisation.cpp)
+target_link_libraries(lsdtt-test-sample-basin-characterisation PRIVATE lsdtt3_cpu)
+add_test(NAME unit_sample_basin_characterisation
+         COMMAND lsdtt-test-sample-basin-characterisation
+                 "${CMAKE_CURRENT_BINARY_DIR}/sample_basin_characterisation_work"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/expected/sample_basins/characterisation.csv"
+                 "${LSDTT_TEST_DATA_DIR}")
+lsdtt_set_tests_properties(unit_sample_basin_characterisation PROPERTIES LABELS "chi;basin_stats;cosmo")
+
+# Dams upstream of sample basins: matching to the channel by catchment area,
+# storage depth, the dammed area counted once, dams that are not standing,
+# missing capacities, the reader and the tables, on the V and T valleys.
+add_executable(lsdtt-test-sample-basin-dams cpp/test_sample_basin_dams.cpp)
+target_link_libraries(lsdtt-test-sample-basin-dams PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_sample_basin_dams
+         COMMAND lsdtt-test-sample-basin-dams "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basin_dams_work")
+lsdtt_set_tests_properties(unit_chi_sample_basin_dams PROPERTIES LABELS "chi")
+
+set(LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_cli_fixture")
+# Writes the V-valley DEM and its sample-points CSV for the lsdtt-chi-analysis
+# sample-basin tests.
+add_test(NAME fixture_chi_sample_basins_cli
+         COMMAND lsdtt-test-sample-basins --write-fixtures "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_chi_sample_basins_cli PROPERTIES
+    LABELS "fixture;chi"
+    FIXTURES_SETUP chi_sample_basins_cli)
+
+# lsdtt-chi-analysis with sample_points_fname (no erosion rate, no
+# fit_chi_networks) writes the sample-basin table, the nesting table, the basin
+# polygons and the per-m/n k_sn table.
+add_lsdtt_cli_smoke_test(
+    smoke_chi_analysis_sample_basins
+    lsdtt-chi-analysis
+    chi_sample_basins_points.param.in
+    sbpts_sample_basins.csv
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect sbpts_sample_basins_nesting.csv
+    --expect sbpts_sample_basins_ksn_mn_0p450.csv
+    --expect sbpts_sample_basins.fgb
+    --expect sbpts_sample_basins_chi_steady_state.csv
+    --expect sbpts_sample_basins_chi_steady_state_sweep.csv
+    --expect sbpts_sample_basins_chi_steady_state_points.csv
+    --expect sbpts_sample_basins_chi_steady_state_misfit_bins.csv
+    --expect-file-contains "sbpts_sample_basins.csv:dataset,gauge_id,river,input_row,input_latitude,input_longitude,coordinate_decimals,snap_max_search_radius_m,snapped_latitude,snapped_longitude,snapping_method,snap_distance_m,outlet_flat,status,status_detail,reported_area_km2,dem_area_km2,area_ratio,area_check,nesting_group,nested_in,n_samples_inside,duplicate_outlet_of"
+    --expect-file-contains "sbpts_sample_basins_nesting.csv:dataset,gauge_id,downstream_dataset,downstream_gauge_id,relation,duplicate_of,dem_area_km2,reported_area_km2,downstream_dem_area_km2,downstream_reported_area_km2,nesting_group"
+    --expect-file-contains "sbpts_sample_basins_ksn_mn_0p450.csv:dataset,gauge_id,m_over_n,A_0,k_sn,n_reaches,n_reaches_qualifying,k_sn_reach_iqr_over_median,k_sn_chi_z_slope,chi_z_r_squared,k_sn_segment_median,k_sn_chi_weighted_mean"
+    --stdout-contains "coarse coordinates (<= 2 decimals): 1 sample(s) snapped within 2000 m (20 px)"
+)
+lsdtt_set_tests_properties(smoke_chi_analysis_sample_basins PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli
+    FIXTURES_SETUP smoke_chi_analysis_sample_basins)
+
+# Dams: the rows of the dam table follow from the valley's construction.
+add_lsdtt_cli_smoke_test(
+    smoke_chi_analysis_sample_basin_dams
+    lsdtt-chi-analysis
+    chi_sample_basins_dams.param.in
+    sbdams_sample_basins_dams.csv
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect-file-contains "sbdams_sample_basins.csv:n_dams,n_dams_unmatched,n_dams_unknown_capacity,n_dams_unknown_year,dam_storage_mm,max_dam_capacity_mcm,max_dam_dor_pc,dammed_area_fraction,first_dam_year,last_dam_year"
+    --expect-file-contains "sbdams_sample_basins.csv:1,0,0,1,50,0.42,nan,0.5,nan,nan"
+    --expect-file-contains "sbdams_sample_basins_dams.csv:t,0020,1,matched"
+    --stdout-contains "on the DEM: 1 (not standing, left out: 1)")
+lsdtt_set_tests_properties(smoke_chi_analysis_sample_basin_dams PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli)
+
+add_lsdtt_cli_smoke_test(
+    failure_chi_analysis_sample_basins_missing_id
+    lsdtt-chi-analysis
+    chi_sample_basins_missing_id.param.in
+    unused_expected_output
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect-failure
+    --stderr-contains "sample_points_id_columns: 'station' is not a column")
+lsdtt_set_tests_properties(failure_chi_analysis_sample_basins_missing_id PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli)
+
+# Pin of the erodibility calibration across the sample-basin refactor: the
+# F1 and F2 runs, once with the old erosion_rate_* basin keys (deprecated
+# aliases) and once with the new sample_basin_* keys, must reproduce the
+# reference outputs captured from the binary before the refactor
+# (tests/data/sample_basin_pin/), byte for byte.
+set(LSDTT_SAMPLE_BASIN_PIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data/sample_basin_pin")
+set(_sbpin_f1 "_erodibility_calibration_samples_mn_0p450.csv;_erodibility_calibration_basin_K_mn_0p450.csv;_erodibility_calibration_fit_mn_0p450.csv")
+set(_sbpin_f2 "${_sbpin_f1};_erodibility_calibration_by_lithology_mn_0p450.csv;_erodibility_calibration_basin_lithology.csv;_erodibility_calibration_property_table_mn_0p450_n_1.txt")
+foreach(_run "old_keys;sbpinold;ercal;f1" "new_keys;sbpinnew;ercal;f1"
+             "lithology_old_keys;sbpinlithold;ercallith;f2" "lithology_new_keys;sbpinlithnew;ercallith;f2")
+    list(GET _run 0 _name)
+    list(GET _run 1 _w)
+    list(GET _run 2 _ref)
+    list(GET _run 3 _f)
+    add_lsdtt_cli_smoke_test(
+        smoke_chi_sample_basin_pin_${_name}
+        lsdtt-chi-analysis
+        chi_sample_basin_pin_${_name}.param.in
+        ${_w}_erodibility_calibration_fit_mn_0p450.csv
+        --read-path "${LSDTT_CHI_ERODIBILITY_CALIBRATION_FIXTURE_DIR}")
+    lsdtt_set_tests_properties(smoke_chi_sample_basin_pin_${_name} PROPERTIES
+        FIXTURES_REQUIRED chi_erodibility_calibration_cli
+        FIXTURES_SETUP smoke_chi_sample_basin_pin_${_name})
+    if(TEST smoke_chi_sample_basin_pin_${_name})
+        add_test(NAME rigorous_chi_sample_basin_pin_${_name}
+                 COMMAND ${CMAKE_COMMAND}
+                     "-DPREFIX_A=${LSDTT_SAMPLE_BASIN_PIN_DIR}/${_ref}"
+                     "-DPREFIX_B=${CMAKE_CURRENT_BINARY_DIR}/smoke_chi_sample_basin_pin_${_name}/out/${_w}"
+                     "-DSUFFIXES=${_sbpin_${_f}}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/compare_output_sets.cmake")
+        lsdtt_set_tests_properties(rigorous_chi_sample_basin_pin_${_name} PROPERTIES
+            LABELS "cli;chi"
+            FIXTURES_REQUIRED smoke_chi_sample_basin_pin_${_name})
+    else()
+        lsdtt_mark_test_unregistered(python rigorous_chi_sample_basin_pin_${_name})
+    endif()
+endforeach()
+
+if(TEST smoke_chi_analysis_sample_basins)
+    # The sample-basin table, nesting table and k_sn table against the values
+    # that follow from the V valley's construction.
+    add_test(NAME rigorous_chi_sample_basins_cli
+             COMMAND lsdtt-test-sample-basins --check-cli
+                     "${CMAKE_CURRENT_BINARY_DIR}/smoke_chi_analysis_sample_basins/out/sbpts")
+    lsdtt_set_tests_properties(rigorous_chi_sample_basins_cli PROPERTIES
+        LABELS "chi"
+        FIXTURES_REQUIRED smoke_chi_analysis_sample_basins)
+else()
+    lsdtt_mark_test_unregistered(python rigorous_chi_sample_basins_cli)
+endif()
 
 # lsdtt-chi-analysis with a lithology map. The fixture writer produces the
 # steady-state landscape (two units, k_sn about 20 and 5) with its unit polygons,
@@ -7500,82 +9429,95 @@ target_link_libraries(lsdtt-perron-ren-p4 PRIVATE lsdtt3_cpu)
 add_executable(lsdtt-perron-ren-p5 cpp/perron_ren_p5_driver.cpp)
 target_link_libraries(lsdtt-perron-ren-p5 PRIVATE lsdtt3_cpu)
 
-# Heavy P6 spatial refinement; cellular canonical runs stop at 100x100 by design.
+# Heavy P6 spatial refinement; explicit finite-volume canonical runs stop at 100x100 by design.
 add_executable(lsdtt-perron-ren-p6 cpp/perron_ren_p6_driver.cpp)
 target_link_libraries(lsdtt-perron-ren-p6 PRIVATE lsdtt3_cpu)
 
-# Small Newton-only references for the cellular hillslope investigation. The
+# P7 matched-accuracy efficiency and step limits (Newton vs explicit finite-volume). Laptop
+# profile (default on WSL) enforces a 20-minute budget and thermal safeguards;
+# run explicitly with an output directory, never from CTest.
+add_executable(lsdtt-perron-p7 cpp/perron_p7_driver.cpp)
+target_link_libraries(lsdtt-perron-p7 PRIVATE lsdtt3_cpu)
+
+# Compute time against error: RKL2 against Q-imp. Run explicitly with an output
+# directory, never from CTest; see docs/developer_notes/benchmarking_lem_algorithms.md.
+if(LSDTT_HAS_EIGEN)
+    add_executable(lsdtt-hillslope-benchmark cpp/hillslope_benchmark.cpp)
+    target_link_libraries(lsdtt-hillslope-benchmark PRIVATE lsdtt3_cpu Eigen3::Eigen)
+endif()
+
+# Small Newton-only references for the explicit finite-volume hillslope investigation. The
 # normal suite uses narrow strips and a 32x32 OCN; larger OCN/scaling cases are
 # performance fixtures and deliberately do not run here.
-add_executable(lsdtt-test-cellular-hillslope-references
-               cpp/test_cellular_hillslope_references.cpp)
-target_link_libraries(lsdtt-test-cellular-hillslope-references PRIVATE lsdtt3_cpu)
+add_executable(lsdtt-test-explicit-fv-hillslope-references
+               cpp/test_explicit_fv_hillslope_references.cpp)
+target_link_libraries(lsdtt-test-explicit-fv-hillslope-references PRIVATE lsdtt3_cpu)
 
-# Small Newton-Roering reference fixtures for cellular hillslope transport:
+# Small Newton-Roering reference fixtures for explicit finite-volume hillslope transport:
 # frozen converged fields and coupling behaviour.
-add_test(NAME unit_cellular_hillslope_references
-         COMMAND lsdtt-test-cellular-hillslope-references
-                 ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
-lsdtt_set_tests_properties(unit_cellular_hillslope_references PROPERTIES
-                     LABELS "hillslope;cellular")
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
+add_test(NAME unit_explicit_fv_hillslope_references
+         COMMAND lsdtt-test-explicit-fv-hillslope-references
+                 ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_references PROPERTIES
+                     LABELS "hillslope;explicit_fv")
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
 
 # Soft-critical constitutive law and whole-grid pass-cost envelope. This is P1:
 # test-local mathematics only, before a raster transport solver exists.
-add_executable(lsdtt-test-cellular-hillslope-constitutive
-               cpp/test_cellular_hillslope_constitutive.cpp)
+add_executable(lsdtt-test-explicit-fv-hillslope-constitutive
+               cpp/test_explicit_fv_hillslope_constitutive.cpp)
 
-# The soft-critical mobility proposed for cellular hillslope transport, and the
+# The soft-critical mobility proposed for explicit finite-volume hillslope transport, and the
 # whole-grid pass-cost envelope from its tangent modulus.
-add_test(NAME unit_cellular_hillslope_constitutive
-         COMMAND lsdtt-test-cellular-hillslope-constitutive
-                 ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
-lsdtt_set_tests_properties(unit_cellular_hillslope_constitutive PROPERTIES
-                     LABELS "hillslope;cellular")
+add_test(NAME unit_explicit_fv_hillslope_constitutive
+         COMMAND lsdtt-test-explicit-fv-hillslope-constitutive
+                 ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_constitutive PROPERTIES
+                     LABELS "hillslope;explicit_fv")
 
-# P2 global deterministic cellular oracle: Newton agreement, conservation,
+# P2 global deterministic explicit finite-volume oracle: Newton agreement, conservation,
 # periodicity, ridgetop curvature, supercritical relaxation and small-OCN modes.
-add_executable(lsdtt-test-cellular-hillslope-solver
-               cpp/test_cellular_hillslope_solver.cpp)
-target_link_libraries(lsdtt-test-cellular-hillslope-solver PRIVATE lsdtt3_cpu)
+add_executable(lsdtt-test-explicit-fv-hillslope-solver
+               cpp/test_explicit_fv_hillslope_solver.cpp)
+target_link_libraries(lsdtt-test-explicit-fv-hillslope-solver PRIVATE lsdtt3_cpu)
 
 # Research-only E2 diagnostic, built but not registered with CTest because it
 # consumes user-supplied rasters rather than a committed fixture.
-add_executable(cellular-hillslope-face-stats
-               cpp/cellular_hillslope_face_stats.cpp)
-target_link_libraries(cellular-hillslope-face-stats PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-face-stats
+               cpp/explicit_fv_hillslope_face_stats.cpp)
+target_link_libraries(explicit-fv-hillslope-face-stats PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-step-benchmark
-               cpp/cellular_hillslope_step_benchmark.cpp)
-target_link_libraries(cellular-hillslope-step-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-step-benchmark
+               cpp/explicit_fv_hillslope_step_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-step-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-kernel-benchmark
-               cpp/cellular_hillslope_kernel_benchmark.cpp)
-target_link_libraries(cellular-hillslope-kernel-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-kernel-benchmark
+               cpp/explicit_fv_hillslope_kernel_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-kernel-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-raster-compare
-               cpp/cellular_hillslope_raster_compare.cpp)
-target_link_libraries(cellular-hillslope-raster-compare PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-raster-compare
+               cpp/explicit_fv_hillslope_raster_compare.cpp)
+target_link_libraries(explicit-fv-hillslope-raster-compare PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-common-limit
-               cpp/cellular_hillslope_common_limit.cpp)
-target_link_libraries(cellular-hillslope-common-limit PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-common-limit
+               cpp/explicit_fv_hillslope_common_limit.cpp)
+target_link_libraries(explicit-fv-hillslope-common-limit PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-grid-scaling
-               cpp/cellular_hillslope_grid_scaling.cpp)
-target_link_libraries(cellular-hillslope-grid-scaling PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-grid-scaling
+               cpp/explicit_fv_hillslope_grid_scaling.cpp)
+target_link_libraries(explicit-fv-hillslope-grid-scaling PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-nonlocal-benchmark
-               cpp/cellular_hillslope_nonlocal_benchmark.cpp)
-target_link_libraries(cellular-hillslope-nonlocal-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-nonlocal-benchmark
+               cpp/explicit_fv_hillslope_nonlocal_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-nonlocal-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-nonlocal-lem-benchmark
-               cpp/cellular_hillslope_nonlocal_lem_benchmark.cpp)
-target_link_libraries(cellular-hillslope-nonlocal-lem-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-nonlocal-lem-benchmark
+               cpp/explicit_fv_hillslope_nonlocal_lem_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-nonlocal-lem-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-particle-benchmark
-               cpp/cellular_hillslope_particle_benchmark.cpp)
-target_link_libraries(cellular-hillslope-particle-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-particle-benchmark
+               cpp/explicit_fv_hillslope_particle_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-particle-benchmark PRIVATE lsdtt3_cpu)
 
 add_executable(lsdtt-test-hillslope-particle-io
                cpp/test_hillslope_particle_io.cpp)
@@ -7585,25 +9527,25 @@ target_link_libraries(lsdtt-test-hillslope-particle-io PRIVATE lsdtt3_cpu)
 # mixing depth, seed and substep index.
 add_test(NAME unit_hillslope_particle_io
          COMMAND lsdtt-test-hillslope-particle-io
-                 ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
+                 ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
 lsdtt_set_tests_properties(unit_hillslope_particle_io PROPERTIES
-                     LABELS "hillslope;cellular")
+                     LABELS "hillslope;explicit_fv")
 
-# Cellular hillslope transport converges to the Newton-Roering transient on a
+# Explicit finite-volume hillslope transport converges to the Newton-Roering transient on a
 # long, narrow, near-critical strip: its error does not grow as the CFL safety
 # factor is refined (0.8 to 0.1) and the finest run is within 1 mm of Newton at
 # dt 0.25; skipped without Eigen.
-add_test(NAME unit_cellular_hillslope_common_limit
-         COMMAND cellular-hillslope-common-limit)
-lsdtt_set_tests_properties(unit_cellular_hillslope_common_limit PROPERTIES
-                     LABELS "hillslope;cellular")
+add_test(NAME unit_explicit_fv_hillslope_common_limit
+         COMMAND explicit-fv-hillslope-common-limit)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_common_limit PROPERTIES
+                     LABELS "hillslope;explicit_fv")
 
-# The deterministic cellular hillslope oracle against Newton-Roering, the only
+# The deterministic explicit finite-volume hillslope oracle against Newton-Roering, the only
 # numerical reference.
-add_test(NAME unit_cellular_hillslope_solver
-         COMMAND lsdtt-test-cellular-hillslope-solver)
-lsdtt_set_tests_properties(unit_cellular_hillslope_solver PROPERTIES
-                     LABELS "hillslope;cellular")
+add_test(NAME unit_explicit_fv_hillslope_solver
+         COMMAND lsdtt-test-explicit-fv-hillslope-solver)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_solver PROPERTIES
+                     LABELS "hillslope;explicit_fv")
 
 # The SOR steady-state hillslope solver: conservation, precision floor, 'o' vs 'n',
 # periodic invariance, and recovery of U/D from known forcing.
@@ -8000,6 +9942,60 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "cannot be used with bounds_mode: outlets"
 )
 
+# Refused before any download: run_fetched_nodata_fill with bounds_mode outlets.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_outlets
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_outlets.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: run_fetched_nodata_fill is not available with bounds_mode: outlets"
+)
+# Refused before any download: nodata_fill_scope_choice all with laplacian.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_bad_scope
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_bad_scope.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: nodata_fill_scope_choice all fills voids that touch the raster edge"
+)
+# Refused before any download: a sea_mask_fname that does not exist.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_sea_missing
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_sea_missing.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: sea_mask_fname"
+    --stderr-contains "does not exist"
+)
+# run_fetched_nodata_fill is off by default: a fill option alone is ignored with a
+# warning and the fetch runs unchanged (refused offline by the pre-flight
+# coverage check), with no void-fill stage.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_off_by_default
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_off.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "WARNING: nodata_fill_method_choice is set but run_fetched_nodata_fill is false, so it is ignored."
+    --stderr-contains "WARNING: elevation thresholds in lsdtt-fetch-raster: none are applied."
+    --stderr-not-contains "The NoData fill leaves as sea"
+    --stderr-not-contains "void-fill"
+)
+# The elevation-threshold warning names the fill's sea rule before the fetch
+# (nodata_fill_min_elevation here); the fetch then fails offline.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_min_elevation_warning
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_min_elevation.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "The NoData fill leaves as sea (NoData) the voids chosen by nodata_fill_min_elevation = -100 m"
+    --stderr-contains "lies outside gem15 coverage"
+)
+
 # -h dem_source describes us_3dep as the USGS 3DEP seamless DEM, a digital
 # terrain model.
 add_test(NAME smoke_fetch_raster_help_dem_source
@@ -8184,7 +10180,10 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Round 1 (RichDEM-comparable): 8 pair(s), 8 cell(s) raised above surroundings, 1 cell(s) without descent"
     --stdout-contains "Rim cells without descent: 0"
     --stdout-contains "Final priority-flood pass: not needed"
-    --stderr-not-contains "WARNING:"
+    # The flat-resolution warnings (final pass used / cells left without
+    # descent). Not a blanket "WARNING:": lsdtt-raster-preprocessing always
+    # reports its elevation thresholds on stderr (since 2026-12-06).
+    --stderr-not-contains "no lower neighbour after"
 )
 
 lsdtt_set_tests_properties(
@@ -8444,6 +10443,81 @@ add_lsdtt_cli_smoke_test(
     --expect-failure
     --stderr-contains "basin_stats_write_vector_format must be flatgeobuf, gpkg or csv"
 )
+
+# Per-basin Hölder-conditioned hypsometry (plan WP B2) on the basin_stats
+# fixture: alpha once on the whole DEM, each basin's slice passed as a cell
+# list. 16 basins hold the automatic 20 bands x 3 cells; one has 56 usable
+# cells, so its row is kept with holder_valid 0, the reason, and NaN
+# statistics (n_cells 56, 0 DEM nodata, 0 below floor, 44 alpha other, 20
+# bands). The library identities (record = include-mask form, below-floor
+# split) are in unit_spectral_analysis_holder_hypsometry_basin_holder.
+add_lsdtt_cli_smoke_test(
+    smoke_basin_stats_holder_hypsometry
+    lsdtt-basin-stats
+    basin_stats_holder_hypsometry.param.in
+    bshy_basin_stats.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "--- Holder exponent (oscillation estimator, whole DEM) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_pixels"
+    --stdout-contains "Cells given alpha       : 19055"
+    --stdout-contains "Basins valid            : 16"
+    --stdout-contains "Basins invalid          : 1  (reason in holder_message)"
+    --expect-file-contains "bshy_basin_stats.csv:holder_valid,holder_message,holder_n_cells,holder_n_excluded_dem_nodata,holder_n_excluded_alpha_below_floor,holder_n_excluded_alpha_other,holder_n_bands,holder_z_lower_bound,holder_z_upper_bound,holder_alpha_lower_bound,holder_alpha_upper_bound,holder_I_hyp,holder_I_alpha,holder_hyp_residual_sd,holder_hyp_residual_skewness,holder_hyp_residual_excess_kurtosis,holder_hyp_theta,holder_alpha_residual_sd,holder_alpha_residual_skewness,holder_alpha_residual_excess_kurtosis,holder_alpha_theta,holder_n_single_value_alpha_bands,holder_n_single_value_z_bands"
+    # The message holds a semicolon (a CMake list separator), so in two parts.
+    --expect-file-contains "bshy_basin_stats.csv:,0,56 cells for 20 (automatic) bands"
+    --expect-file-contains "bshy_basin_stats.csv:at least 3 cells per band (60 cells) are needed,56,0,0,44,20,"
+    --expect-file-contains "bshy_run_summary.json:\"holder_hypsometry_n_basins_valid\": \"16\""
+    --expect-file-contains "bshy_run_summary.json:\"holder_window_radii_pixels\": \"1,2,3,4,5,7,11,16\""
+)
+lsdtt_set_tests_properties(smoke_basin_stats_holder_hypsometry PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The same with the radii in metres (decision A10'): 60 to 600 m at 30 m =
+# 2,3,4,5,7,10,14,20 pixels; the wider margin leaves fewer cells with alpha
+# (18019) and a second basin below 60 usable cells.
+add_lsdtt_cli_smoke_test(
+    smoke_basin_stats_holder_hypsometry_metres
+    lsdtt-basin-stats
+    basin_stats_holder_hypsometry_metres.param.in
+    bshym_basin_stats.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Window radii (pixels)   : 2,3,4,5,7,10,14,20"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_metres (60 to 600 m at cell size 30 m)"
+    --stdout-contains "Cells given alpha       : 18019"
+    --stdout-contains "Basins valid            : 15"
+    --stdout-contains "Basins invalid          : 2  (reason in holder_message)"
+    --expect-file-contains "bshym_run_summary.json:\"holder_min_window_radius_metres\": \"60\""
+    --expect-file-contains "bshym_run_summary.json:\"holder_window_radii_metres\": \"60,90,120,150,210,300,420,600\""
+)
+lsdtt_set_tests_properties(smoke_basin_stats_holder_hypsometry_metres PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# Bad Hölder options in lsdtt-basin-stats. All but metres_too_few_radii are
+# refused before the DEM is read; the normalisation name is checked even with
+# run_holder_hypsometry false.
+foreach(_bshy_fail_spec IN ITEMS
+        "metres_one_set|holder_min_window_radius_metres and holder_max_window_radius_metres must be set together: both > 0 for radii in metres, or both 0 (unset) to use the pixel radii (got 60 and 0)"
+        "metres_with_pixels|holder_min_window_radius_pixels and holder_max_window_radius_pixels must stay at their defaults (1 and 16) when holder_min_window_radius_metres and holder_max_window_radius_metres are set (got 1 and 20)"
+        "metres_too_few_radii|holder_min_window_radius_metres and holder_max_window_radius_metres (30 to 150 m): at cell size 30 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii"
+        "bad_normalisation_off|holder_hypsometry_normalisation_choice must be percentile or min_max (got 'median')")
+    string(FIND "${_bshy_fail_spec}" "|" _bshy_bar)
+    string(SUBSTRING "${_bshy_fail_spec}" 0 ${_bshy_bar} _bshy_fail_case)
+    math(EXPR _bshy_bar "${_bshy_bar} + 1")
+    string(SUBSTRING "${_bshy_fail_spec}" ${_bshy_bar} -1 _bshy_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_basin_stats_holder_${_bshy_fail_case}
+        lsdtt-basin-stats
+        basin_stats_holder_${_bshy_fail_case}.param.in
+        unused_expected_output
+        --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+        --expect-failure
+        --stderr-contains "FATAL: ${_bshy_fail_msg}"
+        --expect-absent bshybad_basin_stats.csv
+    )
+    lsdtt_set_tests_properties(failure_basin_stats_holder_${_bshy_fail_case} PROPERTIES
+        FIXTURES_REQUIRED basin_stats_fixture)
+endforeach()
 
 # fill_before_routing: false (the two CLIs that have it). The NOTE is the
 # assertion; the router's refusal shows the option really was not applied.
@@ -8776,6 +10850,514 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_spectral_analysis_significant_2d_found PROPERTIES
     FIXTURES_REQUIRED stream_burning_fixture)
 
+# Pointwise Hölder exponent, oscillation estimator (src/cpu/lsdtt_holder_exponent_cpu.*,
+# plan WP A3). Every mode also checks each cell against a brute-force window
+# reference written in the driver (mask exactly, alpha within a float-rounding
+# bound derived in the driver header).
+#   radii           default radii {1,2,3,4,5,7,11,16}, a sweep of valid radius
+#                   sets, every invalid option refused with its message
+#   metres_radii    radii in metres: metres = pixels x cell size reproduce the
+#                   pixel radii (sweep, 5 cell sizes); worked rounding/forcing;
+#                   option errors; square-pixel check; explicit radii bitwise =
+#                   derived, non-derivable radii against brute force
+#   plane           z = ax + by: alpha = 1, r^2 = 1, mask = edge rule
+#   cusp            |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
+#   step            H 1(x > x0): alpha = 0, usable scales delta >= m + 1, nodata below 4
+#   parabola_ridge  x^2: alpha = 2 at the vertex; ridge -y^2 + g x: closed-form slope in (1, 2), falling with g
+#   fbm             fBm (beta = 2H + 2, pppp), 20 seeds: mean median alpha within a measured band (FFTW; 77 without)
+#   threads         1 / 3 / 4 threads bitwise identical (oooo, pppp, popo, with nodata)
+#   nodata          nodata never in a usable window; nodata in -> out; far cells bitwise unchanged
+#   affine          z + c bitwise unchanged, k z within the float-sum bound
+#   fit_paths       precomputed weights vs general fit: one float ulp on full masks
+#   edges           edge rule under several boundary strings and radius sets
+add_executable(lsdtt-test-spectral-analysis-holder-exponent
+               cpp/test_spectral_analysis_holder_exponent.cpp)
+target_link_libraries(lsdtt-test-spectral-analysis-holder-exponent PRIVATE lsdtt3_cpu)
+foreach(_holder_mode IN ITEMS radii metres_radii plane cusp step parabola_ridge fbm threads
+                              nodata affine fit_paths edges)
+    add_test(NAME unit_spectral_analysis_holder_exponent_${_holder_mode}
+             COMMAND lsdtt-test-spectral-analysis-holder-exponent ${_holder_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_${_holder_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_fbm
+    PROPERTIES SKIP_RETURN_CODE 77)
+# At a step cell every usable log O equals log H, an exact zero-variance fit,
+# so r^2 must be 1. syy = S3 - S1^2/n is float rounding noise there (of either
+# sign); the fit treats syy below its rounding bound as zero. The test asserts
+# r^2 = 1 at every fitted cell.
+add_test(NAME unit_spectral_analysis_holder_exponent_step_r2_degenerate
+         COMMAND lsdtt-test-spectral-analysis-holder-exponent step_r2_degenerate)
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_step_r2_degenerate
+    PROPERTIES LABELS "surface_metrics")
+
+# The CLI end to end on the 200 x 200 stream-burning fixture DEM. With no nodata
+# and no flat window, under oooo a cell at distance d from the nearest edge has
+# the scales delta <= d: the (200 - 2*4)^2 = 36864 cells with d >= 4 have at
+# least the 4 required (92.16 % valid), of which the (200 - 2*16)^2 = 28224 with
+# d >= 16 have all 8. Both rasters are written at the DEM's size.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_exponent
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_exponent.param.in
+    holder_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect holder_holder_fit_r2.tif
+    --stdout-contains "--- Holder exponent (oscillation estimator) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --expect-raster-size holder_holder_exponent.tif:200x200
+    --expect-raster-size holder_holder_fit_r2.tif:200x200
+    --expect-valid-percent holder_holder_exponent.tif:92.16
+    --expect-valid-percent holder_holder_fit_r2.tif:92.16
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_exponent PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# run_spectral_analysis: false skips the periodogram and the background spectrum:
+# the Hölder raster is identical in content to the full run's (same counts), and
+# none of the spectral outputs written by default are produced.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_only
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_only.param.in
+    holderonly_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --stdout-contains "run_spectral_analysis is false: periodogram, background spectrum and spectral outputs skipped."
+    --expect-absent holderonly_psd_2d.tif
+    --expect-absent holderonly_significant_frequencies.csv
+    --expect-absent holderonly_significant_frequencies_2d.csv
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_only PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+foreach(_nospec_fail_spec IN ITEMS
+        "no_analysis|run_spectral_analysis is false and no other analysis is switched on"
+        "band_without_spectrum|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres need run_spectral_analysis: true")
+    string(FIND "${_nospec_fail_spec}" "|" _nospec_bar)
+    string(SUBSTRING "${_nospec_fail_spec}" 0 ${_nospec_bar} _nospec_case)
+    math(EXPR _nospec_bar "${_nospec_bar} + 1")
+    string(SUBSTRING "${_nospec_fail_spec}" ${_nospec_bar} -1 _nospec_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_${_nospec_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_${_nospec_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_nospec_msg}"
+    )
+endforeach()
+
+# Bad Hölder options are refused before the DEM is read, with the message naming
+# the option. Each parameter file changes one option from a valid run.
+foreach(_holder_fail_spec IN ITEMS
+        "min_valid_scales_low|holder_min_valid_scales must be between 3 and holder_n_window_scales (8), got 2"
+        "min_valid_scales_high|holder_min_valid_scales must be between 3 and holder_n_window_scales (8), got 9"
+        "n_window_scales_high|holder_n_window_scales must be between 2 and 16 (got 17)"
+        "scales_exceed_radii|holder_max_window_radius_pixels (5) must exceed holder_min_window_radius_pixels (1) by at least holder_n_window_scales - 1 (5)"
+        "min_radius_zero|holder_min_window_radius_pixels must be >= 1 (got 0)"
+        "max_below_min|holder_max_window_radius_pixels (3) must exceed holder_min_window_radius_pixels (6)"
+        "negative_min_oscillation|holder_min_oscillation_metres must be finite and >= 0"
+        "periodic_mismatch|boundary_conditions \"pooo\": north and south must both be periodic (p) or both non-periodic")
+    string(FIND "${_holder_fail_spec}" "|" _holder_bar)
+    string(SUBSTRING "${_holder_fail_spec}" 0 ${_holder_bar} _holder_fail_case)
+    math(EXPR _holder_bar "${_holder_bar} + 1")
+    string(SUBSTRING "${_holder_fail_spec}" ${_holder_bar} -1 _holder_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_${_holder_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_${_holder_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_fail_msg}"
+        --expect-absent holderbad_holder_exponent.tif
+    )
+endforeach()
+
+# Pointwise Hölder exponent, second-difference estimator (plan WP A4), and the
+# below-floor (planar / flat) bookkeeping of both estimators. Every mode also
+# checks each cell against a brute-force second-difference reference written in
+# the driver (usable-scale and below-floor masks exactly, alpha within the
+# float-rounding bound derived in the driver header).
+#   plane       z = ax + by: D = 0, alpha nodata, planar flag at every cell with
+#               >= 4 scales inside the grid; oscillation flags none (and flags a
+#               constant surface)
+#   parabola    x^2 and x^2 + y^2: alpha = 2 at every cell (oscillation printed beside)
+#   cusp        |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
+#   ridge       -y^2 + g x, g up to 1024: alpha = 2 on the crest for every g
+#   hillslope   C - x^2/64: alpha = 2; planar hillslope of the same relief: planar flag
+#   fbm         fBm (beta = 2H + 2, pppp), 20 seeds: mean median alpha within a measured band (FFTW; 77 without)
+#   threads     1 / 3 / 4 threads bitwise identical (oooo, pppp, popo, nodata, planar block)
+#   nodata      nodata never in a usable stencil; nodata in -> out; unchanged cells bitwise unchanged
+#   affine      z + c bitwise unchanged, k z within the float-sum bound
+#   fit_paths   precomputed weights vs general fit: one float ulp on full masks
+#   below_floor_oscillation
+#               oscillation flat flags vs a brute-force window reference; alpha and
+#               r^2 bitwise unchanged by requesting the mask (both estimators)
+add_executable(lsdtt-test-spectral-analysis-holder-second-difference
+               cpp/test_spectral_analysis_holder_second_difference.cpp)
+target_link_libraries(lsdtt-test-spectral-analysis-holder-second-difference PRIVATE lsdtt3_cpu)
+foreach(_holder_sd_mode IN ITEMS plane parabola cusp ridge hillslope fbm threads
+                                 nodata affine fit_paths below_floor_oscillation)
+    add_test(NAME unit_spectral_analysis_holder_second_difference_${_holder_sd_mode}
+             COMMAND lsdtt-test-spectral-analysis-holder-second-difference ${_holder_sd_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_second_difference_${_holder_sd_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_second_difference_fbm
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+# The CLI with holder_estimator_algorithm_choice: second_difference on the
+# stream-burning fixture DEM (200 x 200, no nodata, oooo). Same edge rule as
+# the oscillation smoke test (the stencil reaches delta along both axes): 36864
+# cells with alpha, 28224 with all 8 scales. The fixture is a diamond-square
+# surface with no planar patch, so the planar count is 0 and the byte planar
+# mask is 0 at all 40000 cells (100 % valid; 255 is its nodata).
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_second_difference
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_second_difference.param.in
+    holdersd_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect holdersd_holder_fit_r2.tif
+    --expect holdersd_holder_planar_mask.tif
+    --stdout-contains "--- Holder exponent (second_difference estimator) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --stdout-contains "Cells below the floor   : 0  (planar: D <= floor at too many scales)"
+    --expect-file-contains "holdersd_run_summary.json:\"holder_estimator_algorithm_choice\": \"second_difference\""
+    --expect-raster-size holdersd_holder_exponent.tif:200x200
+    --expect-raster-size holdersd_holder_fit_r2.tif:200x200
+    --expect-raster-size holdersd_holder_planar_mask.tif:200x200
+    --expect-valid-percent holdersd_holder_exponent.tif:92.16
+    --expect-valid-percent holdersd_holder_fit_r2.tif:92.16
+    --expect-valid-percent holdersd_holder_planar_mask.tif:100
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_second_difference PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Window radii in metres (decision A10'): 60 to 600 m at 30 m on the
+# stream-burning fixture = 2,3,4,5,7,10,14,20 pixels (round(2 x 10^(k/7))).
+# Alpha needs the 4 smallest scales inside the grid: (200 - 10)^2 = 36100
+# cells; all 8: (200 - 40)^2 = 25600. The metres are recorded in the summary.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_metres
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_metres.param.in
+    holderm_holder_hypsometry.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stdout-contains "Window radii (pixels)   : 2,3,4,5,7,10,14,20"
+    --stdout-contains "Window radii (metres)   : 60,90,120,150,210,300,420,600"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_metres (60 to 600 m at cell size 30 m)"
+    --stdout-contains "Cells given alpha       : 36100  (25600 with all scales usable)"
+    --stdout-contains "Cells used              : 36100"
+    --expect-file-contains "holderm_run_summary.json:\"holder_min_window_radius_metres\": \"60\""
+    --expect-file-contains "holderm_run_summary.json:\"holder_max_window_radius_metres\": \"600\""
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_metres PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad metre radii: pixel radii changed alongside is refused before the DEM is
+# read; radii that cannot be distinct at the DEM's cell size once it is read.
+foreach(_holder_m_fail_spec IN ITEMS
+        "metres_with_pixels|holder_min_window_radius_pixels and holder_max_window_radius_pixels must stay at their defaults (1 and 16) when holder_min_window_radius_metres and holder_max_window_radius_metres are set (got 2 and 16)"
+        "metres_too_few_radii|holder_min_window_radius_metres and holder_max_window_radius_metres (1 to 5 m): at cell size 1 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii")
+    string(FIND "${_holder_m_fail_spec}" "|" _holder_m_bar)
+    string(SUBSTRING "${_holder_m_fail_spec}" 0 ${_holder_m_bar} _holder_m_fail_case)
+    math(EXPR _holder_m_bar "${_holder_m_bar} + 1")
+    string(SUBSTRING "${_holder_m_fail_spec}" ${_holder_m_bar} -1 _holder_m_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_${_holder_m_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_${_holder_m_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_m_fail_msg}"
+        --expect-absent holderbad_holder_exponent.tif
+    )
+endforeach()
+
+# An unknown estimator is refused before the DEM is read.
+add_lsdtt_cli_smoke_test(
+    failure_spectral_analysis_holder_bad_estimator
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_bad_estimator.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: holder_estimator_algorithm_choice must be one of: oscillation, second_difference (got \"wavelet\")"
+    --expect-absent holderbad_holder_exponent.tif
+)
+
+# Tokunaga statistics (src/cpu/lsdtt_strahler_tokunaga_analysis_cpu: side
+# tributaries vs creators, basin completeness, T_ij = N_ij / N_j, mean and
+# pooled T_k, ols and Poisson GLM fits) and the Poisson log-linear regression
+# (src/utils/lsdtt_regression). Before 2026-12-05 T_k was a raw pair count
+# over the number of order pairs with creators included (c < 1 on OCNs).
+#   perfect_tree  hand-built perfect Tokunaga trees: T_ij, N_j and both fits
+#                 recover a and c exactly; incomplete subtrees; bad flags throw
+#   dem_network   real D8 networks: every flag, count and fit against an
+#                 independent recount (long double), completeness against
+#                 lsdtt_basin_cpu, Strahler creator invariants
+#   poisson_glm   closed-form two-group MLE and SEs, exact data, invalid cases
+#   offsets       hand mean_t / pooled_t, single-offset invalid
+add_executable(lsdtt-test-tokunaga-statistics cpp/test_tokunaga_statistics.cpp)
+target_link_libraries(lsdtt-test-tokunaga-statistics PRIVATE lsdtt3_cpu)
+foreach(_tok_mode IN ITEMS perfect_tree dem_network poisson_glm offsets)
+    add_test(NAME unit_channel_tokunaga_${_tok_mode}
+             COMMAND lsdtt-test-tokunaga-statistics ${_tok_mode})
+    lsdtt_set_tests_properties(unit_channel_tokunaga_${_tok_mode}
+        PROPERTIES LABELS "network")
+endforeach()
+
+# Imposed D8 routing (lsdtt_flowinfo_options::imposed_d8_directions,
+# src/cpu/lsdtt_arcmap_d8_cpu.*, the OCN generator's direction
+# raster). ArcMap codes are an independent literal table in the driver.
+#   round_trip  steepest descent -> ArcMap codes -> imposed: identical graph
+#               (oooo, nodata hole, popo, opop); identical on a constant DEM
+#   rules       outlet code, 'o' / 'n' / 'p' / 'b' edges, nodata, forced
+#               outlets, bad code, wrong size, cycle
+#   converter   code table, DEM nodata ignored, missing / non-code / grid errors
+#   ocn_graph   OCN receivers imposed: fidelity exactly 1 (rectangle, nnnn,
+#               periodic columns, island)
+add_executable(lsdtt-test-imposed-d8-routing cpp/test_imposed_d8_routing.cpp)
+target_link_libraries(lsdtt-test-imposed-d8-routing PRIVATE lsdtt3_cpu)
+foreach(_imp_mode IN ITEMS round_trip rules converter ocn_graph)
+    add_test(NAME unit_flow_d8_imposed_${_imp_mode}
+             COMMAND lsdtt-test-imposed-d8-routing ${_imp_mode})
+    lsdtt_set_tests_properties(unit_flow_d8_imposed_${_imp_mode}
+        PROPERTIES LABELS "flow")
+endforeach()
+
+# Hölder-conditioned hypsometry (src/cpu/lsdtt_holder_hypsometry_cpu.*, plan WP
+# B1) and the src/utils primitives it uses (compute_moment_stats,
+# compute_equal_count_bands, compute_histogram_2d). Every expected value is
+# computed in the driver from the definitions (long double sums, stable sort,
+# integer band edges); tolerances are derived in the driver header.
+#   moments      compute_moment_stats vs hand values, long double; n = 0, 1, all equal
+#   bands        compute_equal_count_bands: edges floor(b n / n_bands), tie rule
+#                (ascending index), medians, single-value flags, throws
+#   histogram2d  compute_histogram_2d: upper bound in last bin, outside / NaN, throws
+#   identity     sum n_b mean_b / N = I_hyp and I_alpha (N = 300007, uneven bands)
+#   basin_stats  I_hyp (min_max, basin via include) = compute_basin_stats HI on
+#                one D8-routed basin of a filled red-noise DEM
+#   cell_list    cell-list form = full-grid / include-mask forms bitwise
+#                (scrambled, duplicated, padded lists); min_cells_per_band
+#   basin_holder compute_basin_stats with the Hölder stage (WP B2): record =
+#                include-mask form on the basin; below-floor split; small
+#                basin invalid; throw recorded on the basin
+#   independent  alpha a random permutation: |theta| <= 4 SE, B sigma_r^2 / s^2
+#                inside the chi-square(B-1) 0.05-99.95 % band (5 fixed seeds)
+#   monotone     alpha strictly decreasing in z: band means, medians, theta =
+#                values worked out from the construction
+#   determinism  1 / 3 / 4 threads and repeats bitwise; z + c bitwise (min_max),
+#                <= 1e-12 (percentile)
+#   ties         alpha in {0.5, 1, 2}: (alpha*, cell) band membership,
+#                single-value bands, clamped tails
+#   include      include mask = compacted vectors; NaN / nodata / mask
+#                exclusions; raster = vector form; degenerate -> invalid; throws
+# The driver's `timing` mode (wall time and peak RSS at given sizes) is
+# deliberately not registered.
+add_executable(lsdtt-test-holder-hypsometry cpp/test_holder_hypsometry.cpp)
+target_link_libraries(lsdtt-test-holder-hypsometry PRIVATE lsdtt3_cpu)
+foreach(_holder_hy_mode IN ITEMS moments bands histogram2d identity basin_stats
+                                 cell_list basin_holder independent monotone determinism ties include)
+    add_test(NAME unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
+             COMMAND lsdtt-test-holder-hypsometry ${_holder_hy_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+
+# The CLI end to end on the stream-burning fixture DEM, with each estimator.
+# 36864 cells have alpha (the edge rule, as in the Hölder smoke tests) and
+# none is below the floor, so 40000 - 36864 = 3136 are excluded as "alpha
+# other"; automatic bands = clamp(36864 / 8000, 20, 500) = 20. The profiles
+# file holds 2 x 20 rows (band_index 0..19 for each profile) and the joint
+# histogram 50 x 50 rows (bin indices 0..49).
+foreach(_holder_hy_spec IN ITEMS
+        "oscillation|spectral_analysis_holder_hypsometry.param.in|holderhy|percentile,1,99"
+        "second_difference|spectral_analysis_holder_hypsometry_second_difference.param.in|holderhysd|min_max,,")
+    string(REPLACE "|" ";" _holder_hy_parts "${_holder_hy_spec}")
+    list(GET _holder_hy_parts 0 _holder_hy_est)
+    list(GET _holder_hy_parts 1 _holder_hy_param)
+    list(GET _holder_hy_parts 2 _holder_hy_pfx)
+    list(GET _holder_hy_parts 3 _holder_hy_norm)
+    add_lsdtt_cli_smoke_test(
+        smoke_spectral_analysis_holder_hypsometry_${_holder_hy_est}
+        lsdtt-spectral-analysis
+        ${_holder_hy_param}
+        ${_holder_hy_pfx}_holder_hypsometry.csv
+        --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+        --expect ${_holder_hy_pfx}_holder_hypsometry_profiles.csv
+        --expect ${_holder_hy_pfx}_holder_joint_histogram.csv
+        --stdout-contains "--- Holder-conditioned hypsometry ---"
+        --stdout-contains "Cells used              : 36864"
+        --stdout-contains "Bands                   : 20  (automatic)"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:estimator,normalisation_choice,min_percentile,max_percentile,z_lower_bound,z_upper_bound,alpha_lower_bound,alpha_upper_bound,n_cells,n_excluded_dem_nodata,n_excluded_alpha_below_floor,n_excluded_alpha_other,n_bands,I_hyp,I_alpha,hyp_residual_sd,hyp_residual_skewness,hyp_residual_excess_kurtosis,hyp_theta,alpha_residual_sd,alpha_residual_skewness,alpha_residual_excess_kurtosis,alpha_theta,n_single_value_alpha_bands,n_single_value_z_bands"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:${_holder_hy_est},${_holder_hy_norm},"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:,36864,0,0,3136,20,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry.csv:nan"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:profile,band_index,band_median,band_mean,n_cells"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:hyp_given_alpha,19,"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:alpha_given_z,19,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:hyp_given_alpha,20,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:alpha_given_z,20,"
+        --expect-file-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:alpha_bin_index,z_bin_index,alpha_star_lower,alpha_star_upper,z_star_lower,z_star_upper,n_cells"
+        --expect-file-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:49,49,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:49,50,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:50,0,"
+    )
+    lsdtt_set_tests_properties(smoke_spectral_analysis_holder_hypsometry_${_holder_hy_est} PROPERTIES
+        FIXTURES_REQUIRED stream_burning_fixture)
+endforeach()
+
+# Bad hypsometry options are refused before the DEM is read and no summary is
+# written. Each parameter file changes one option from a valid run.
+foreach(_holder_hy_fail_spec IN ITEMS
+        "no_exponent|run_holder_hypsometry requires run_holder_exponent: true"
+        "bad_normalisation|holder_hypsometry_normalisation_choice must be percentile or min_max (got 'median')"
+        "percentiles_reversed|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got 99 and 1)"
+        "percentile_above_100|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got 1 and 101)"
+        "percentile_negative|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got -1 and 99)")
+    string(FIND "${_holder_hy_fail_spec}" "|" _holder_hy_bar)
+    string(SUBSTRING "${_holder_hy_fail_spec}" 0 ${_holder_hy_bar} _holder_hy_fail_case)
+    math(EXPR _holder_hy_bar "${_holder_hy_bar} + 1")
+    string(SUBSTRING "${_holder_hy_fail_spec}" ${_holder_hy_bar} -1 _holder_hy_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_hypsometry_${_holder_hy_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_hypsometry_${_holder_hy_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_hy_fail_msg}"
+        --expect-absent holderhybad_holder_hypsometry.csv
+        --expect-absent holderhybad_holder_exponent.tif
+    )
+endforeach()
+# The n_bands message, "holder_hypsometry_n_bands must be >= 0 (0 = automatic;
+# got -1)", contains a semicolon, which a CMake list would split: pinned as the
+# two pieces either side of it.
+add_lsdtt_cli_smoke_test(
+    failure_spectral_analysis_holder_hypsometry_negative_bands
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_hypsometry_negative_bands.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: holder_hypsometry_n_bands must be >= 0 (0 = automatic"
+    --stderr-contains " got -1)"
+    --expect-absent holderhybad_holder_hypsometry.csv
+    --expect-absent holderhybad_holder_exponent.tif
+)
+
+# Spectral slope -> Hurst exponent H = (beta - 2)/2 and fractal dimension
+# D_f = 3 - H, and the optional wavelength-band spectral-slope fit
+# (lsdtt_raster_spectral_cpu.*, plan WP A5).
+#   formulas    H and D_f bitwise equal to their expressions, not clamped
+#   exact       PSD = C f^-beta exactly: beta to 1e-12, r^2 = 1, n_bins = the
+#               bins in the band (edges inclusive), < 3 bins -> NaN + n_bins
+#   validation  min >= max, non-positive, non-finite refused with messages
+#   fbm         fBm (beta = 2H + 2), 20 seeds, band 4-64 m: mean fitted beta
+#               within a measured band, increasing with H (FFTW; 77 without)
+#   threads     band fit bitwise identical at 1 / 4 threads and with another
+#               background (it reads only the observed binned PSD) (FFTW; 77 without)
+add_executable(lsdtt-test-spectral-slope-band cpp/test_spectral_slope_band.cpp)
+target_link_libraries(lsdtt-test-spectral-slope-band PRIVATE lsdtt3_cpu)
+foreach(_slope_band_mode IN ITEMS formulas exact validation fbm threads)
+    add_test(NAME unit_spectral_analysis_slope_band_${_slope_band_mode}
+             COMMAND lsdtt-test-spectral-slope-band ${_slope_band_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_slope_band_${_slope_band_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_slope_band_fbm
+                           unit_spectral_analysis_slope_band_threads
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+# The CLI with both band options on the stream-burning fixture DEM (200 x 200
+# at 30 m; band 120-1920 m = 4-64 cells). Checks the console lines, the '#'
+# lines added to _significant_frequencies.csv, the two columns appended to the
+# radial spectrum header (last on the line), and the run-summary provenance.
+# n_bins = 24 is pinned as measured (spectral_log_bin_width 0.05 on this grid);
+# beta is not pinned.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_slope_band
+    lsdtt-spectral-analysis
+    spectral_analysis_slope_band.param.in
+    slopeband_radial_spectrum.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect slopeband_significant_frequencies.csv
+    --stdout-contains "Sub-rollover beta source: "
+    --stdout-contains "Rollover H, D_f    : "
+    --stdout-contains "Sub-rollover H, D_f: "
+    --stdout-contains "--- Spectral slope over a wavelength band ---"
+    --stdout-contains "  Band requested      : 120 to 1920 m"
+    --stdout-contains "  Band beta           : "
+    --stdout-contains "  Band H, D_f         : "
+    --expect-file-contains "slopeband_radial_spectrum.csv:frequency_cycles_per_m,wavelength_m,psd,background_psd,normalised_psd,beta_by_bin,r_sq_by_bin,hurst_exponent_by_bin,fractal_dimension_by_bin"
+    --expect-file-not-contains "slopeband_radial_spectrum.csv:fractal_dimension_by_bin,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# n_significant_frequencies,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# rollover_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# rollover_fractal_dimension,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_beta_source,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_fractal_dimension,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_min_wavelength_metres,120"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_max_wavelength_metres,1920"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_n_bins,24"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_beta,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_beta_standard_error,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_r_squared,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_fractal_dimension,"
+    --expect-file-contains "slopeband_run_summary.json:\"rollover_hurst_exponent\": "
+    --expect-file-contains "slopeband_run_summary.json:\"sub_rollover_beta_source\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_beta\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_n_bins\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_fractal_dimension\": "
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_slope_band PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# A band too narrow for a fit (1000-1100 m, fewer than 3 bins) warns, reports
+# NaN values and still completes.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_slope_band_few_bins
+    lsdtt-spectral-analysis
+    spectral_analysis_slope_band_few_bins.param.in
+    slopebandfew_significant_frequencies.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stderr-contains "WARNING: only "
+    --stderr-contains "the band fit needs 3, so its values are NaN"
+    --expect-file-contains "slopebandfew_significant_frequencies.csv:# spectral_slope_band_beta,nan"
+    --expect-file-contains "slopebandfew_significant_frequencies.csv:# spectral_slope_band_hurst_exponent,nan"
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_slope_band_few_bins PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad band options are refused before the DEM is read, with the message naming
+# the option. 0 is the unset default, so min 0 with max 120 is refused as only
+# one limit set (an explicit 0 cannot be told from the default: the ingested
+# parameter file writes every default).
+foreach(_slope_band_fail_spec IN ITEMS
+        "min_not_less|spectral_slope_min_wavelength_metres (1920) must be less than spectral_slope_max_wavelength_metres (120)"
+        "min_zero|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 0 and 120)"
+        "max_negative|spectral_slope_max_wavelength_metres must be finite and > 0 (got -120)"
+        "only_min|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 120 and 0)"
+        "only_max|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 0 and 1920)")
+    string(FIND "${_slope_band_fail_spec}" "|" _slope_band_bar)
+    string(SUBSTRING "${_slope_band_fail_spec}" 0 ${_slope_band_bar} _slope_band_fail_case)
+    math(EXPR _slope_band_bar "${_slope_band_bar} + 1")
+    string(SUBSTRING "${_slope_band_fail_spec}" ${_slope_band_bar} -1 _slope_band_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_slope_band_${_slope_band_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_slope_band_${_slope_band_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_slope_band_fail_msg}"
+        --expect-absent slopebandbad_significant_frequencies.csv
+    )
+endforeach()
+
 # The old key valley_spacing_m still works, with a deprecation warning, and is
 # recorded as valley_spacing_area_exponent 0.37 in the ingested parameters.
 add_lsdtt_cli_smoke_test(
@@ -9002,6 +11584,26 @@ if(LSDTT_ENABLE_PERF_TESTS)
                      ${CMAKE_CURRENT_BINARY_DIR}/perf_output --performance)
     lsdtt_set_tests_properties(performance_hillslope_implicit
         PROPERTIES LABELS "hillslope" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+    # Pointwise Hölder exponent: wall time per window scale and in total at
+    # 2000^2 and 3200^2 cells (~4e6 and ~1e7), K = 8, 1 and 4 threads, from the
+    # same driver as unit_spectral_analysis_holder_exponent_*. REPORTED, NEVER
+    # ASSERTED; skips (77) in a build without NDEBUG. About 25 B per cell beyond
+    # the DEM, so ~300 MB at 1e7 cells.
+    add_test(NAME performance_spectral_analysis_holder_exponent
+             COMMAND lsdtt-test-spectral-analysis-holder-exponent performance)
+    lsdtt_set_tests_properties(performance_spectral_analysis_holder_exponent
+        PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+    # Hölder exponent, BOTH estimators (oscillation and second_difference) on the
+    # same 3200^2 (~1e7-cell) DEM, 1 and 4 threads: wall time per scale and in
+    # total, from the same driver as
+    # unit_spectral_analysis_holder_second_difference_*. REPORTED, NEVER
+    # ASSERTED; skips (77) in a build without NDEBUG.
+    add_test(NAME performance_spectral_analysis_holder_second_difference
+             COMMAND lsdtt-test-spectral-analysis-holder-second-difference performance)
+    lsdtt_set_tests_properties(performance_spectral_analysis_holder_second_difference
+        PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
     # Surface-metrics timing sweep: every comparison, plus the
     # marginal-cost-per-extra-metric and window-size (O(n)) studies.
@@ -9422,6 +12024,14 @@ add_test(NAME unit_raster_fetch
          COMMAND lsdtt-test-raster-fetch --offline --data-dir=${CMAKE_CURRENT_SOURCE_DIR}/data/bounds)
 lsdtt_set_tests_properties(unit_raster_fetch PROPERTIES LABELS "fetch")
 
+# Link health (lsdtt_http_fetch): stale link vs offline, from canned probe
+# replies, plus real GDAL replies from a loopback server. No network.
+add_executable(lsdtt-test-link-health cpp/test_link_health.cpp)
+target_link_libraries(lsdtt-test-link-health PRIVATE lsdtt3_core)
+target_include_directories(lsdtt-test-link-health PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+add_test(NAME unit_fetch_link_health COMMAND lsdtt-test-link-health)
+lsdtt_set_tests_properties(unit_fetch_link_health PROPERTIES LABELS "fetch")
+
 add_executable(lsdtt-test-dem-grouping cpp/test_dem_grouping.cpp)
 target_link_libraries(lsdtt-test-dem-grouping PRIVATE lsdtt3_core)
 target_include_directories(lsdtt-test-dem-grouping PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
@@ -9432,6 +12042,15 @@ target_include_directories(lsdtt-test-dem-grouping PRIVATE ${CMAKE_SOURCE_DIR}/s
 add_test(NAME unit_dem_grouping
          COMMAND lsdtt-test-dem-grouping "${CMAKE_CURRENT_BINARY_DIR}/dem_grouping_output")
 lsdtt_set_tests_properties(unit_dem_grouping PROPERTIES LABELS "fetch")
+
+# The DEM box fitted to the basin above an outlet (outlet_box_choice:
+# reported_area): widening only the side a basin reaches, the coarse grid, pits,
+# the sea, wrong and missing areas, failures, nested outlets on one DEM, and
+# which basins share a DEM. Analytic valleys; no network.
+add_executable(lsdtt-test-outlet-dem-sizing cpp/test_outlet_dem_sizing.cpp)
+target_link_libraries(lsdtt-test-outlet-dem-sizing PRIVATE lsdtt3_cpu)
+add_test(NAME unit_outlet_dem_sizing COMMAND lsdtt-test-outlet-dem-sizing)
+lsdtt_set_tests_properties(unit_outlet_dem_sizing PROPERTIES LABELS "fetch")
 
 # Macrostrat lithology fetch (lsdtt-fetch-lithology), offline: tile maths, the
 # API parsers, the lith_primary rule, and a fetch from a committed synthetic
@@ -9516,6 +12135,32 @@ if(LSDTT_ENABLE_NETWORK_TESTS)
     lsdtt_set_tests_properties(network_raster_fetch
         PROPERTIES LABELS "network;fetch" SKIP_RETURN_CODE 77)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fetch_test_output)
+
+    # Every DEM source's download link answers with the body it should
+    # (lsdtt-fetch-raster run_source_link_check). A source that is not fine is
+    # checked once more on its own before the test fails; with no source
+    # answering at all (offline) the test is skipped.
+    add_test(NAME network_raster_fetch_source_links
+             COMMAND ${CMAKE_COMMAND}
+                 "-DEXE=$<TARGET_FILE:lsdtt-fetch-raster>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/network_raster_fetch_source_links"
+                 -DSOURCE_KEY=dem_source
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_source_link_check.cmake")
+    lsdtt_set_tests_properties(network_raster_fetch_source_links PROPERTIES
+        LABELS "network;fetch" SKIP_REGULAR_EXPRESSION "LINK CHECK SKIPPED")
+
+    # The same drift check for the other fetch CLIs: Macrostrat (tiles + API),
+    # OCTOPUS (WFS) and the OS Downloads API (Open Rivers).
+    foreach(_lc IN ITEMS lithology erosion-rates river-lines)
+        string(REPLACE "-" "_" _lc_id "${_lc}")
+        add_test(NAME network_fetch_${_lc_id}_source_links
+                 COMMAND ${CMAKE_COMMAND}
+                     "-DEXE=$<TARGET_FILE:lsdtt-fetch-${_lc}>"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/network_fetch_${_lc_id}_source_links"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_source_link_check.cmake")
+        lsdtt_set_tests_properties(network_fetch_${_lc_id}_source_links PROPERTIES
+            LABELS "network;fetch" SKIP_REGULAR_EXPRESSION "LINK CHECK SKIPPED")
+    endforeach()
 endif()
 
 # Arguments: output dir, Stone sentinel, LSDn sentinel (a SEPARATE file with its
@@ -9698,8 +12343,25 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "cosmo_sca_CN_ERATE.csv:self_consistent_n_iter"
     --expect-file-contains "cosmo_sca_CN_ERATE.csv:self_consistent_converged"
     --stderr-contains "'points_filename' is deprecated"
+    --stderr-contains "'sample_snap_max_search_radius_pixels' is deprecated"
 )
 lsdtt_set_tests_properties(smoke_cosmo_tool_self_consistent_age
+    PROPERTIES LABELS "cli;cosmo")
+
+# A sample whose basin reaches the open DEM edge is incomplete: by default it is
+# reported (incomplete_basin) and not inverted (plan_sample_basin_consolidation
+# D8). TINY1 snaps to the tiny DEM's outlet on the edge, so with
+# sample_basin_keep_incomplete at its default the CSV gets no TINY1 row. The
+# cosmo oracle cases set the opt-out and pin the inverted row.
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_tool_incomplete_basin
+    lsdtt-cosmo-tool
+    cosmo_tool_incomplete_basin.param.in
+    cosmo_d8_CN_ERATE.csv
+    --stderr-contains "point 1 (incomplete_basin): its basin reaches the DEM edge or nodata -- skipping."
+    --expect-file-not-contains "cosmo_d8_CN_ERATE.csv:TINY1"
+)
+lsdtt_set_tests_properties(smoke_cosmo_tool_incomplete_basin
     PROPERTIES LABELS "cli;cosmo")
 
 # A sample that runs out of iterations must be REPORTED, not quietly accepted.
@@ -9716,6 +12378,32 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "cosmo_sca_nc_CN_ERATE.csv:,1,0"
 )
 lsdtt_set_tests_properties(smoke_cosmo_tool_self_consistent_no_converge
+    PROPERTIES LABELS "cli;cosmo")
+
+# Sample snapping by the shared sample_basin_* keys (radius in metres): TINY1
+# stays on the DEM outlet (4, 4), as with the deprecated pixel key at 3 px (the
+# cosmo oracle cases), and no deprecation warning is printed. A method outside
+# the family's set is FATAL.
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_tool_sample_basin_metres
+    lsdtt-cosmo-tool
+    cosmo_tool_sample_basin_metres.param.in
+    cosmo_sbm_CN_ERATE.csv
+    --stdout-contains "Snapped to    : row=4 col=4 (contributing=25)"
+    --expect-file-contains "cosmo_sbm_CN_ERATE.csv:TINY1"
+    --stderr-not-contains "is deprecated"
+)
+lsdtt_set_tests_properties(smoke_cosmo_tool_sample_basin_metres
+    PROPERTIES LABELS "cli;cosmo")
+add_lsdtt_cli_smoke_test(
+    failure_cosmo_tool_bad_sample_basin_snapping_method
+    lsdtt-cosmo-tool
+    cosmo_tool_bad_sample_basin_snapping_method.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "sample_basin_snapping_method must be reported_area, expanding_square, downstream, largest_area or none (got 'nearest')"
+)
+lsdtt_set_tests_properties(failure_cosmo_tool_bad_sample_basin_snapping_method
     PROPERTIES LABELS "cli;cosmo")
 
 # A non-positive tolerance would make the loop exit on its first comparison and
@@ -9912,6 +12600,29 @@ lsdtt_set_tests_properties(smoke_cosmo_landslides_help PROPERTIES
     LABELS "cli;landslide"
     PASS_REGULAR_EXPRESSION "long_term_erosion_rate_mm_kyr")
 
+# lsdtt-cosmo-storage (experimental status, in the wheel since 2026-12-10).
+# Help renders, and a small Stage 0
+# detectability run over the four production choices writes its CSVs with no
+# inversion failures. The numbers are tested at library level in
+# unit_cosmo_storage_detectability.
+add_test(NAME smoke_cosmo_storage_help COMMAND lsdtt-cosmo-storage -h)
+lsdtt_set_tests_properties(smoke_cosmo_storage_help PROPERTIES
+    LABELS "cli;cosmo"
+    PASS_REGULAR_EXPRESSION "virtual_velocity_m_yr")
+
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_storage_detectability
+    lsdtt-cosmo-storage
+    cosmo_storage_detectability.param.in
+    cstore_detectability_storage.csv
+    --stdout-contains "lsdn + cronusEmulatorLSDn"
+    --stdout-contains "0 inversion failures"
+    --expect-file-contains "cstore_detectability_storage.csv:detectable_ratio_C14_Be10"
+    --expect-file-contains "cstore_detectability_summary.csv:crossover_C14_Be10_mm_kyr"
+)
+lsdtt_set_tests_properties(smoke_cosmo_storage_detectability
+    PROPERTIES LABELS "cli;cosmo")
+
 # End-to-end on the tiny fixture: an event is placed and the inventory written.
 add_lsdtt_cli_smoke_test(
     smoke_cosmo_landslides_single_event
@@ -9974,8 +12685,9 @@ add_lsdtt_cli_smoke_test(
 )
 
 # The sample-point ensemble (3 realisations, Be10) writes the effect table: a
-# duplicate sample is reported as a duplicate of the first, one outside the
-# channels fails with no channel, and the old key sample_points_csv works with a
+# duplicate sample is reported as a duplicate of the first, one outside the DEM
+# is outside_dem (the shared status vocabulary, D5; status_detail names the old
+# failed_no_channel), and the old key sample_points_csv works with a
 # deprecation warning.
 add_lsdtt_cli_smoke_test(
     smoke_cosmo_landslides_sample_ensemble
@@ -9985,7 +12697,10 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ratio_to_control_median"
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_FIRST,"
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_SECOND,-7.4887036,4.5097e-06,duplicate_of:ORDER_FIRST"
-    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:OUTSIDE,10,10,failed_no_channel"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:sample_name,x,y,snap_status,status_detail,snapped_contributing_pixels"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_SECOND,-7.4887036,4.5097e-06,duplicate_of:ORDER_FIRST,snaps to the same outlet as ORDER_FIRST,"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:OUTSIDE,10,10,outside_dem,the point is not on the DEM grid (was failed_no_channel),"
+    --expect-file-not-contains "lsens_LS_SAMPLE_EFFECT.csv:failed_no_channel,"
     --stderr-contains "'sample_points_csv' is deprecated"
 )
 
@@ -12081,6 +14796,30 @@ lsdtt_set_tests_properties(unit_cli_reference_is_current PROPERTIES
     LABELS "cli;docs"
     TIMEOUT 900)
 
+# PROJ grid availability check (src/core/lsdtt_proj_grid_check).
+add_executable(lsdtt-test-proj-grid-check cpp/test_proj_grid_check.cpp)
+target_link_libraries(lsdtt-test-proj-grid-check PRIVATE lsdtt3_core)
+add_test(NAME unit_proj_grid_check COMMAND lsdtt-test-proj-grid-check)
+lsdtt_set_tests_properties(unit_proj_grid_check PROPERTIES
+    LABELS "gdal"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+# tools/fetch_proj_grids.py: its default list matches the C++ one, and fetch,
+# list and where work against a local file:// server. No network, no build.
+if(LSDTT_ENABLE_PYTHON_TESTS)
+    add_test(NAME unit_proj_grid_lists
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_proj_grid_lists.py"
+            --repo-root "${CMAKE_SOURCE_DIR}")
+    lsdtt_mark_test_runtime(python unit_proj_grid_lists)
+else()
+    lsdtt_mark_test_unregistered(python unit_proj_grid_lists)
+endif()
+lsdtt_set_tests_properties(unit_proj_grid_lists PROPERTIES
+    LABELS "packaging;gdal"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS"
+    TIMEOUT 60)
+
 # The pip wheel declares its CLIs in four hand-kept places, which must match the
 # root lsdtt_cli() targets. python_bindings/tests/test_cli_packaging.py checks
 # this too but needs pytest, so it never ran here, and four CLIs went missing
@@ -12191,6 +14930,8 @@ set(LSDTT_DOMAIN_RULES
     "quartz|fertility"       "quartz"
     "cosmo"                  "cosmo"
     "landslide"              "landslide"
+    # lsdtt-slope-stability (SINMAP, scaLr, curved surfaces): its own domain.
+    "slope_stability"        "slope_stability"
     "step_change"            "step_change"
     "landscape_equilibration|lem_equilibration" "landscape_equilibration"
     "streamlines"            "streamlines"
@@ -12230,7 +14971,7 @@ set(LSDTT_DOMAIN_RULES
     # Depression breaching is flow preprocessing. Ahead of the raster rule
     # because "fill" would otherwise claim breach tests that mention filling.
     "breach"                 "network"
-    "raster|nodata|fill|tif|coastal|dem_grouping|vertical_units|multipart" "raster"
+    "raster|nodata|fill|tif|coastal|dem_grouping|dem_sizing|vertical_units|multipart" "raster"
     "param|secret|cli_reference|wheel_cli_inventory|version_consistency|python_bindings_smoke|test_env|configure_contract|run_record" "core"
     "depression_hierarchy"   "network"
     "point_input|point_attribute" "core"
@@ -12267,8 +15008,14 @@ set(LSDTT_DOMAIN_RULES
     # data pinning (Phase 0), the header facade (Phase 1) and the format contract
     # (Phase 2 chunk 2a). Anyone touching that boundary wants `ctest -L gdal`.
     "gdal_"                  "gdal"
+    "proj_grid"              "gdal"
     # Library-level statistics (src/utils/lsdtt_statistics and relatives).
-    "order_statistics"       "core"
+    "order_statistics|sensitivity_design" "core"
+    # Slope-stability numerics in src/utils (uniform-combination CDFs,
+    # equal-density sampling, the Brent minimiser). Library-level, so "core"
+    # like the statistics above; the tests also carry their own
+    # "slope_stability" label, so `ctest -L slope_stability` reaches them.
+    "uniform_combination|equal_density|brent_minimiser|power_law_tail|scaling_fit" "core"
 )
 
 # COST: tests that are expensive enough to keep out of the inner loop. The
@@ -12750,6 +15497,10 @@ set(LSDTT_LEM_ENGINE_TESTS
     unit_lem_forcing_history
     unit_lem_erodibility
     rigorous_lem_erodibility_analytic
+    # explicit D8 river incision (TVD plan)
+    unit_lem_flux_limiters
+    unit_lem_stream_power_tvd
+    rigorous_lem_stream_power_tvd_network
     # landscape equilibration
     unit_landscape_equilibration
     unit_hillslope_length_statistic
@@ -12763,11 +15514,11 @@ set(LSDTT_LEM_ENGINE_TESTS
     unit_hillslope_critical_slope
     unit_hillslope_thread_count_invariance
     performance_hillslope_implicit
-    # cellular hillslope
-    unit_cellular_hillslope_references
-    unit_cellular_hillslope_constitutive
-    unit_cellular_hillslope_solver
-    unit_cellular_hillslope_common_limit
+    # explicit finite-volume hillslope
+    unit_explicit_fv_hillslope_references
+    unit_explicit_fv_hillslope_constitutive
+    unit_explicit_fv_hillslope_solver
+    unit_explicit_fv_hillslope_common_limit
     unit_hillslope_particle_io
     # stream power / steady-state channel pieces of the LEM
     unit_channel_threshold_units
@@ -13019,7 +15770,7 @@ set(LSDTT_RERUN_FROM_INGESTED_TESTS
     smoke_feature_finder smoke_fetch_erosion_rates_offline
     smoke_fetch_lithology_offline smoke_flat_surface_finder
     smoke_fluvial_surfaces smoke_hillslope_channel_coupling
-    smoke_internal_drainage_both smoke_lem_cellular_particles
+    smoke_internal_drainage_both smoke_lem_hillslope_particles
     smoke_linear_stats smoke_marsh_topography smoke_mountain_front
     smoke_outlet_matching_identity smoke_raster_calculator_difference
     smoke_raster_preprocessing smoke_slope_area

@@ -1,0 +1,15 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_vf_min_z
+
+west: 10.00
+south: -70.03
+east: 10.05
+north: -70.00
+dem_source: gem15
+
+# The elevation-threshold warning names the sea rule of the fill
+# (nodata_fill_min_elevation) before the fetch, which then fails offline
+# (outside gem15 coverage).
+run_fetched_nodata_fill: true
+nodata_fill_min_elevation: -100

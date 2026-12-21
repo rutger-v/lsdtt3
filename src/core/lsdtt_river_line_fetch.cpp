@@ -302,18 +302,50 @@ std::string ensure_os_open_rivers_cached(const lsdtt_river_line_fetch_options& o
     if (!http_fetch_available())
         throw std::runtime_error("OS Open Rivers is not in the cache (" + dir.string() +
                                  ") and this GDAL cannot make HTTP requests");
+    // The original error, or the stale / offline message with it underneath.
+    auto diagnosed = [&](const lsdtt_link_probe_spec& probe, const std::string& original) {
+        if (!o.diagnose_link_failures) return original;
+        const lsdtt_link_diagnosis d = diagnose_link(probe, o.link_prober);
+        const std::string text = link_failure_text(os_open_rivers_product(), d,
+                                                   {"Original error: " + original});
+        if (!text.empty()) return text;
+        if (d.outcome == lsdtt_link_outcome::not_judged)
+            return original + " (link check: HTTP " + std::to_string(d.http_status) +
+                   ", not judged: a key, a proxy or throttling)";
+        return original;
+    };
     std::string body, error;
     if (!http_request_body(o.os_downloads_api_url, "", o.http, body, error))
-        throw std::runtime_error("OS Downloads API: " + error);
-    const lsdtt_os_download_entry e = parse_os_downloads_geopackage(body);
+        throw std::runtime_error(diagnosed(os_open_rivers_api_link_probe(),
+                                           "OS Downloads API: " + error));
+    lsdtt_os_download_entry e;
+    try
+    {
+        e = parse_os_downloads_geopackage(body);
+    }
+    catch (const std::exception& ex)
+    {
+        throw std::runtime_error(diagnosed(os_open_rivers_api_link_probe(), ex.what()));
+    }
+    const double size_mb = static_cast<double>(e.size) / 1e6;
+    if (o.max_download_megabytes > 0.0 && size_mb > o.max_download_megabytes)
+        throw std::runtime_error(
+            "OS Open Rivers is published only as one national file, " + e.file_name + " (" +
+            std::to_string(static_cast<long long>(size_mb + 0.5)) + " MB), more than "
+            "max_download_megabytes = " +
+            std::to_string(static_cast<long long>(o.max_download_megabytes)) +
+            ". Raise max_download_megabytes, or put the zip in " + dir.string() +
+            " yourself; nothing was downloaded");
     r.notes.push_back("Downloading OS Open Rivers (" + e.file_name + ", " +
                       std::to_string(e.size / 1000000) + " MB) into " + dir.string() +
-                      "; later runs read the cache");
+                      "; OS publishes it only as a national file, so it is downloaded once "
+                      "and later runs read the cache; only the clipped area is written as output");
     std::string data;
     lsdtt_http_request_options big = o.http;
     big.timeout_seconds = std::max(big.timeout_seconds, 600);
     if (!http_request_body(e.url, "", big, data, error))
-        throw std::runtime_error("OS Open Rivers download: " + error);
+        throw std::runtime_error(diagnosed(os_open_rivers_file_link_probe(e.url),
+                                           "OS Open Rivers download: " + error));
     if (e.size > 0 && static_cast<long long>(data.size()) != e.size)
         throw std::runtime_error("OS Open Rivers download: got " + std::to_string(data.size()) +
                                  " bytes, the API lists " + std::to_string(e.size));
@@ -829,7 +861,36 @@ lsdtt_river_line_fetch_options build_river_line_fetch_options(
     o.http.connect_timeout_seconds = I("http_connect_timeout_seconds", 15);
     o.http.max_retry = I("http_max_retry", 3);
     o.http.user_agent = "lsdtt3 lsdtt-fetch-river-lines/" + lsdtt3_package_version();
+    o.max_download_megabytes = F("max_download_megabytes", 2048.0);
+    if (o.max_download_megabytes < 0.0)
+        throw std::invalid_argument("max_download_megabytes must be >= 0 (0 disables the check)");
     return o;
+}
+
+lsdtt_link_probe_spec os_open_rivers_api_link_probe()
+{
+    lsdtt_link_probe_spec p;
+    p.url      = "https://api.os.uk/downloads/v1/products/OpenRivers";
+    p.kind     = lsdtt_link_probe_kind::json_id;
+    p.expected = "OpenRivers";
+    return p;
+}
+
+lsdtt_link_probe_spec os_open_rivers_file_link_probe(const std::string& zip_url)
+{
+    lsdtt_link_probe_spec p;
+    p.url         = zip_url;
+    p.kind        = lsdtt_link_probe_kind::sentinel_object;
+    p.expected    = "PK";
+    p.range_bytes = 4096;
+    return p;
+}
+
+lsdtt_link_product os_open_rivers_product()
+{
+    return {"OS Open Rivers (GeoPackage, Great Britain)", "gb_os_open_rivers",
+            "Ordnance Survey (OS Downloads API, api.os.uk)",
+            "the national file, downloaded once into the cache"};
 }
 
 } // namespace lsdtt

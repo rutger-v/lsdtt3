@@ -195,6 +195,74 @@ double approximate_bbox_area_km2(double west, double south,
 }
 
 std::vector<lsdtt_dem_group>
+group_basin_boxes(const std::vector<lsdtt_outlet_bounds_record>& records,
+                  const lsdtt_dem_grouping_options& options)
+{
+    const auto area = [](const auto& b)
+    {
+        return approximate_bbox_area_km2(b.west, b.south, b.east, b.north);
+    };
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < records.size(); ++i)
+        if (records[i].status == "ok") order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b)
+                     { return area(records[a]) > area(records[b]); });
+
+    std::vector<lsdtt_dem_group> groups;
+    for (const std::size_t i : order)
+    {
+        const lsdtt_outlet_bounds_record& rec = records[i];
+        const double own_area = area(rec);
+        std::size_t best = groups.size();
+        double best_growth = own_area;
+        lsdtt_dem_group best_box;
+        for (std::size_t g = 0; g < groups.size(); ++g)
+        {
+            const lsdtt_dem_group& group = groups[g];
+            if (options.max_basins_per_dem > 0 &&
+                static_cast<int>(group.record_indices.size()) >= options.max_basins_per_dem)
+                continue;
+            lsdtt_dem_group merged;
+            merged.west = std::min(group.west, rec.west);
+            merged.south = std::min(group.south, rec.south);
+            merged.east = std::max(group.east, rec.east);
+            merged.north = std::max(group.north, rec.north);
+            const bool inside = merged.west == group.west && merged.south == group.south &&
+                                merged.east == group.east && merged.north == group.north;
+            merged.area_km2 = inside ? group.area_km2 : area(merged);
+            if (!inside && merged.area_km2 > options.max_final_dem_area_km2) continue;
+            const double growth = merged.area_km2 - group.area_km2;
+            if (growth < best_growth || (growth == best_growth && best == groups.size()))
+            {
+                best = g;
+                best_growth = growth;
+                best_box = merged;
+            }
+        }
+        if (best == groups.size())
+        {
+            lsdtt_dem_group fresh;
+            fresh.west = rec.west; fresh.south = rec.south; fresh.east = rec.east; fresh.north = rec.north;
+            fresh.area_km2 = own_area;
+            groups.push_back(fresh);
+        }
+        else
+        {
+            lsdtt_dem_group& g = groups[best];
+            g.west = best_box.west; g.south = best_box.south; g.east = best_box.east; g.north = best_box.north;
+            g.area_km2 = best_box.area_km2;
+        }
+        groups[best].record_indices.push_back(i);
+    }
+    for (std::size_t g = 0; g < groups.size(); ++g)
+    {
+        groups[g].group_id = static_cast<int>(g) + 1;
+        std::sort(groups[g].record_indices.begin(), groups[g].record_indices.end());
+    }
+    return groups;
+}
+
+std::vector<lsdtt_dem_group>
 group_outlet_bounds(const std::vector<lsdtt_outlet_bounds_record>& records,
                     const lsdtt_dem_grouping_options& options)
 {

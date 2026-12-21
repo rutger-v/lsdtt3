@@ -11,7 +11,7 @@
 // src/utils/lsdtt_random.hpp (consolidation C15).
 //
 //   lsdtt_raster_synthetic_surfaces_cpu  private splitmix64(x) -> random::splitmix64
-//   lsdtt_hillslope_cellular_cpu         private splitmix64(x) -> random::splitmix64
+//   lsdtt_hillslope_explicit_fv_cpu         private splitmix64(x) -> random::splitmix64
 //                                        (stage 10, C15-H)
 //   lsdtt_reference_field_ladder_cpu     inline "state += gamma; mix(state)"
 //                                        lambda -> random::splitmix64_stream
@@ -46,9 +46,9 @@ static inline std::uint64_t old_surfaces_splitmix64(std::uint64_t x)
     return x;
 }
 
-// src/cpu/lsdtt_hillslope_cellular_cpu.cpp:55-61 (as of 2026-10-08), stage 10
+// src/cpu/lsdtt_hillslope_explicit_fv_cpu.cpp:55-61 (as of 2026-10-08), stage 10
 // (C15-H, Simon's D6 approval); feeds particle_uniform, which stays local.
-std::uint64_t old_cellular_splitmix64(std::uint64_t x)
+std::uint64_t old_explicit_fv_splitmix64(std::uint64_t x)
 {
     x += 0x9e3779b97f4a7c15ULL;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -113,12 +113,12 @@ int main()
     std::uint64_t y = 12345;
     for (int i = 0; i < 100000; ++i)
     {
-        ok_c = ok_c && old_cellular_splitmix64(y) == random::splitmix64(y);
-        y = old_cellular_splitmix64(y) + static_cast<std::uint64_t>(i);
+        ok_c = ok_c && old_explicit_fv_splitmix64(y) == random::splitmix64(y);
+        y = old_explicit_fv_splitmix64(y) + static_cast<std::uint64_t>(i);
     }
     for (std::uint64_t e : {0ULL, 1ULL, ~0ULL, 0x632be59bd9b4e019ULL, 0x8cb92baa3f3d8dd7ULL, 0xdb4f0b9175ae2165ULL})
-        ok_c = ok_c && old_cellular_splitmix64(e) == random::splitmix64(e);
-    check("hillslope_cellular splitmix64 == random::splitmix64 (100006 inputs)", ok_c);
+        ok_c = ok_c && old_explicit_fv_splitmix64(e) == random::splitmix64(e);
+    check("hillslope_explicit_fv splitmix64 == random::splitmix64 (100006 inputs)", ok_c);
 
     bool ok2 = true;
     for (std::uint64_t seed : {0ULL, 1ULL, 2ULL, 33ULL, 20261008ULL, ~0ULL})

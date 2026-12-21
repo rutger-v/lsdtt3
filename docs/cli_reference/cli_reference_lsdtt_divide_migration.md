@@ -103,7 +103,7 @@ A channel head is only ever matched to a divide that bounds **its own unit**. A 
 | `basin_outlet_snap_min_search_radius_pixels` | int | `0` | Minimum expanding‑square search radius. `expanding_square` only. |
 | `basin_outlet_snap_max_search_radius_pixels` | int | `25` | Maximum expanding‑square search radius, and the square's half-width for `largest_area`. Must be ≥ the minimum. `expanding_square` and `largest_area` only. |
 
-Outlets that fail to snap are dropped with a message naming the point and the reason; the run continues on the remainder.
+Outlets that fail to snap are dropped with a message naming the point and the reason; the run continues on the remainder. The methods are compared in [From points to basins](../design_and_algorithms/points_to_basins.md).
 
 ---
 
@@ -457,17 +457,23 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 |---|---|---|---|---|---|---|
 | `threshold_contributing_pixels` | `int` | `1000` | `param` | - | Contributing-pixel threshold defining a channel head. | The total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Reduce this value to extract a denser network. This is a PIXEL COUNT and therefore depends on the grid resolution: the equivalent drainage area is threshold_contributing_pixels x cell area. Where a genuine area is wanted instead, the convention is &lt;what&gt;_area_threshold_m2. |
 
+### Basin outlets
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of requested basin outlet points (CSV, FlatGeobuf or GeoPackage). | Format is auto-detected from the file extension: *.csv is read as a text file with latitude and longitude columns (WGS84 / EPSG:4326 decimal degrees); *.fgb or *.gpkg is read as a point vector layer in its own CRS, which is then transformed to the raster CRS. For CSV inputs the file must contain columns named exactly 'latitude' and 'longitude'. For vector inputs all features must be point geometry. |
+| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | How outlet points are snapped onto the channel network. | Allowed values: none, expanding_square, downstream, largest_area. none: use the mapped raster pixel directly. expanding_square: search outward ring-by-ring until a pixel reaching basin_outlet_contributing_pixels_threshold is found. downstream: follow the D8 receiver chain until a qualifying pixel is found. largest_area: take the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold (a large radius can jump onto a bigger neighbouring river). Choosing a method, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
+| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold a pixel must reach (&gt;=) to accept an outlet. | This is the total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Used only when basin_outlet_snapping_method is not none. It is a separate quantity from threshold_contributing_pixels, which sets where the channel network begins. |
+| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. 0 means the mapped input pixel is tested first. |
+| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area. For expanding_square the search stops at the first radius containing one or more qualifying pixels; for largest_area it is the half-width of the square searched. |
+| `write_basin_outlet_snap_csv` | `bool` | `false` | `param` | `basin_outlet_fname` | Write a per-point report of the basin outlet snapping (&lt;write_fname&gt;_basin_outlet_snap.csv). | One row per point read from basin_outlet_fname, in file order: the point as read, whether it mapped onto the grid, the snapping method and its result (snapped row/col/x/y, distance moved, search radius or downstream steps, contributing pixels). outcome is snapped, not_on_grid, snap_failed or not_snapped (method none, mapped pixel used as it is). It reports snapping only; a snapped outlet the analysis later leaves out (for example one that is off the channel network) is reported in the log. |
+
 ### Outlets / clusters
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `basin_outlet_fname` | `string` | `NULL` | `param` | - | Point dataset of outlet locations. | Required. Supports CSV latitude/longitude or point vectors (FGB/GPKG/etc.). |
 | `outlet_cluster_field` | `string` | `NULL` | `param` | - | Optional attribute field naming outlet clusters. | If NULL/empty, each outlet is treated as its own unit. |
 | `outlet_cluster_mode` | `string` | `auto` | `param` | `outlet_cluster_field` | How to interpret cluster field values. | Options: auto (numeric grouping if every label is an integer, otherwise string grouping), integer (labels must be integers, grouped numerically), string (labels always grouped as raw text, so 01 and 1 are different units). |
-| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | Outlet snapping method. | Options: none, downstream, expanding_square, largest_area. largest_area takes the pixel with the most contributing pixels within basin_outlet_snap_max_search_radius_pixels. |
-| `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | `basin_outlet_snapping_method` | Contributing-pixel threshold used in outlet snapping. | Higher values snap outlets onto larger channels. |
-| `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | `basin_outlet_snapping_method` | Minimum expanding-square snap radius (pixels). | Used only for basin_outlet_snapping_method=expanding_square. |
-| `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | `basin_outlet_snapping_method` | Maximum expanding-square snap radius (pixels). | Used only for basin_outlet_snapping_method=expanding_square or largest_area (the half-width of the square searched). |
 
 ### Chi
 

@@ -1,0 +1,13 @@
+# Hölder exponent with the full spectral analysis switched off: the alpha raster
+# is written, and no spectral output (2-D spectrum rasters, significant
+# frequencies) is.
+read_path: __READ_PATH__
+read_fname: sb_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: holderonly
+
+write_output_format: gtiff
+n_threads: 1
+run_spectral_analysis: false
+run_holder_exponent: true
+write_holder_exponent_raster: true

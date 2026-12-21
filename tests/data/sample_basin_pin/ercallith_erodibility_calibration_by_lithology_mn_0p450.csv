@@ -1,0 +1,5 @@
+lith_code,lith_name,method,m_over_n,A_0,n,m,N_basins,N_groups,K,K_ci_low,K_ci_high,n_bootstrap,low_sample,status,purity_threshold,K_units
+1,east,mono,0.45,1,1,0.45,6,5,3.856602362e-05,3.71352783e-05,3.940892247e-05,1000,0,ok,0.8,m^(0.1) yr^-1
+2,west,mono,0.45,1,1,0.45,4,3,9.295405683e-06,8.348080086e-06,9.920435965e-06,1000,0,ok,0.8,m^(0.1) yr^-1
+1,east,unit_in_basin,0.45,1,1,0.45,8,7,3.862059918e-05,3.743037964e-05,3.947416782e-05,1000,0,ok,nan,m^(0.1) yr^-1
+2,west,unit_in_basin,0.45,1,1,0.45,6,5,9.468477899e-06,9.079714025e-06,9.97431456e-06,1000,0,ok,nan,m^(0.1) yr^-1

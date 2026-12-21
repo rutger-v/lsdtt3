@@ -1,0 +1,10 @@
+# run_holder_hypsometry without run_holder_exponent.
+# Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: holderhybad
+
+write_output_format: gtiff
+run_holder_exponent: false
+run_holder_hypsometry: true

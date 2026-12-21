@@ -1,0 +1,22 @@
+# a negative tolerance is refused.
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+snap_initial_surface_to_steady_state: false
+boundary_conditions: oooo
+n_threads: 1
+number_of_iterations: 20
+timestep: 100
+frequency_of_output_writing: 10
+write_output_format: gtiff
+enable_hillslope_transport: true
+enable_nonlinear_hillslopes: true
+critical_hillslope_slope: 0.8
+hillslope_model: roering_explicit_fv
+n_rows: 30
+n_cols: 30
+cell_size_metres: 5
+random_seed: 3
+erodibility: 1e-4
+hillslope_diffusivity: 0.01
+write_fname: lemrkt
+explicit_fv_rkl2_error_tolerance_metres: -1

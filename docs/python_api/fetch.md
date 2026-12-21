@@ -621,7 +621,9 @@ Besides the global 30 m sources there are keyless national and polar
 high-resolution DEMs (``us_3dep``, ``arctic_arcticdem``,
 ``antarctic_rema``, ``no_dtm``, ``nl_ahn``, ``es_mdt``, ``pl_nmt``,
 ``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_sct_lidar``,
-``jp_gsi``); ``dem_sources()`` lists each one's resolutions, surface models
+``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain
+model by default; its water bodies and salt pans are nodata, which
+``run_fetched_nodata_fill`` fills); ``dem_sources()`` lists each one's resolutions, surface models
 (DSM or DTM), vertical datum, coverage and attribution. Warnings from the
 fetch (partial coverage, overviews read, a LERC-compressed source this GDAL
 cannot read, older Scottish collections covering the area) are issued as
@@ -724,6 +726,47 @@ max_tiles : int, optional
     Largest number of tiles, source files or service requests allowed.
 request_delay_milliseconds : int, optional
     Pause between requests to tile services (ms).
+run_fetched_nodata_fill : bool, optional
+    Fill the fetched DEM's nodata voids (GEM-15's water bodies and salt
+    pans, lidar gaps) from a second DEM fetched over the same area, as
+    lsdtt-fetch-raster does, with the same routine. Default False. The sea is
+    never filled, and no valid cell is removed for its elevation. A secondary
+    that cannot be fetched raises ``RuntimeError``.
+nodata_fill_secondary_source : str, optional
+    The ``source`` the voids are filled from (default ``cop30_aws``,
+    Copernicus GLO-30: keyless, global, EGM2008 like GEM-15).
+nodata_fill_method_choice : str, optional
+    ``delta_surface`` (default: the secondary's shape, offset to meet the DEM
+    at each void's rim; see :func:`fill_raster_voids`), ``secondary_direct``,
+    ``laplacian``, ``iterative_weighted_average`` or ``flat_minimum``.
+nodata_fill_scope_choice : {"all", "interior"}, optional
+    ``all`` (default) fills voids touching the DEM edge too (a river leaving
+    the area); ``interior`` only voids not joined to the edge.
+nodata_fill_sea_tolerance_metres : float, optional
+    The about-0 m sea rule (default 0.5): void cells joined to the edge where
+    the secondary is nodata or within this of 0 m are sea. Used when neither
+    ``sea_mask_fname`` nor ``nodata_fill_min_elevation`` is given; a
+    ``UserWarning`` says when it found sea.
+nodata_fill_min_elevation : float, optional
+    When not -9999 (the default, off): void cells joined to the edge where
+    the secondary is nodata or below this (m) are sea, in place of the
+    about-0 m rule.
+sea_mask_fname, sea_mask_layer, sea_mask_side_choice, sea_mask_max_distance_metres : optional
+    A coastline or sea polygon file (any OGR format and CRS): void cells on
+    its sea side are sea and every other void is filled, whatever its
+    elevation. Valid cells of the DEM are not changed. As
+    lsdtt-fetch-raster.
+nodata_fill_allow_datum_mismatch : bool, optional
+    Fill even when the two sources' vertical datums differ (default False:
+    refused).
+nodata_fill_max_iter : int, optional
+    Iteration cap of the fill's solves (default 10000).
+
+When a fetch fails, the source's link is checked as in lsdtt-fetch-raster: a
+link that fails while other hosts answer raises ``RuntimeError`` with "the
+download link for this data product does not appear to be working, please
+check with the provider" and what was being downloaded. See
+:func:`run_source_link_check`.
 
 Returns
 -------
@@ -743,7 +786,7 @@ S. M. Mudd
 - `size_px` -> `size_pixels`; earliest removal: following minor.
 
 ```python
-def fetch_dem(west: float = 'nan', south: float = 'nan', east: float = 'nan', north: float = 'nan', source: str = 'cop30_aws', target_epsg: int = 0, grid_spacing: float | None = None, resampling: str = 'cubic', nodata_value: float = -9999.0, size_pixels: int = 0, cache_dir: str = '', ot_dem_type: str = 'COP30', pc_collection: str = 'cop-dem-glo-30', pc_asset: str = 'data', http_timeout_seconds: int = 60, http_connect_timeout_seconds: int = 15, http_max_retry: int = 3, frame: object | None = None, fetch_from_linear_feature: bool = False, fetch_feature_fname: str = '', fetch_feature_layer: str = '', linear_feature_fetch_width: float = 0.0, linear_feature_fetch_end_buffer: float = -1.0, rotate_after_fetch: bool = True, source_resolution_metres: float = 0.0, surface_model_choice: str = 'source_default', source_collection_choice: str = 'latest', max_output_pixels: int = 250000000, max_download_megabytes: float = 2048.0, max_tiles: int = 256, request_delay_milliseconds: int = 200) -> lsdtt3.Raster
+def fetch_dem(west: float = 'nan', south: float = 'nan', east: float = 'nan', north: float = 'nan', source: str = 'cop30_aws', target_epsg: int = 0, grid_spacing: float | None = None, resampling: str = 'cubic', nodata_value: float = -9999.0, size_pixels: int = 0, cache_dir: str = '', ot_dem_type: str = 'COP30', pc_collection: str = 'cop-dem-glo-30', pc_asset: str = 'data', http_timeout_seconds: int = 60, http_connect_timeout_seconds: int = 15, http_max_retry: int = 3, frame: object | None = None, fetch_from_linear_feature: bool = False, fetch_feature_fname: str = '', fetch_feature_layer: str = '', linear_feature_fetch_width: float = 0.0, linear_feature_fetch_end_buffer: float = -1.0, rotate_after_fetch: bool = True, source_resolution_metres: float = 0.0, surface_model_choice: str = 'source_default', source_collection_choice: str = 'latest', max_output_pixels: int = 250000000, max_download_megabytes: float = 2048.0, max_tiles: int = 256, request_delay_milliseconds: int = 200, run_fetched_nodata_fill: bool = False, nodata_fill_secondary_source: str = 'cop30_aws', nodata_fill_method_choice: str = 'delta_surface', nodata_fill_scope_choice: str = 'all', nodata_fill_sea_tolerance_metres: float = 0.5, nodata_fill_min_elevation: float = -9999.0, sea_mask_fname: str = '', sea_mask_layer: str = '', sea_mask_side_choice: str = 'auto', sea_mask_max_distance_metres: float = 500.0, nodata_fill_allow_datum_mismatch: bool = False, nodata_fill_max_iter: int = 10000) -> lsdtt3.Raster
 ```
 
 ---
@@ -920,6 +963,15 @@ http_connect_timeout_seconds : int, default=15
     Connection timeout (s).
 http_max_retry : int, default=3
     Download retries.
+max_download_megabytes : float, default=2048.0
+    ``gb_os_open_rivers`` only: OS publishes Open Rivers as one national file
+    (about 52 MB), downloaded once into the cache. Its size, from the OS
+    Downloads API listing, is checked against this before the download
+    (``RuntimeError`` if larger; nothing downloaded). 0 disables the check; a
+    cached file is never checked. A failed download is diagnosed as in
+    lsdtt-fetch-river-lines: a link that fails while other hosts answer gives
+    "the download link for this data product does not appear to be working,
+    please check with the provider".
 
 Returns
 -------
@@ -931,7 +983,7 @@ Authors
 B. Gailleton
 
 ```python
-def fetch_river_lines(*, river_line_source: str, west: float | None = None, south: float | None = None, east: float | None = None, north: float | None = None, bounds_fname: str = '', bounds_layer: str = '', output_epsg: int = 0, clip_buffer_metres: float = -1.0, river_lines_fname: str = '', river_lines_layer: str = '', feature_class_field_name: str = '', direction_field_name: str = '', direction_field_mapping: str = '', digitised_downstream: bool = False, start_node_field_name: str = '', end_node_field_name: str = '', culvert_field_name: str = '', river_feature_classes: str = 'river,stream,lake_connector', node_snap_tolerance_metres: float = -1.0, min_line_length_metres: float = 0.0, direction_repair_algorithm_choice: str = 'network_outlet', gap_bridge_algorithm_choice: str = 'none', max_gap_length_metres: float = 25.0, max_nonroad_gap_metres: float = 30.0, max_facing_angle_degrees: float = 45.0, max_heading_misalignment_degrees: float = 50.0, road_max_facing_angle_degrees: float = 60.0, tangent_fit_length_metres: float = 15.0, road_intersection_tolerance_metres: float = 10.0, require_mutual_best: bool = True, road_vector_fname: str = '', road_layer: str = '', road_name_field: str = 'roadName', river_cache_dir: str = '', http_timeout_seconds: int = 60, http_connect_timeout_seconds: int = 15, http_max_retry: int = 3) -> lsdtt3.RiverLinesResult
+def fetch_river_lines(*, river_line_source: str, west: float | None = None, south: float | None = None, east: float | None = None, north: float | None = None, bounds_fname: str = '', bounds_layer: str = '', output_epsg: int = 0, clip_buffer_metres: float = -1.0, river_lines_fname: str = '', river_lines_layer: str = '', feature_class_field_name: str = '', direction_field_name: str = '', direction_field_mapping: str = '', digitised_downstream: bool = False, start_node_field_name: str = '', end_node_field_name: str = '', culvert_field_name: str = '', river_feature_classes: str = 'river,stream,lake_connector', node_snap_tolerance_metres: float = -1.0, min_line_length_metres: float = 0.0, direction_repair_algorithm_choice: str = 'network_outlet', gap_bridge_algorithm_choice: str = 'none', max_gap_length_metres: float = 25.0, max_nonroad_gap_metres: float = 30.0, max_facing_angle_degrees: float = 45.0, max_heading_misalignment_degrees: float = 50.0, road_max_facing_angle_degrees: float = 60.0, tangent_fit_length_metres: float = 15.0, road_intersection_tolerance_metres: float = 10.0, require_mutual_best: bool = True, road_vector_fname: str = '', road_layer: str = '', road_name_field: str = 'roadName', river_cache_dir: str = '', http_timeout_seconds: int = 60, http_connect_timeout_seconds: int = 15, http_max_retry: int = 3, max_download_megabytes: float = 2048.0) -> lsdtt3.RiverLinesResult
 ```
 
 ---
@@ -1137,6 +1189,45 @@ B. Gailleton
 
 ```python
 def rotate_to_frame(raster: lsdtt3.Raster, frame: lsdtt3.RotationFrame, resampling: str = 'cubic') -> lsdtt3.Raster
+```
+
+---
+
+## `run_source_link_check`
+
+Check that each download link a fetch tool uses still works.
+
+The ``run_source_link_check`` of the fetch CLIs, through the same probes: one
+small keyless request per link (and, when it fails, a few well-known
+reference hosts). Downloads no data and needs no area.
+
+Parameters
+----------
+tool : str, default="fetch_raster"
+    ``fetch_raster`` (every DEM source, or only ``dem_source``),
+    ``fetch_lithology`` (the Macrostrat tiles and API),
+    ``fetch_erosion_rates`` (the OCTOPUS WFS) or ``fetch_river_lines`` (the OS
+    Downloads API for Open Rivers).
+dem_source : str, default=""
+    ``fetch_raster`` only: check this source alone.
+
+Returns
+-------
+list of dict
+    One dict per link: ``source``, ``url`` (query masked), ``outcome``
+    (``fine``; ``stale``: the link fails while other hosts answer, so the
+    provider has moved or removed the data; ``offline``: no host answered;
+    ``not_judged``: HTTP 401, 403, 407 or 429), ``http_status``,
+    ``milliseconds``, ``reason`` and ``reference_host_answered``.
+    ``pandas.DataFrame(rows)`` makes a table. An unknown ``tool`` or
+    ``dem_source`` raises ``ValueError``.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def run_source_link_check(tool: str = 'fetch_raster', dem_source: str = '') -> list
 ```
 
 ---

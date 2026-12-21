@@ -258,11 +258,27 @@ void pause(int ms)
 }
 
 bool get_with_delay(const std::string& url, const lsdtt_macrostrat_fetch_options& o,
-                    std::string& body, std::string& error)
+                    std::string& body, std::string& error, std::size_t* n_bytes = nullptr)
 {
     const bool ok = http_request_body(url, "", o.http, body, error);
+    if (ok && n_bytes) *n_bytes += body.size();
     pause(o.request_delay_milliseconds);
     return ok;
+}
+
+// The failure text after a link diagnosis: the stale or offline message with
+// the original error under it, or the original error alone.
+std::string diagnosed(const lsdtt_macrostrat_fetch_options& o, const lsdtt_link_probe_spec& probe,
+                      const lsdtt_link_product& product, const std::string& original)
+{
+    if (!o.diagnose_link_failures) return original;
+    const lsdtt_link_diagnosis d = diagnose_link(probe, o.link_prober);
+    const std::string text = link_failure_text(product, d, {"Original error: " + original});
+    if (!text.empty()) return text;
+    if (d.outcome == lsdtt_link_outcome::not_judged)
+        return original + " (link check: HTTP " + std::to_string(d.http_status) +
+               ", not judged: a key, a proxy or throttling)";
+    return original;
 }
 
 } // namespace
@@ -316,7 +332,7 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
         else
         {
             std::string body, error;
-            if (!get_with_delay(tile_url(o.tile_url_template, t), o, body, error))
+            if (!get_with_delay(tile_url(o.tile_url_template, t), o, body, error, &res.n_bytes))
             {
                 ++res.n_tiles_missing;
                 res.warnings.push_back("tile " + std::to_string(t.z) + "/" + std::to_string(t.x) +
@@ -376,9 +392,15 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
         if (!mem.empty()) VSIUnlink(mem.c_str());
     }
     if (res.n_tiles_missing == res.n_tiles)
-        throw std::runtime_error("no Macrostrat tile could be read (" +
-                                 std::to_string(res.n_tiles) + " tiles tried)" +
-                                 (res.warnings.empty() ? "" : ": " + res.warnings.front()));
+    {
+        const std::string original =
+            "no Macrostrat tile could be read (" + std::to_string(res.n_tiles) + " tiles tried)" +
+            (res.warnings.empty() ? "" : ": " + res.warnings.front());
+        throw std::runtime_error(o.tile_dir.empty()
+                                     ? diagnosed(o, macrostrat_tile_link_probe(o.tile_url_template),
+                                                 macrostrat_tile_product(o.zoom), original)
+                                     : original);
+    }
     if (features.empty())
         throw std::runtime_error("the Macrostrat tiles hold no map units inside the bounding box");
     res.n_features = features.size();
@@ -399,7 +421,7 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
         std::string body, error;
         try
         {
-            if (!get_with_delay(o.api_base + "/defs/lithologies?all", o, body, error))
+            if (!get_with_delay(o.api_base + "/defs/lithologies?all", o, body, error, &res.n_bytes))
                 throw std::runtime_error(error);
             vocabulary = parse_macrostrat_lithologies(body);
             std::vector<std::int64_t> ids(map_ids.begin(), map_ids.end());
@@ -408,7 +430,8 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
                 std::string list;
                 for (std::size_t k = i; k < std::min(ids.size(), i + 100); ++k)
                     list += (list.empty() ? "" : ",") + std::to_string(ids[k]);
-                if (!get_with_delay(o.api_base + "/geologic_units/map?map_id=" + list, o, body, error))
+                if (!get_with_delay(o.api_base + "/geologic_units/map?map_id=" + list, o, body, error,
+                                    &res.n_bytes))
                     throw std::runtime_error(error);
                 for (auto& [id, l] : parse_macrostrat_map_unit_liths(body)) liths[id] = l;
             }
@@ -416,16 +439,20 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
             for (int s : source_ids) list += (list.empty() ? "" : ",") + std::to_string(s);
             if (!list.empty())
             {
-                if (!get_with_delay(o.api_base + "/defs/sources?source_id=" + list, o, body, error))
+                if (!get_with_delay(o.api_base + "/defs/sources?source_id=" + list, o, body, error,
+                                    &res.n_bytes))
                     throw std::runtime_error(error);
                 res.sources = parse_macrostrat_sources(body);
             }
         }
         catch (const std::exception& e)
         {
-            res.warnings.push_back(std::string("Macrostrat API lookup failed (") + e.what() +
-                                   "); lith_primary falls back to the tiles' lith text and the "
-                                   "attribution lists source ids only");
+            const std::string original =
+                std::string("Macrostrat API lookup failed (") + e.what() +
+                "); lith_primary falls back to the tiles' lith text and the attribution lists "
+                "source ids only";
+            res.warnings.push_back(diagnosed(o, macrostrat_api_link_probe(o.api_base),
+                                             macrostrat_api_product(), original));
         }
     }
     if (res.sources.empty())
@@ -562,6 +589,40 @@ std::string macrostrat_attribution_text(const lsdtt_macrostrat_fetch_result& r)
         if (!src.url.empty()) s << "  " << src.url << "\n";
     }
     return s.str();
+}
+
+lsdtt_link_probe_spec macrostrat_tile_link_probe(const std::string& tile_url_template)
+{
+    lsdtt_slippy_tile t;
+    t.z = 10; t.x = 196; t.y = 387;          // western US, always holds map units
+    lsdtt_link_probe_spec p;
+    p.url         = tile_url(tile_url_template, t);
+    p.kind        = lsdtt_link_probe_kind::sentinel_object;
+    p.range_bytes = 4096;
+    return p;
+}
+
+lsdtt_link_probe_spec macrostrat_api_link_probe(const std::string& api_base)
+{
+    lsdtt_link_probe_spec p;
+    p.url      = api_base + "/defs/lithologies?lith_id=1";
+    p.kind     = lsdtt_link_probe_kind::sentinel_object;
+    p.expected = "\"success\"";
+    return p;
+}
+
+lsdtt_link_product macrostrat_tile_product(int zoom)
+{
+    return {"Macrostrat geological map units (vector tiles)", "macrostrat_tiles",
+            "Macrostrat (University of Wisconsin-Madison)",
+            "zoom " + std::to_string(zoom) + " tiles over the bounding box"};
+}
+
+lsdtt_link_product macrostrat_api_product()
+{
+    return {"Macrostrat lithology lookups (API v2)", "macrostrat_api",
+            "Macrostrat (University of Wisconsin-Madison)",
+            "map-unit lithologies, the lithology vocabulary and the source maps"};
 }
 
 } // namespace lsdtt

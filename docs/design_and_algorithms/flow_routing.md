@@ -116,6 +116,23 @@ tree, so upslope area is exact and integer, basins partition the DEM cleanly,
 channel extraction and chi analysis are well posed, and the whole thing is
 linear-time (see "Why D8 is effectively O(n)").
 
+#### Routing on supplied D8 directions
+
+A D8 graph can also be read instead of computed. `lsdtt-channel-network-analysis`
+takes an ArcMap D8 flow-direction raster as `arcmap_d8_flowdirection_fname`
+(E = 1, SE = 2, S = 4, SW = 8, W = 16, NW = 32, N = 64, NE = 128, 0 for an
+outlet; the codes `lsdtt-channel-extraction` and `lsdtt-synthetic-networks`
+write with `write_arcmap_d8_flowdirection_raster`). Each cell then drains to the
+neighbour its code names; the DEM supplies only which cells are valid and the
+elevations, and it is not filled. The raster must be on the DEM's grid with a
+code for every DEM cell. A cycle, or a step through an `n` boundary, is an
+error; a step through an `o` or `b` boundary or into nodata ends at an outlet,
+and a `p` boundary wraps. The main use is to analyse a network built by another
+process, such as an optimal channel network
+([Synthetic river networks](synthetic_networks.md)), without re-routing it by
+steepest descent. In C++ the entry points are in `src/cpu/lsdtt_arcmap_d8_cpu`
+and `lsdtt_flowinfo_options::imposed_d8_directions`.
+
 ### MFD - Freeman (1991) and Quinn et al. (1991)
 
 Multiple-flow-direction routing attacks the divergence problem directly: a cell

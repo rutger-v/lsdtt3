@@ -42,6 +42,7 @@ lsdtt3/
 │   ├── lsdtt-cosmo-column-tool.cpp
 │   ├── lsdtt-cosmo-landslides.cpp
 │   ├── lsdtt-cosmo-prediction.cpp
+│   ├── lsdtt-cosmo-storage.cpp
 │   ├── lsdtt-cosmo-tool.cpp
 │   ├── lsdtt-cross-sections.cpp
 │   ├── lsdtt-distributed-hydrology.cpp
@@ -56,6 +57,7 @@ lsdtt3/
 │   ├── lsdtt-fluvial-surfaces.cpp
 │   ├── lsdtt-graphflood.cpp
 │   ├── lsdtt-hillslope-channel-coupling.cpp
+│   ├── lsdtt-hillslope-channel-tagging.cpp
 │   ├── lsdtt-internal-drainage.cpp
 │   ├── lsdtt-lem.cpp
 │   ├── lsdtt-linear-stats.cpp
@@ -68,6 +70,7 @@ lsdtt3/
 │   ├── lsdtt-ridgeline-analysis.cpp
 │   ├── lsdtt-sediment-routing.cpp
 │   ├── lsdtt-slope-area.cpp
+│   ├── lsdtt-slope-stability.cpp
 │   ├── lsdtt-spectral-analysis.cpp        *(requires FFTW3)*
 │   ├── lsdtt-stream-burning.cpp
 │   ├── lsdtt-surface-metrics.cpp
@@ -120,10 +123,11 @@ lsdtt3/
 ├── src/
 │   ├── core/
 │   │   ├── lsdtt_types.hpp                  — all lightweight shared primitive types (see below)
-│   │   ├── lsdtt_raster_meta.hpp            — metadata struct + CRS validation
+│   │   ├── lsdtt_raster_meta.hpp/.cpp       — metadata struct; CRS methods in the .cpp (no GDAL in the header)
 │   │   ├── lsdtt_raster_base.hpp/.cpp       — abstract raster dispatch interface
 │   │   ├── lsdtt_raster_result.hpp          — plain data-transfer struct for rasters returned by core-layer engines
 │   │   ├── lsdtt_gdal_init.hpp/.cpp         — one-time GDAL/PROJ init and data pinning
+│   │   ├── lsdtt_proj_grid_check.hpp/.cpp   — warns when a transformation lacks a PROJ grid; the default grid list
 │   │   ├── lsdtt_pixel_type.hpp/.cpp        — GDAL-free sample-type enum
 │   │   ├── lsdtt_pixel_type_gdal.hpp        — the GDAL bridge (.cpp only)
 │   │   ├── lsdtt_data_loader.hpp/.cpp       — GDAL/OGR I/O, RAII, COG output
@@ -138,14 +142,16 @@ lsdtt3/
 │   │   ├── lsdtt_junction_network_base.hpp  — abstract channel network interface + lsdtt_junction_network_options
 │   │   ├── lsdtt_flow_base.hpp              — abstract D8 flow interface + lsdtt_flowinfo_options
 │   │   ├── lsdtt_hydraulic_base.hpp         — abstract graph-based hydraulic routing interface + lsdtt_hydraulic_options
-│   │   ├── lsdtt_raster_meta.hpp/.cpp       — raster metadata; CRS methods in the .cpp
 │   │   ├── lsdtt_crs_suggest.hpp/.cpp       — CRS inspection and projection recommendation
 │   │   ├── lsdtt_raster_reproject.hpp/.cpp  — CRS reprojection
 │   │   ├── lsdtt_raster_warp.hpp/.cpp       — GDAL warp helpers
 │   │   ├── lsdtt_oblique_frame.hpp/.cpp     — feature-aligned oblique Mercator analysis frames (omerc)
 │   │   ├── lsdtt_rotation_frame_file.hpp/.cpp — <stem>_rotation_frame.txt: reading and writing the frame record
+│   │   ├── lsdtt_vertical_datum.hpp/.cpp    — EGM96 / EGM2008 height shift on a grid, from PROJ
 │   │   ├── lsdtt_true_north.hpp/.cpp        — grid convergence; grid bearings to bearings from true north
 │   │   ├── lsdtt_point_input.hpp/.cpp       — point/coordinate input handling
+│   │   ├── lsdtt_channel_attribute_input.hpp/.cpp — channel attributes from CSV or vector points and lines
+│   │   ├── lsdtt_channel_network_ingest.hpp/.cpp — channel network points file to a mask on the flow grid
 │   │   ├── lsdtt_point_attribute_output.hpp/.cpp — write a point layer back out with its original attributes plus added fields
 │   │   ├── lsdtt_river_line_fetch.hpp/.cpp  — river centrelines for an area (local line file or OS Open Rivers, cached)
 │   │   ├── lsdtt_outlet_bounds_discovery.hpp/.cpp— WGS84 outlet points to fetch bounds
@@ -160,7 +166,7 @@ lsdtt3/
 │   │   ├── lsdtt_stat_csv.hpp/.cpp          — CSV writers for QQ, CDF, and distribution-fit tables
 │   │   ├── lsdtt_distributed_hydrology_forcing.hpp/.cpp— per-timestep CSV forcing readers for lsdtt-distributed-hydrology
 │   │   └── lsdtt_vector_utils.hpp/.cpp      — GDAL/OGR-backed vector helpers
-│   ├── cpu/                                   — 169 CPU-specific analysis modules (flow routing, surface metrics, channel analysis, LEM, cosmogenic nuclides, etc.)
+│   ├── cpu/                                   — CPU-specific analysis modules (flow routing, surface metrics, channel analysis, LEM, cosmogenic nuclides, etc.)
 │   │   ├── lsdtt_raster_cpu.hpp/.cpp                         — concrete CPU raster class
 │   │   ├── lsdtt_flow_base.cpp                               — factory impl for make_flow_base()
 │   │   ├── lsdtt_flowinfo_cpu.hpp/.cpp                       — D8 CPU flow routing
@@ -178,6 +184,7 @@ lsdtt3/
 │   │   ├── lsdtt_basin_stats_cpu.hpp/.cpp                        — per-basin statistics for a set of outlet points
 │   │   ├── lsdtt_zero_order_basin_manager_cpu.hpp/.cpp           — basins whose outlets are channel-head source pixels
 │   │   ├── lsdtt_outlet_resolution_cpu.hpp/.cpp                  — turning a request for basin outlets into flat indices
+│   │   ├── lsdtt_sample_basins_cpu.hpp/.cpp                      — points to basins: the shared snap stage, completeness, area check, nesting
 │   │   ├── lsdtt_outlet_basin_verification_cpu.hpp/.cpp          — checking outlet basins fit inside a fetched DEM
 │   │   ├── lsdtt_raster_algebra.hpp/.cpp                     — element-wise raster algebra
 │   │   ├── lsdtt_raster_surface_metrics_cpu.hpp/.cpp         — hillshade, moving window, polyfit metrics, surface-shape (SMAP) classification
@@ -202,7 +209,7 @@ lsdtt3/
 │   │   ├── lsdtt_raster_binary_mask_cpu.hpp/.cpp             — binary mask morphology (dilation, erosion, opening, closing, labelling)
 │   │   ├── lsdtt_raster_binary_mask_vectorise_cpu.hpp/.cpp   — binary mask to vector polygon conversion
 │   │   ├── lsdtt_raster_skeleton_graph_cpu.hpp/.cpp          — 1-pixel skeleton graph analysis, pruning, reconnection
-│   │   ├── lsdtt_raster_vectorise_cpu.hpp/.cpp               — raster to vector conversion
+│   │   ├── lsdtt_raster_vectorise_cpu.hpp/.cpp               — raster to vector conversion; labelled rasters to polygons (parts, holes, attribute table)
 │   │   ├── lsdtt_raster_mosaic_cpu.hpp/.cpp                  — raster mosaicking
 │   │   ├── lsdtt_raster_contours_cpu.hpp/.cpp                — contour extraction and vectorisation
 │   │   ├── lsdtt_raster_coregistration_cpu.hpp/.cpp          — raster coregistration and alignment
@@ -227,12 +234,14 @@ lsdtt3/
 │   │   ├── lsdtt_lithology_relative_erodibility_cpu.hpp/.cpp     — relative erodibility of lithologic units from channel steepness
 │   │   ├── lsdtt_erodibility_calibration_cpu.hpp/.cpp            — stream-power K (and n) from basin-averaged erosion rates
 │   │   ├── lsdtt_stream_power_cpu.hpp/.cpp                   — implicit stream-power incision (D8 + D-inf)
+│   │   ├── lsdtt_stream_power_tvd_cpu.hpp/.cpp               — explicit TVD stream-power incision (D8) and the fluvial Courant number
 │   │   ├── lsdtt_steady_state_cpu.hpp/.cpp                   — analytical chi-based fluvial steady state (shared core compute_fluvial_steady_state_on_tree, reused by the OCN generator)
 │   │   ├── lsdtt_hillslope_transport_cpu.hpp/.cpp             — transient hillslope transport (cidre, roering, linear, adi)
 │   │   ├── lsdtt_hillslope_implicit_cpu.hpp/.cpp              — implicit transient Roering solver (Eigen; backward-Euler/TR-BDF2 + damped Picard, channels as Dirichlet sinks)
 │   │   ├── lsdtt_hillslope_steady_state_cpu.hpp/.cpp          — steady-state hillslope solver (SOR + pseudo-transient Cidre)
 │   │   ├── lsdtt_hillslope_newton_cpu.hpp/.cpp                — steady/transient Newton Roering solver
-│   │   ├── lsdtt_hillslope_cellular_cpu.hpp/.cpp              — soft-critical face transport, nonlocal routing, sparse particles
+│   │   ├── lsdtt_hillslope_explicit_fv_cpu.hpp/.cpp              — soft-critical face transport, nonlocal routing, sparse particles
+│   │   ├── lsdtt_hillslope_explicit_fv_kernel_cpu.hpp/.cpp        — explicit flux kernel; FTCS and RKL2 time integration
 │   │   ├── lsdtt_hillslope_operator_cpu.hpp/.cpp                 — THE shared discrete hillslope operator every solver uses
 │   │   ├── lsdtt_hillslope_length_search_cpu.hpp/.cpp            — channel threshold for a target hillslope length
 │   │   ├── lsdtt_hillslope_peclet_cpu.hpp/.cpp                   — K and D from a target relief and hillslope length
@@ -275,6 +284,7 @@ lsdtt3/
 │   │   ├── lsdtt_chi_disorder_cpu.hpp/.cpp                   — chi disorder metric, jackknife, bootstrap, m/n sweep
 │   │   ├── lsdtt_chi_data_maps_cpu.hpp/.cpp                  — chi data-map output (per-node points, basin outlines, polylines)
 │   │   ├── lsdtt_chi_ksn_inversion_cpu.hpp/.cpp              — spatial k_sn/u* inversion with m/n model selection *(requires Eigen3)*
+│   │   ├── lsdtt_chi_step_changes_cpu.hpp/.cpp               — step changes (waterfalls, dams, gorge reaches) on the branches of a fitted chi network
 │   │   ├── lsdtt_chi_knickpoints_cpu.hpp/.cpp                — tributaries and knickpoints of a fitted chi network
 │   │   ├── lsdtt_channel_gradient_cpu.hpp/.cpp               — along-channel gradient: windowed least-squares slope along the D8 path
 │   │   ├── lsdtt_channel_point_attributes_cpu.hpp/.cpp       — field points snapped to the nearest channel cell, with area, distance, elevation, slope
@@ -310,6 +320,19 @@ lsdtt3/
 │   │   ├── lsdtt_least_cost_path.hpp/.cpp                    — least-cost path computation
 │   │   ├── lsdtt_cosmo_raster_cpu.hpp/.cpp                   — raster CRN: production, SS/step-change concentration, flow accumulation
 │   │   ├── lsdtt_cosmo_site_cpu.hpp/.cpp                     — single-site CRN calculations
+│   │   ├── lsdtt_cosmo_storage_detectability_cpu.hpp/.cpp    — storage-tracer Stage 0 detectability
+│   │   ├── lsdtt_cosmo_storage_stratigraphy_cpu.hpp/.cpp     — storage-tracer exact deposit stack
+│   │   ├── lsdtt_cosmo_storage_network_cpu.hpp/.cpp          — storage-tracer annual network routing engine (steps links, or pixels for per-pixel models)
+│   │   ├── lsdtt_cosmo_storage_reach_capacity_cpu.hpp/.cpp   — storage-tracer reach-capacity valley fills (Gumbel floods)
+│   │   ├── lsdtt_cosmo_storage_active_layer_cpu.hpp/.cpp     — storage-tracer active layer (reference run; per reach or per pixel)
+│   │   ├── lsdtt_cosmo_storage_scenario_cpu.hpp/.cpp         — storage-tracer three runs, signals, sample inversion, profiles
+│   │   ├── lsdtt_cosmo_storage_well_mixed_cpu.hpp/.cpp       — storage-tracer well_mixed model (Yanites bucket, Lauer & Willenbring)
+│   │   ├── lsdtt_cosmo_storage_hollow_cpu.hpp/.cpp           — storage-tracer hollows: one per first-order channel head, prescribed or steep-patch capacity
+│   │   ├── lsdtt_cosmo_storage_benda_dunne_cpu.hpp/.cpp      — storage-tracer oregon_coast_range supply: Benda & Dunne (1997a) hollows, fire, storms, debris flows
+│   │   ├── lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp/.cpp — storage-tracer hollow_network: 1997a supply timing the erosion budget on 1 km² cells + 1997b segment routing
+│   │   ├── lsdtt_cosmo_storage_event_fill_cpu.hpp/.cpp      — storage-tracer event_fill (hybrid, labelled): valley-floor strips filled by debris flows and landslides, slot incision and riser retreat
+│   │   ├── lsdtt_cosmo_storage_grain_history_cpu.hpp/.cpp   — storage-tracer grain_history: single-grain Be-10/Al-26 burial histories (SedRes mode of Ben-Israel et al. 2022; Torres et al. 2017 tempered-Pareto durations, hybrid)
+│   │   ├── lsdtt_cosmo_storage_attribution_cpu.hpp/.cpp     — storage-tracer attribution: per-process ensemble fractions inside the detection ellipse, posteriors with user priors, detectable fractions, observation grids (apparent-rate and two-isotope views)
 │   │   ├── lsdtt_crn_parameters.hpp/.cpp                     — Stone 2000 scaling, muon schemes, ERA40/palaeomagnetic correction
 │   │   ├── lsdtt_crn_column.hpp/.cpp                         — 1-D transient CRN column simulation
 │   │   ├── lsdtt_crn_particle.hpp                            — header-only: SS and transient nuclide concentration particle
@@ -328,9 +351,20 @@ lsdtt3/
 │   │   ├── lsdtt_critical_slope_cpu.hpp/.cpp                 — critical slope calculations
 │   │   ├── lsdtt_paired_flowpaths_cpu.hpp/.cpp               — paired flowpath analysis
 │   │   ├── lsdtt_hilltop_flow_routing_cpu.hpp/.cpp           — hilltop flow routing and spacing
+│   │   ├── lsdtt_hillslope_channel_tagging_cpu.hpp/.cpp      — D8 channel link, ridges, relative height, tags, channel attribute join
+│   │   ├── lsdtt_slope_area_cpu.hpp/.cpp                     — D8 flow-path gradient and slope-area routines
+│   │   ├── lsdtt_slope_stability_sinmap_cpu.hpp/.cpp         — SINMAP-style stability index
+│   │   ├── lsdtt_slope_stability_rupture_cpu.hpp/.cpp        — planar rupture surfaces after scaLr
+│   │   ├── lsdtt_slope_stability_catalogue_cpu.hpp/.cpp      — landslide catalogues from rupture surfaces
+│   │   ├── lsdtt_slope_stability_dem_change_cpu.hpp/.cpp     — potential landslides from a DEM of difference: uncertainty, exclusions, channel mask, scaling fits, inventory match
+│   │   ├── lsdtt_slope_stability_scar_drape_cpu.hpp/.cpp     — scar volumes from a draped cloth or rim-fitted surface; validation and uncertainty
+│   │   ├── lsdtt_slope_stability_hazard_area_cpu.hpp/.cpp    — coseismic hazard area (SHALRUN-EQ) on the MFD graph
+│   │   ├── lsdtt_slope_stability_slip_surface_cpu.hpp/.cpp   — 2-D slip surfaces by the method of slices
+│   │   ├── lsdtt_slope_stability_columns_cpu.hpp/.cpp        — 3-D ellipsoids by the method of columns
+│   │   ├── lsdtt_groundwater_dupuit_cpu.hpp/.cpp             — Dupuit - Boussinesq groundwater with seepage
 │   │   ├── lsdtt_quartz_fertility_cpu.hpp/.cpp               — quartz fertility calculations for nuclides
 │   │   ├── lsdtt_raster_synthetic_surfaces_cpu.hpp/.cpp      — test surface generators including mountain range geometries
-│   │   ├── lsdtt_synthetic_network_cpu.hpp/.cpp              — OCN simulated-annealing network generator (masks + multi-outlet; tunable Tokunaga exponents)
+│   │   ├── lsdtt_synthetic_network_cpu.hpp/.cpp              — OCN simulated-annealing network generator (masks + multi-outlet; length-weighted energy; writes its graph as ArcMap D8)
 │   │   └── lsdtt_synthetic_domain_cpu.hpp/.cpp               — island domain masks (EFD, red-noise, polygon import) for the OCN generator
 │   ├── gpu/
 │   │   └── lsdtt_surface_gpu.hpp/.cu        — selective-dispatch GPU surface-fitting kernels (LSDTT_GPU_KERNELS)
@@ -344,10 +378,13 @@ lsdtt3/
 │       ├── lsdtt_image_filters.hpp/.cpp     — 8-bit/float image primitives: box mean, Gaussian, Sobel, Otsu, Canny, probabilistic Hough, line drawing
 │       ├── lsdtt_binary_array2d_tracing.hpp/.cpp — binary array tracing utilities
 │       ├── lsdtt_distributions.hpp/.cpp     — parametric distribution fitting: normal, exponential, Weibull, Pareto (MLE + KS)
+│       ├── lsdtt_scaling_fit.hpp/.cpp       — power-law scaling y = alpha x^gamma by OLS and RMA, bootstrap intervals
+│       ├── lsdtt_sensitivity.hpp/.cpp       — global sensitivity designs and estimators: Morris trajectories (mu, mu*, sigma), Saltelli A/B/AB_i design, S1 and Jansen ST with bootstrap intervals; the model is never called
 │       ├── lsdtt_statistics.hpp/.cpp        — descriptive statistics (median, MAD, stddev, etc.)
 │       ├── lsdtt_histogram.hpp/.cpp         — histogram, PDF, CDF
 │       ├── lsdtt_statistical_tests.hpp/.cpp — nonparametric tests, KS, circular statistics
 │       ├── lsdtt_splines.hpp/.cpp           — 1D spline interpolation
+│       ├── lsdtt_flux_limiters.hpp          — flux limiters for TVD advection (van Leer, minmod, MC, superbee)
 │       ├── lsdtt_regression.hpp/.cpp        — linear and polynomial regression helpers
 │       ├── lsdtt_natural_breaks.hpp/.cpp    — Jenks natural-break thresholds
 │       ├── lsdtt_threshold_selection.hpp/.cpp — thresholds from a distribution: fixed, qq_gaussian (Clubb 2017), cdf_divergence
@@ -394,20 +431,20 @@ the utility-layer numerical functions.
 modules by subsystem so you can find your way around; they are not maintained
 line-by-line against the build. To see exactly what is compiled, read
 `LSDTT3_CORE_SOURCES`, `LSDTT3_UTILS_SOURCES` and `LSDTT3_CPU_SOURCES` in
-`CMakeLists.txt`. At the time of writing (2026-11-02) that is 29 core, 11 utils and 157 CPU
+`CMakeLists.txt`. At the time of writing (2026-12-06) that is 35 core, 12 utils and 181 CPU
 translation units, plus `lsdtt_chi_ksn_inversion_cpu` when Eigen3 is found.
 
 
 **`lsdtt3_core` sources** (`src/core/`) — GDAL-facing I/O, metadata,
 parameter parsing, projection and vector plumbing:
 
-`lsdtt_backend_factory`, `lsdtt_coastal_mask`, `lsdtt_common_parameters`, `lsdtt_crs_suggest`, `lsdtt_csv_table`, `lsdtt_data_loader`, `lsdtt_dem_grouping`, `lsdtt_distributed_hydrology_forcing`, `lsdtt_gdal_init`, `lsdtt_http_fetch`, `lsdtt_macrostrat_fetch`, `lsdtt_oblique_frame`, `lsdtt_octopus_fetch`, `lsdtt_outlet_bounds_discovery`, `lsdtt_outlet_clusters`, `lsdtt_param_parser`, `lsdtt_pixel_type`, `lsdtt_point_input`, `lsdtt_raster_base`, `lsdtt_raster_fetch`, `lsdtt_raster_meta`, `lsdtt_raster_reproject`, `lsdtt_raster_warp`, `lsdtt_rotation_frame_file`, `lsdtt_run_record`, `lsdtt_secret`, `lsdtt_stat_csv`, `lsdtt_true_north`, `lsdtt_vector_utils`
+`lsdtt_backend_factory`, `lsdtt_channel_attribute_input`, `lsdtt_channel_network_ingest`, `lsdtt_coastal_mask`, `lsdtt_common_parameters`, `lsdtt_crs_suggest`, `lsdtt_csv_table`, `lsdtt_data_loader`, `lsdtt_dem_grouping`, `lsdtt_distributed_hydrology_forcing`, `lsdtt_gdal_init`, `lsdtt_http_fetch`, `lsdtt_macrostrat_fetch`, `lsdtt_oblique_frame`, `lsdtt_octopus_fetch`, `lsdtt_outlet_bounds_discovery`, `lsdtt_outlet_clusters`, `lsdtt_param_parser`, `lsdtt_pixel_type`, `lsdtt_point_attribute_output`, `lsdtt_point_input`, `lsdtt_proj_grid_check`, `lsdtt_raster_base`, `lsdtt_raster_fetch`, `lsdtt_raster_meta`, `lsdtt_raster_reproject`, `lsdtt_raster_warp`, `lsdtt_rotation_frame_file`, `lsdtt_river_line_fetch`, `lsdtt_run_record`, `lsdtt_secret`, `lsdtt_stat_csv`, `lsdtt_true_north`, `lsdtt_vector_utils`, `lsdtt_vertical_datum`
 
 
 **`lsdtt3_utils` sources** (`src/utils/`) — backend-neutral numerics with no
 raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 
-`lsdtt_binary_array2d_tracing`, `lsdtt_distributions`, `lsdtt_histogram`, `lsdtt_image_filters`, `lsdtt_natural_breaks`, `lsdtt_regression`, `lsdtt_signal1d`, `lsdtt_splines`, `lsdtt_statistical_tests`, `lsdtt_statistics`, `lsdtt_threshold_selection`
+`lsdtt_binary_array2d_tracing`, `lsdtt_distributions`, `lsdtt_scaling_fit`, `lsdtt_histogram`, `lsdtt_image_filters`, `lsdtt_natural_breaks`, `lsdtt_regression`, `lsdtt_sensitivity`, `lsdtt_signal1d`, `lsdtt_splines`, `lsdtt_statistical_tests`, `lsdtt_statistics`, `lsdtt_threshold_selection`
 
 
 **`lsdtt3_cpu` sources** (`src/cpu/`), by subsystem:
@@ -419,19 +456,19 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Surface metrics and texture*: `lsdtt_raster_surface_metrics_cpu`, `lsdtt_raster_surface_fitting_cpu`, `lsdtt_surface_texture_cpu`, `lsdtt_raster_spectral_cpu`, `lsdtt_critical_slope_cpu`, `lsdtt_slope_break_finder_cpu`
 
 
-*Flow routing and preprocessing*: `lsdtt_flow_base`, `lsdtt_flowinfo_cpu`, `lsdtt_flowgraph_cpu`, `lsdtt_raster_flow_preprocessing_cpu`, `lsdtt_raster_breach_least_cost_cpu`, `lsdtt_raster_flat_resolution_cpu`, `lsdtt_fill_flat_resolution_reporting_cpu`, `lsdtt_flow_snapping_cpu`, `lsdtt_depression_hierarchy_cpu`, `lsdtt_fill_spill_merge_cpu`, `lsdtt_internal_drainage_cpu`, `lsdtt_burn_streams_cpu`, `lsdtt_burn_vectormap_cpu`, `lsdtt_paired_flowpaths_cpu`, `lsdtt_least_cost_path`, `lsdtt_connectivity_cpu`, `lsdtt_wetness_index_cpu`
+*Flow routing and preprocessing*: `lsdtt_burn_corridor_cpu`, `lsdtt_river_line_prepare_cpu`, `lsdtt_sea_mask_cpu`, `lsdtt_flow_base`, `lsdtt_flowinfo_cpu`, `lsdtt_flowgraph_cpu`, `lsdtt_raster_flow_preprocessing_cpu`, `lsdtt_raster_breach_least_cost_cpu`, `lsdtt_raster_flat_resolution_cpu`, `lsdtt_fill_flat_resolution_reporting_cpu`, `lsdtt_flow_snapping_cpu`, `lsdtt_depression_hierarchy_cpu`, `lsdtt_fill_spill_merge_cpu`, `lsdtt_internal_drainage_cpu`, `lsdtt_burn_streams_cpu`, `lsdtt_burn_vectormap_cpu`, `lsdtt_paired_flowpaths_cpu`, `lsdtt_least_cost_path`, `lsdtt_connectivity_cpu`, `lsdtt_wetness_index_cpu`
 
 
-*Channel networks and chi*: `lsdtt_junction_network_base`, `lsdtt_junction_network_cpu`, `lsdtt_channel_network_analysis_cpu`, `lsdtt_channel_network_grouping_cpu`, `lsdtt_channel_bearing_statistics_cpu`, `lsdtt_channel_extent_cpu`, `lsdtt_channel_scope_cpu`, `lsdtt_channel_sources_wiener_cpu`, `lsdtt_chi_extraction_cpu`, `lsdtt_chi_network_analysis_cpu`, `lsdtt_chi_disorder_cpu`, `lsdtt_chi_data_maps_cpu`, `lsdtt_strahler_tokunaga_analysis_cpu`, `lsdtt_vector_to_junction_network`, `lsdtt_streamlines_cpu`, `lsdtt_perimeter_sources_cpu`
+*Channel networks and chi*: `lsdtt_junction_network_base`, `lsdtt_junction_network_cpu`, `lsdtt_channel_gradient_cpu`, `lsdtt_channel_point_attributes_cpu`, `lsdtt_chi_knickpoints_cpu`, `lsdtt_chi_step_changes_cpu`, `lsdtt_slope_area_cpu`, `lsdtt_channel_network_analysis_cpu`, `lsdtt_channel_network_grouping_cpu`, `lsdtt_channel_bearing_statistics_cpu`, `lsdtt_channel_extent_cpu`, `lsdtt_channel_scope_cpu`, `lsdtt_channel_sources_wiener_cpu`, `lsdtt_chi_extraction_cpu`, `lsdtt_chi_network_analysis_cpu`, `lsdtt_chi_disorder_cpu`, `lsdtt_chi_data_maps_cpu`, `lsdtt_strahler_tokunaga_analysis_cpu`, `lsdtt_vector_to_junction_network`, `lsdtt_streamlines_cpu`, `lsdtt_perimeter_sources_cpu`
 
 
 *Basins*: `lsdtt_basin_cpu`, `lsdtt_basin_outline_cpu`, `lsdtt_basin_outline_metrics_cpu`, `lsdtt_basin_stats_cpu`, `lsdtt_junction_basin_cpu`, `lsdtt_junction_basin_manager_cpu`, `lsdtt_zero_order_basin_manager_cpu`, `lsdtt_side_tributary_basins_cpu`, `lsdtt_outlet_basin_verification_cpu`, `lsdtt_outlet_resolution_cpu`
 
 
-*Hillslopes and divides*: `lsdtt_hillslope_transport_cpu`, `lsdtt_hillslope_steady_state_cpu`, `lsdtt_hillslope_implicit_cpu`, `lsdtt_hillslope_newton_cpu`, `lsdtt_hillslope_cellular_cpu`, `lsdtt_hillslope_peclet_cpu`, `lsdtt_hillslope_length_search_cpu`, `lsdtt_hillslope_particle_io`, `lsdtt_hilltop_flow_routing_cpu`, `lsdtt_ridgeline_cpu`, `lsdtt_divide_diagnostics_cpu`, `lsdtt_divide_migration_cpu`, `lsdtt_perron_qimp_cpu`, `lsdtt_ren_modular_implicit_cpu`
+*Hillslopes and divides*: `lsdtt_hillslope_transport_cpu`, `lsdtt_hillslope_steady_state_cpu`, `lsdtt_hillslope_implicit_cpu`, `lsdtt_hillslope_newton_cpu`, `lsdtt_hillslope_explicit_fv_cpu`, `lsdtt_hillslope_explicit_fv_kernel_cpu`, `lsdtt_hillslope_peclet_cpu`, `lsdtt_hillslope_length_search_cpu`, `lsdtt_hillslope_particle_io`, `lsdtt_hilltop_flow_routing_cpu`, `lsdtt_hillslope_channel_tagging_cpu`, `lsdtt_ridgeline_cpu`, `lsdtt_divide_diagnostics_cpu`, `lsdtt_divide_migration_cpu`, `lsdtt_perron_qimp_cpu`, `lsdtt_ren_modular_implicit_cpu`
 
 
-*Landscape evolution*: `lsdtt_lem_cpu`, `lsdtt_lem_parameter_rasters_cpu`, `lsdtt_lem_input_grid_cpu`, `lsdtt_lithology_map_cpu`, `lsdtt_lem_timestep_cpu`, `lsdtt_stream_power_cpu`, `lsdtt_steady_state_cpu`, `lsdtt_sediment_transport_cpu`, `lsdtt_landscape_equilibration_cpu`, `lsdtt_landscape_drape_cpu`, `lsdtt_step_change_cpu`, `lsdtt_landcover_scenario_cpu`
+*Landscape evolution*: `lsdtt_lem_cpu`, `lsdtt_lem_parameter_rasters_cpu`, `lsdtt_lem_input_grid_cpu`, `lsdtt_lithology_map_cpu`, `lsdtt_lem_timestep_cpu`, `lsdtt_stream_power_cpu`, `lsdtt_stream_power_tvd_cpu`, `lsdtt_steady_state_cpu`, `lsdtt_sediment_transport_cpu`, `lsdtt_landscape_equilibration_cpu`, `lsdtt_landscape_drape_cpu`, `lsdtt_step_change_cpu`, `lsdtt_landcover_scenario_cpu`
 
 
 *Hydrology and hydraulics*: `lsdtt_topmodel_cpu`, `lsdtt_topmodel_dynamic_cpu`, `lsdtt_hydro_routing_cpu`, `lsdtt_hydro_velocity_field_cpu`, `lsdtt_hydro_roughness_cpu`, `lsdtt_hydraulic_graph_cpu`, `lsdtt_infiltration_excess_cpu`, `lsdtt_canopy_interception_cpu`, `lsdtt_giuh_cpu`, `lsdtt_graphflood_optimised_cpu`, `lsdtt_sti_cpu`, `lsdtt_manning_hydraulics_cpu`, `lsdtt_subbasin_partition_cpu`, `lsdtt_hype_parameters`, `lsdtt_hype_column_cpu`, `lsdtt_hype_routing_cpu`, `lsdtt_hype_raster_setup_cpu`, `lsdtt_hype_model_cpu`
@@ -440,10 +477,13 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Lithology and erodibility*: `lsdtt_lithology_channel_stats_cpu`, `lsdtt_lithology_relative_erodibility_cpu`, `lsdtt_erodibility_calibration_cpu` (the lithology-map reader, `lsdtt_lithology_map_cpu`, is listed under landscape evolution)
 
 
-*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
+*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_cosmo_storage_stratigraphy_cpu`, `lsdtt_cosmo_storage_network_cpu`, `lsdtt_cosmo_storage_reach_capacity_cpu`, `lsdtt_cosmo_storage_active_layer_cpu`, `lsdtt_cosmo_storage_scenario_cpu`, `lsdtt_cosmo_storage_well_mixed_cpu`, `lsdtt_cosmo_storage_hollow_cpu`, `lsdtt_cosmo_storage_benda_dunne_cpu`, `lsdtt_cosmo_storage_benda_dunne_routing_cpu`, `lsdtt_cosmo_storage_event_fill_cpu`, `lsdtt_cosmo_storage_grain_history_cpu`, `lsdtt_cosmo_storage_attribution_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
 
 
 *Landslides*: `lsdtt_landslide_crn_cpu`, `lsdtt_landslide_event_cpu`, `lsdtt_landslide_placement_cpu`, `lsdtt_landslide_size_cpu`
+
+
+*Slope stability*: `lsdtt_slope_stability_dem_change_cpu`, `lsdtt_slope_stability_scar_drape_cpu`, `lsdtt_slope_stability_hazard_area_cpu`, `lsdtt_slope_stability_sinmap_cpu`, `lsdtt_slope_stability_rupture_cpu`, `lsdtt_slope_stability_catalogue_cpu`, `lsdtt_slope_stability_slip_surface_cpu`, `lsdtt_slope_stability_columns_cpu`, `lsdtt_groundwater_dupuit_cpu`
 
 
 *Valleys, floodplains and terraces*: `lsdtt_valley_centreline_cpu`, `lsdtt_valley_cross_sections_cpu`, `lsdtt_valley_spacing_cpu`, `lsdtt_cross_sections_cpu`, `lsdtt_terrace_edge_tracer_cpu`, `lsdtt_flat_surface_finder`, `lsdtt_flat_surface_plane_analysis`, `lsdtt_flat_surface_channel_classify_cpu`, `lsdtt_water_area_centreline_cpu`, `lsdtt_swath_cpu`, `lsdtt_proximity_cpu`, `lsdtt_floodplain_thresholds_cpu`, `lsdtt_surface_training_cpu`, `lsdtt_surface_level_clustering_cpu`, `lsdtt_surface_method_comparison_cpu`, `lsdtt_valley_width_network_cpu`, `lsdtt_valley_relative_elevation_cpu`, `lsdtt_valley_terrace_profile_cpu`
@@ -610,7 +650,8 @@ real hardware. There is no `lsdtt_raster_gpu`; `lsdtt_backend_factory.cpp`
 includes such a header under `#ifdef LSDTT_GPU_ENABLED`, a macro CMake never
 defines. See [`gpu_compute.md`](gpu_compute.md) for what is actually built.
 
-**`src/utils/`** — header-only utilities with no backend dependency.
+**`src/utils/`** — backend-neutral numerics with no raster or GDAL dependency:
+the `lsdtt3_utils` static library plus header-only helpers.
 
 **Abstract interface pattern:**
 ```
@@ -834,6 +875,42 @@ resolve a datum differently and return coordinates that are plausible and wrong.
 `-v` therefore reports the GDAL and PROJ versions and which data directories are
 in force; that is the first thing to ask for in a projection bug report.
 
+**Grid check.** `src/core/lsdtt_proj_grid_check` is the one place that calls
+the PROJ C API directly (GDAL cannot say which grids an operation needs). The
+raster reprojection and warp paths and the vector reprojection paths call
+`warn_if_proj_grids_missing`, which asks PROJ for the operations over the
+data's area with grid availability ignored and warns, once per CRS pair, when
+the most accurate one needs a grid that is not installed. Built only when
+`proj.h` and libproj are found (release wheels require them); `-v` reports
+`proj grids: N of 4 default; grid check on|off`. `lsdtt_vertical_datum`
+names the missing geoid grids (`missing_vertical_datum_grids`) and
+`lsdtt-raster-calculator` checks them before reading any raster.
+
+**PROJ grids in packages.** Every release package and wheel carries proj.db,
+the support files and the default grid set only (`default_proj_grids()`, about
+6 MB: OSTN15, EGM96, NADCON and NADCON5 CONUS). Homebrew's PROJ installs the
+whole PROJ-data collection (about 760 MB), which made the v0.11.0 macOS
+packages and wheels 815 MB; the macOS packager deletes every grid and the
+wheel's CMake excludes them, then all four builds fetch the default set with
+`tools/fetch_proj_grids.py --dir <share/proj> fetch --defaults` (checksums
+verified). That script is also the user's way to add a grid; it finds the
+release package or wheel `share/proj` itself. Its list must match the C++ one
+(`unit_proj_grid_lists`). The macOS packager and `check_installed_wheel.py`
+fail if `share/proj` exceeds 50 MB.
+
+**Packaging rule.** Every release package and wheel must ship `share/proj`
+and `share/gdal` as real directories, not symlinks. Homebrew's `share/proj` is
+a symlink into the Cellar; copied as a link, it left the v0.10.0 macOS packages
+and wheel without `proj.db`, and CI did not notice because the runners' own
+Homebrew PROJ was found instead. `tools/package_macos_backend.sh` and
+`tools/package_linux_backend.sh` copy the resolved directory and refuse a
+staged `share/proj` without a real `proj.db`; the macOS script also refuses any
+symlink in the bundle that dangles, is absolute or leaves the bundle.
+`python_bindings/CMakeLists.txt` installs the data from the resolved paths, and
+`python_bindings/tools/check_installed_wheel.py` (cibuildwheel's test command)
+fails if the installed wheel has no `proj.db` of its own or a tool's `-v` does
+not report `proj data: bundled:`.
+
 `set_bundled_data_root()` overrides the probe root before first init, for hosts
 where `executable_path()` is not the right anchor — the Python extension module
 being the case that needs it.
@@ -899,11 +976,12 @@ Current CLI programs are:
   Synthetic raster generation and testing utilities.
 
 - **`lsdtt-synthetic-networks.cpp`**  
-  Generates synthetic Optimal Channel Networks (OCNs) with tunable branching
-  statistics (tunable Tokunaga exponents) via simulated-annealing edge flips that
-  minimise `E = Σ Aᵢ^gamma` (Metropolis acceptance `exp(-ΔE/T)`; the cooling
-  schedule sweeps from random/Shreve-like at high T to strongly aggregated as
-  T→0). Engine: `lsdtt_synthetic_network_cpu`. Elevations use the **chi-based
+  Generates synthetic Optimal Channel Networks (OCNs) via simulated-annealing
+  edge flips that minimise `E = Σ Aᵢ^gamma Lᵢ` (length-weighted by default;
+  `energy_length_weighted: false` drops `Lᵢ`, as OCNet does; Metropolis
+  acceptance `exp(-ΔE/T)`). The effect of gamma on branching and of the seed is
+  measured in `docs/design_and_algorithms/synthetic_networks.md`
+  (`tests/scripts/run_ocn_gamma_sweep.py`). Engine: `lsdtt_synthetic_network_cpu`. Elevations use the **chi-based
   fluvial steady state** via the *same* shared core
   (`compute_fluvial_steady_state_on_tree`) as lsdtt-lem's steady-state solver, so
   an OCN and a LEM steady state on the same graph give the same surface; relief
@@ -921,8 +999,10 @@ Current CLI programs are:
   below: centred on "Watopia"/Teanu Island, UTM zone 58S), with sea pixels as
   nodata. Outputs a synthetic DEM, the OCN drainage-area raster, and a summary
   CSV that includes the **D8 round-trip fidelity** (fraction of interior pixels whose D8 receiver equals the OCN
-  receiver — ~1 for relaxed low-T networks, lower for random high-T networks, an
-  inherent OCN self-consistency property).
+  receiver; below 1 at every temperature, 0.56–0.88 on 512 × 512 networks at
+  T = 0) and, with `write_arcmap_d8_flowdirection_raster`, the OCN's own
+  receivers as an ArcMap D8 raster for `lsdtt-channel-network-analysis`
+  (`arcmap_d8_flowdirection_fname`).
 
 - **`lsdtt-surface-metrics.cpp`**  
   Surface-analysis workflow that does not require flow routing: hillshade,
@@ -1170,6 +1250,43 @@ Current CLI programs are:
   concentration in landslide samples accounting for burial, incomplete exhumation, 
   and depth-integrated production. Supports ensemble models for undated samples.
 
+- **`lsdtt-cosmo-storage.cpp`** *(experimental status; in the wheel and the
+  `core` release profile since 2026-12-10)*  
+  Cosmogenic nuclides in sand stored in valley deposits. Five modes.
+  `detectability`: idealised single-site storage, step-change and landslide
+  histories, reported as concentrations, C-14/Be-10 and Al-26/Be-10 ratios,
+  apparent erosion rates and detectability flags
+  (`lsdtt_cosmo_storage_detectability_cpu`). `network`: reads the per-pixel
+  concentration and quartz-weight rasters `lsdtt-cosmo-prediction` writes,
+  routes them on the same DEM with the same routing options, and runs the
+  instantaneous, active-bed reference and full (optional hollows at every
+  first-order channel head + active bed + `reach_capacity`, `well_mixed`,
+  `event_fill` (a hybrid valley-floor store, `lsdtt_cosmo_storage_event_fill_cpu`)
+  or no channel storage; `hollow_network` replaces the active bed and channel
+  storage of the full run) runs; writes per-run concentration, storage/transit signal
+  and stored-fraction rasters, a trunk profile, sample inversions, a summary,
+  and with hollows a per-hollow CSV and patch raster
+  (`lsdtt_cosmo_storage_network_cpu`, `_reach_capacity_cpu`,
+  `_active_layer_cpu`, `_well_mixed_cpu`, `_hollow_cpu`, `_scenario_cpu`). Its instantaneous
+  rasters equal `lsdtt-cosmo-prediction`'s `_crn_acc` rasters bit for bit
+  (`unit_cosmo_storage_coupling`). With `single_sample_mixing_lengths_metres`
+  it also writes single-sample values (the flux mean over the last L / v
+  years) at the outlet and sample points. `grain_history` (no DEM): Be-10 /
+  Al-26 histories of single grains through burial episodes, either matched to
+  samples (SedRes) or run forward (`lsdtt_cosmo_storage_grain_history_cpu`).
+  `ensemble`: network mode run repeatedly in the same process with parameter
+  overrides (`run_network` returns its sample results and emergent run-level
+  quantities in a struct and can skip every file write; the plain network mode
+  is unchanged): designs `seeds`, `morris`, `sobol` (from `lsdtt_sensitivity`,
+  one model seed per design, repeated per seed) and `list` (one parameter set
+  per CSV row); writes one row per run and sample point (concentrations, R,
+  apparent rates, storage signals, apparent-rate coordinates, stored fraction,
+  turnover M0/Q0), the design, and the Morris and Sobol tables. `attribution`:
+  reads those rows, one file per process, and writes observation-grid
+  posteriors, detectable fractions and members in the apparent-rate and
+  two-isotope views (`lsdtt_cosmo_storage_attribution_cpu`). Tested end to end
+  on the coupling fixture by `unit_cosmo_storage_ensemble_cli`.
+
 - **`lsdtt-basin-surface-metrics.cpp`**  
   Per-basin surface metrics extraction. Computes hillshade, relief, roughness, 
   curvature, and texture metrics for each basin in a network, writing per-basin 
@@ -1250,8 +1367,14 @@ Current CLI programs are:
   ridges) in raster or vector form, including bearing analysis and sinuosity.
 
 - **`lsdtt-raster-calculator.cpp`**  
-  Map algebra calculator. Element-wise operations on rasters: addition, subtraction, 
-  multiplication, division, powers, and other mathematical functions.
+  Two-raster algebra (sum, product, ratio, difference, absolute difference,
+  overlap masks), mainly for DEMs of difference. The second raster is warped once
+  from its native grid onto the first (`warp_raster_to_grid_in_memory` with
+  `force_float32` and `invalidate_incomplete_kernels`). `reproject_to_metric_grid`
+  puts geographic DEMs on a shared UTM grid. Vertical units and the EGM96/EGM2008
+  geoids are reconciled (`lsdtt_vertical_datum`). Nuth and Kaab coregistration
+  (`lsdtt_raster_coregistration_cpu`) can use a stable-terrain mask, and its shift
+  is applied by warping the source again, so the second DEM is interpolated once.
 
 - **`lsdtt-fetch-raster.cpp`**  
   **A WGS84 box (or a bounds file, or outlet points) to an analysis-ready DEM.**
@@ -1349,6 +1472,24 @@ Current CLI programs are:
   which side it sits on. That side partitions a divide's hilltops into the two
   opposing hillslopes, so E\*/R\* can be compared across a divide rather than
   only pooled.
+
+- **`lsdtt-hillslope-channel-tagging.cpp`**  
+  Transposes channel information onto hillslope pixels. Every hillslope pixel is
+  linked to the first channel pixel on its D8 path, whichever ridge method is
+  used. Reports HAND, ridge relief and relative height (`farthest`, `highest` or
+  `aspect_ray`), and tags hillslopes with chi, k_sn or attributes imported from a
+  CSV or vector file. See "Hillslope-channel tagging" below.
+
+- **`lsdtt-slope-stability.cpp`**  
+  Maps where slopes are prone to failure, as maps and statistics rather than
+  individual landslides: a SINMAP-style stability index, planar rupture surfaces
+  after scaLr with a probability of failure, landslide catalogues, 2-D slip
+  surfaces, 3-D ellipsoids, a Dupuit - Boussinesq water table, candidate
+  landslides from a DEM of difference with their uncertainty, exclusions,
+  patch polygons and scaling fits, scar volumes of a mapped landslide
+  inventory (draped cloth or rim-fitted surface, with validation against a
+  pre-event DEM and Monte Carlo uncertainty), and the match of the inventory
+  to the detected patches. See "Slope stability" below.
 
 - **`lsdtt-outlet-matching.cpp`**  
   Matches reference-DEM outlets to target-DEM cells by comparing reference and
@@ -1647,14 +1788,14 @@ After adoption, renaming that parameter is a one-line change in one file, not a
 twenty-CLI edit. This is why parameter renames are low-risk:
 the shared layer makes them self-enforcing.
 
-**Declaration families** (`declare_*` in `lsdtt_common_parameters.hpp`, 2026-11-02):
+**Declaration families** (`declare_*` in `lsdtt_common_parameters.hpp`, 2026-11-23):
 
 | Concept | Functions |
 |---|---|
 | Routing, fill and channels | `declare_routing_core_parameters`, `declare_raster_is_filled_parameter`, `declare_fill_before_routing_parameter`, `declare_fill_min_slope_parameter`, `declare_fill_flat_resolution_parameter`, `declare_channel_initiation_parameters` |
-| DEM preparation | `declare_interior_nodata_parameters` (`interior_nodata_method`: `sink` or `fill`, in preprocessing and the analysis CLIs) |
+| DEM preparation | `declare_breach_before_fill_parameters` (`breach_before_fill`, `breach_algorithm_choice`, `breach_lc_*`; used by slope stability and hillslope-channel tagging; `lsdtt-slope-area` and `lsdtt-raster-preprocessing` still declare their own), `declare_interior_nodata_parameters` (`interior_nodata_method`: `sink` or `fill`, in preprocessing and the analysis CLIs) |
 | Outputs | `declare_raster_output_format_parameter`, `declare_vector_output_format_parameter`, `declare_spatial_index_parameter`, `declare_true_north_bearing_parameters` (`bearings_relative_to_true_north`; `lsdtt_true_north`) |
-| Basins and regions | `declare_basin_outlet_parameters`, `declare_channel_region_parameters` |
+| Basins and regions | `declare_basin_outlet_parameters`, `declare_basin_outlet_snap_csv_parameter`, `declare_sample_basin_parameters`, `declare_sample_basin_snap_parameters`, `declare_sample_basin_keep_incomplete_parameter`, `declare_sample_points_input_parameters`, `declare_channel_region_parameters` |
 | Fetching | `declare_fetch_bbox_parameters`, `declare_fetch_bounds_file_parameters`, `declare_fetch_request_limit_parameters`, `declare_http_request_parameters`, `declare_linear_feature_fetch_parameters`, `declare_linear_feature_rotation_parameters`, `declare_rotate_back_parameters` |
 | Lithology and erodibility | `declare_lithology_map_parameters`, `declare_write_lithology_code_raster_parameter`, `declare_lithology_ksn_summary_parameters`, `declare_lithology_network_summary_parameters`, `declare_lithology_bootstrap_parameters`, `declare_erosion_rate_input_parameters`, `declare_erodibility_calibration_parameters`, `declare_stream_power_n_values_parameter` |
 | Fluvial surfaces and valleys | `declare_relief_window_parameter`, `declare_max_relief_parameter`, `declare_relief_threshold_algorithm_parameter`, `declare_max_admission_gradient_parameter`, `declare_max_floodplain_hand_parameter`, `declare_max_floodplain_gradient_parameter`, `declare_floodplain_threshold_algorithm_parameter`, `declare_qq_threshold_parameters`, `declare_ladder_selection_parameters`, `declare_surface_fitting_parameters`, `declare_relative_elevation_parameters`, `declare_valley_mask_morphology_parameters` |
@@ -3036,14 +3177,19 @@ links sharing the same Strahler order. It differs from a compact link.
 
 **Pipeline:**
 1. `build_strahler_channel_network(flow, network, elevation)` — aggregates compact links, computes longitudinal metrics
-2. `assign_tokunaga_receiver_channels(strahler_network)` — populates `receiver_channel_id`, `receiver_order`, `tokunaga_offset`
-3. `analyse_tokunaga_self_similarity(strahler_network)` → `lsdtt_tokunaga_self_similarity_test`
-   - pair counts → offset statistics → fit of T_k = a · c^(k−1)
+2. `assign_tokunaga_receiver_channels(strahler_network)` — populates `receiver_channel_id`, `receiver_order`, `tokunaga_offset`, and `side_tributary` (false for the order j − 1 channels that end at an order-j channel's upstream junction and so create it; a lower order entering there is a side tributary)
+3. `flag_strahler_channel_basin_completeness(strahler_network, flow)` — `basin_complete` is false when the basin of the channel's last own pixel touches an open edge or nodata (`is_influenced_by_invalid`)
+4. `analyse_tokunaga_self_similarity(strahler_network, lsdtt_tokunaga_options)` → `lsdtt_tokunaga_self_similarity_test`
+   - order counts N_j → (i, j) cells N_ij of side tributaries, zeros included → T_ij = N_ij / N_j → per offset k: mean_t (mean over j) and pooled_t (Σ N_ij / Σ N_j) → fits of T_k = a · c^(k−1): ols on log mean_t, and a Poisson GLM on the cells with log N_j as offset (`compute_poisson_log_linear_regression` in `src/utils/lsdtt_regression`)
+   - incomplete channels are left out unless `reject_incomplete_channels` is false
+   - Before 2026-12-05, T_k was the raw pair count divided by the number of order pairs, with creators counted as side tributaries; c came out below 1 on OCNs. The definitions are pinned by `unit_channel_tokunaga_*` (perfect Tokunaga trees and an independent recount on real networks).
 
 **Writers:**
 - `write_strahler_channels(...)` — Strahler-focused attribute schema (order, length, slope)
-- `write_tokunaga_channels(...)` — Tokunaga-focused attribute schema (donor order, receiver order, offset); same geometry
-- `write_tokunaga_summary_data(...)` — pair counts, offset statistics, and fit results to CSV
+- `write_tokunaga_channels(...)` / `write_tokunaga_channel_data(...)` — Tokunaga-focused attributes (donor order, receiver order, offset, side_tributary, basin_complete); same geometry
+- `write_tokunaga_summary_data(...)` — `_order_counts`, `_pair_counts`, `_offset_stats` and `_fit` CSVs
+
+**Imposed routing:** `src/cpu/lsdtt_arcmap_d8_cpu` ingests ArcMap D8 rasters (E=1 … NE=128, outlet 0): `lsdtt_d8_from_arcmap_d8_raster` converts them to lsdtt3's own D8 raster (0–7 clockwise from N, 255 outlet; bitwise what `get_d8_flow_direction_raster` gives), `make_flow_base_from_arcmap_d8` builds a flow object from the raster alone (no DEM), and `imposed_d8_directions_from_arcmap_raster` gives `lsdtt_flowinfo_options::imposed_d8_directions` for routing a DEM's cells. `lsdtt-channel-network-analysis` uses the last (`arcmap_d8_flowdirection_fname`). `lsdtt-synthetic-networks` writes its OCN graph in that format (`write_arcmap_d8_flowdirection_raster`), so Tokunaga statistics can be measured on the generator's own graph rather than on the DEM re-routed by steepest descent.
 
 ---
 
@@ -3394,6 +3540,8 @@ Does NOT perform DEM feature scoring, polygon conversion, or skeleton analysis �
 
 **`lsdtt_distributions.hpp/.cpp`** — parametric distribution fitting on valid flat samples (no nodata filtering). Supported families: `normal`, `exponential`, `weibull`, `pareto`. All use MLE. KS goodness-of-fit test computed for each. `max_divergence_x` marks where the empirical CDF departs most from the fitted CDF — useful as a threshold candidate for roughness distributions.
 
+**`lsdtt_scaling_fit.hpp/.cpp`** — `fit_power_law_scaling(x, y, n_bootstrap, seed)`: y = alpha x^gamma on log10 of the positive, finite pairs (others dropped and counted). Reports both OLS (attenuated by lambda with error in x) and reduced major axis (sign(r) sd(log y)/sd(log x); attenuated by sqrt(lambda)), their standard errors, r^2, and optional bootstrap 95 % percentile intervals of gamma and alpha. Fewer than 3 pairs or no spread gives `valid = false` with a message.
+
 **`lsdtt_linear_algebra.hpp`** — header-only lightweight linear algebra (no GDAL, no lsdtt3 headers):
 - `sym3x3_eigenvalues(M)` — analytical Cardano eigenvalues of a real symmetric 3×3 matrix
 - `sym2x2_eigen(a, b, c)` — eigenvalues + major-axis orientation of a symmetric 2×2 matrix (inertia-tensor / shape-orientation analysis)
@@ -3481,6 +3629,83 @@ struct lsdtt_cloth_drape_result {
 
 ---
 
+## Slope stability (`src/cpu/lsdtt_slope_stability_*`)
+
+`lsdtt-slope-stability` assembles independent components. Each is one routine
+in `src/cpu`, called by the CLI and, where bound, by the Python binding
+(`python_bindings/bindings/slope_stability.cpp`). Not yet bound: the scar drape,
+and the DoD exclusions, channel mask, mean-change filter, patch polygons,
+scaling fits and inventory match (the binding exposes
+`detect_dem_change_landslides` with the original options). The science, the choice between
+models and the validation are in
+[Slope stability](../design_and_algorithms/slope_stability.md).
+
+| Module | Role |
+|---|---|
+| `lsdtt_slope_stability_sinmap_cpu` | SINMAP-style stability index: infinite slope with steady wetness, parameters uncertain between bounds |
+| `lsdtt_slope_stability_rupture_cpu` | Planar rupture surfaces after scaLr along each D8 path, and their probability of failure |
+| `lsdtt_slope_stability_catalogue_cpu` | Landslide catalogues (statistics of potential landslides) and frequency - area fits |
+| `lsdtt_slope_stability_dem_change_cpu` | Candidate landslides in a DEM of difference: error model, detection, aggregation, patch uncertainty, simulated false detections; exclusion masks and the channel mask (D-infinity specific catchment on the carved and filled DEM); mean-change filter; volume - area, depth - area and frequency - volume fits (`fit_dem_change_scaling`); the error model alone (`estimate_dem_change_error_model`) and its noise generator (`simulate_dem_error_noise`); a mapped inventory matched to the patches through their cells (`match_inventory_to_dem_change`) |
+| `lsdtt_slope_stability_scar_drape_cpu` | Scar volumes of a mapped inventory: a membrane (projected SOR obstacle problem) or a least-squares plane or quadric through a band of rim cells, never below the ground; rim descriptors; validation against a reference DEM with a control drape; Monte Carlo DEM-error uncertainty and the spread over rim buffers |
+| `lsdtt_slope_stability_hazard_area_cpu` | Coseismic hazard area (SHALRUN-EQ): slope-threshold sources routed by MFD fractions, stopped on gentle cells |
+| `lsdtt_slope_stability_slip_surface_cpu` | 2-D slip surfaces by the method of slices: plane, circular, bilinear, structural |
+| `lsdtt_slope_stability_columns_cpu` | 3-D ellipsoids by the method of columns |
+| `lsdtt_groundwater_dupuit_cpu` | Dupuit - Boussinesq water table with seepage, for pore pressure |
+
+The CLI routes on a carved-then-filled surface. The rupture planes follow its D8
+paths but measure heights on the input DEM. The DEM-of-difference detection and
+the scar drape use the input DEM; only the DoD channel mask is found on the
+carved and filled copy.
+
+Shared pieces used here and elsewhere:
+- `lsdtt_scaling_fit` (`src/utils`): OLS and reduced-major-axis power-law fits
+  with bootstrap intervals, for volume - area and depth - area relations, from
+  the DoD patches, the drape and the reference volumes.
+- `fit_power_law_tail` (`lsdtt_distributions`): the frequency tails, discrete
+  for areas in cells and continuous for volumes.
+- `trace_labelled_polygons` (`lsdtt_raster_vectorise_cpu`): the overload taking
+  an `lsdtt_label_attributes` table writes one feature per 4-connected part of a
+  label, with its holes (4-connected background), and the table's fields; the
+  older overload is kept for the marsh polygons.
+- `rasterise_polygon_features_separately` (`lsdtt_vector_rasterise_cpu`): the
+  cells of each inventory polygon, overlaps kept, ids from a field.
+
+## Hillslope-channel tagging (`lsdtt_hillslope_channel_tagging_cpu`)
+
+One module holds the routines of `lsdtt-hillslope-channel-tagging`. The Python
+adapter is `python_bindings/bindings/hillslope_channel_tagging.cpp`. The method is
+in [Hillslope-channel tagging](../design_and_algorithms/hillslope_channel_tagging.md).
+
+| Function | Role |
+|---|---|
+| `compute_hillslope_relief` | D8 channel link, ridge, HAND, ridge relief, relative height, per-pixel status |
+| `build_hillslope_divide_edges` | Unfiltered divide edges between channel-link catchments |
+| `compute_hillslope_ray_aspect` | Downslope aspect relative to grid north for `aspect_ray` (polyfit or D-infinity) |
+| `tag_hillslopes_from_channel` | The one tag: a channel pixel's value copied through the D8 link, with counts |
+| `select_hillslope_tag_basins` | Basins valid for chi, from an outlet list or a maximum outlet elevation |
+| `compute_hillslope_chi_tags` | Chi fit on the selected basins, then chi and k_sn tags |
+| `join_channel_attributes` | Attribute records to channel pixels: exact or snapped, median, gap fill along a link |
+| `summarise_hillslopes_by_channel_pixel` | One row per channel pixel |
+| `build_channel_property_map` | Fitted chi node to chi and k_sn; also used by the hilltop join in `lsdtt-hillslope-channel-coupling` |
+
+**Layering.** GDAL-facing input is in `src/core`:
+`lsdtt_channel_attribute_input` reads CSV and OGR points and lines into a
+`channel_attribute_table`, and `lsdtt_channel_network_ingest` turns a
+`write_channel_network_points` file into a mask (also used by
+`lsdtt-hillslope-channel-coupling`). The join in `src/cpu` is GDAL-free. Python
+writes a DataFrame to a temporary file and calls the same reader, so the two
+cannot join differently.
+
+**Rules that hold across the module:**
+
+- The channel link is always D8, so HAND and every tag are independent of the
+  ridge method.
+- Divides are built from link catchment labels rather than traced outlines, so
+  this module does not depend on `lsdtt_basin_outline_cpu`, and a basin joined to
+  itself only through diagonal contacts on a jagged coast is handled.
+- `farthest` relative heights can exceed 1. They are not clipped.
+- Undefined values are nodata and counted, never 0.
+
 ## Landscape evolution model (LEM) stack
 
 The LEM is a layered set of CPU engines driven by the `lsdtt-lem` CLI. The CLI
@@ -3499,6 +3724,7 @@ cli/lsdtt-lem.cpp
    ▼
 lsdtt_lem_cpu            run_lem_step(): one timestep = fluvial → hillslope → uplift → restore boundaries
    ├── lsdtt_stream_power_cpu        implicit stream-power incision (transient)
+   ├── lsdtt_stream_power_tvd_cpu    explicit TVD stream-power incision (D8, transient)
    ├── lsdtt_hillslope_transport_cpu transient hillslope transport
    └── (uplift + boundary restore handled inline in lsdtt_lem_cpu)
 
@@ -3522,7 +3748,7 @@ Per-step sequence:
 1. **Fluvial** — D8 (`compute_d8_stream_power_incision`) or D-inf
    (`compute_dinf_stream_power_incision`); D-inf takes priority and the CLI forces
    D8 off if D-inf is requested.
-2. **Hillslope** (optional) — `adi` runs without a flow graph; `cellular` uses conservative
+2. **Hillslope** (optional) — `adi` runs without a flow graph; `roering_explicit_fv` uses conservative
    soft-critical face transfers with optional nonlocal routing and sparse particles;
    `linear` / `roering` / `roering_implicit` need a D-inf graph only for channel identification, and skip
    building one entirely when an explicit channel mask is supplied (it is otherwise

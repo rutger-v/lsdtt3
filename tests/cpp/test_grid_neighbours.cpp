@@ -377,17 +377,17 @@ constexpr int h1_col[4] = {  0, 1,  0, -1 };
 static_assert(same(h1_row, grid::d4_nesw_row) && same(h1_col, grid::d4_nesw_col),
               "lsdtt_hillslope_newton_cpu.cpp:418 k_dr/k_dc is not grid::d4_nesw");
 
-// src/cpu/lsdtt_hillslope_cellular_cpu.cpp:453-454 (as of 2026-10-08), stage 10
+// src/cpu/lsdtt_hillslope_explicit_fv_cpu.cpp:453-454 (as of 2026-10-08), stage 10
 constexpr int h2_row[4] = {-1, 0, 1, 0};
 constexpr int h2_col[4] = {0, 1, 0, -1};
 static_assert(same(h2_row, grid::d4_nesw_row) && same(h2_col, grid::d4_nesw_col),
-              "lsdtt_hillslope_cellular_cpu.cpp:453 k_dr/k_dc is not grid::d4_nesw");
+              "lsdtt_hillslope_explicit_fv_cpu.cpp:453 k_dr/k_dc is not grid::d4_nesw");
 
-// src/cpu/lsdtt_hillslope_cellular_cpu.cpp:661-662 (as of 2026-10-08), stage 10
+// src/cpu/lsdtt_hillslope_explicit_fv_cpu.cpp:661-662 (as of 2026-10-08), stage 10
 constexpr int h3_row[4] = {-1, 0, 1, 0};
 constexpr int h3_col[4] = {0, 1, 0, -1};
 static_assert(same(h3_row, grid::d4_nesw_row) && same(h3_col, grid::d4_nesw_col),
-              "lsdtt_hillslope_cellular_cpu.cpp:661 k_dr/k_dc is not grid::d4_nesw");
+              "lsdtt_hillslope_explicit_fv_cpu.cpp:661 k_dr/k_dc is not grid::d4_nesw");
 
 // src/cpu/lsdtt_hillslope_operator_cpu.hpp:291-292 (as of 2026-10-08), stage 10
 constexpr int h4_row[4] = { -1,  0, 1,  0 };

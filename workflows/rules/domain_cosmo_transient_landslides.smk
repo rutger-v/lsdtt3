@@ -153,7 +153,8 @@ def _ct_routing_block():
         f"min_slope_for_fill: {rt['min_slope_for_fill']}\n"
         f"boundary_conditions: {rt['boundary_conditions']}\n"
         f"threshold_contributing_pixels: {rt['threshold_contributing_pixels']}\n"
-        f"sample_snap_max_search_radius_pixels: {rt['sample_snap_max_search_radius_pixels']}\n"
+        f"sample_basin_snap_max_search_radius_metres: {rt['sample_basin_snap_max_search_radius_metres']}\n"
+        f"sample_basin_keep_incomplete: {_ct_bool(rt['sample_basin_keep_incomplete'])}\n"
     )
 
 
@@ -279,10 +280,12 @@ rule stage_cosmo_transient_run_dir:
     input:
         dem=f"{CT_SRC_DIR}/{CT_SRC_DEM}",
         crn=f"{CT_SRC_DIR}/{CT_CRN_NC}",
+        outlet=f"{CT_SRC_DIR}/{CT_OUTLET_CSV}",
         points=f"{CT_PREP}/{{mag}}/sc_{{mag}}_chan_channel_network_points.csv"
     output:
         dem=f"{CT_RUNS}/{{mag}}/{{seed}}/{CT_SRC_DEM}",
-        crn=f"{CT_RUNS}/{{mag}}/{{seed}}/{CT_CRN_NC}"
+        crn=f"{CT_RUNS}/{{mag}}/{{seed}}/{CT_CRN_NC}",
+        outlet=f"{CT_RUNS}/{{mag}}/{{seed}}/{CT_OUTLET_CSV}"
     params:
         run_dir=f"{CT_RUNS}/{{mag}}/{{seed}}"
     message:
@@ -299,6 +302,7 @@ rule stage_cosmo_transient_run_dir:
         # reader needs all of them, so stage the whole stem.
         sources = sorted(glob.glob(os.path.join(CT_SRC_DIR, CT_SRC_STEM + ".*")))
         sources.append(os.path.join(CT_SRC_DIR, CT_CRN_NC))
+        sources.append(os.path.join(CT_SRC_DIR, CT_OUTLET_CSV))
         for src in sources:
             dst = run_dir / os.path.basename(src)
             if dst.exists() or dst.is_symlink():
@@ -399,7 +403,7 @@ def _ct_conc_inputs(wc):
         "dem": f"{base}/{CT_SRC_DEM}",
         "crn": f"{base}/{CT_CRN_NC}",
         "points": f"{CT_PREP}/{wc.mag}/sc_{wc.mag}_chan_channel_network_points.csv",
-        "outlet": f"{CT_SRC_DIR}/{CT_OUTLET_CSV}",
+        "outlet": f"{base}/{CT_OUTLET_CSV}",
     }
     coupling, _ = _ct_coupling(wc.scen)
     if coupling != "none":

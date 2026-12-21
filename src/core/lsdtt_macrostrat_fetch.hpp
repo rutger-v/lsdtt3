@@ -114,6 +114,12 @@ struct lsdtt_macrostrat_fetch_options
     std::string tile_dir;                  // non-empty: read <tile_dir>/{z}/{x}/{y}.mvt|.pbf, no HTTP
     std::string out_path;                  // vector file to write
     std::string out_driver = "FlatGeobuf"; // OGR driver name
+
+    // Link health (B3): when a fetch fails, probe the link to tell a stale
+    // link from being offline (lsdtt_http_fetch). The CLI sets it; the library
+    // default makes no extra request. link_prober: tests inject replies.
+    bool diagnose_link_failures = false;
+    lsdtt_link_prober link_prober;
 };
 
 struct lsdtt_macrostrat_vocabulary_row   // one per distinct lith_primary
@@ -127,6 +133,7 @@ struct lsdtt_macrostrat_fetch_result
 {
     int epsg = 0;
     std::size_t n_tiles = 0, n_tiles_missing = 0, n_features = 0, n_map_units = 0;
+    std::size_t n_bytes = 0;               // bytes downloaded (tiles + API)
     std::vector<lsdtt_macrostrat_vocabulary_row> vocabulary;   // by area, largest first
     std::vector<lsdtt_macrostrat_source> sources;
     std::vector<std::string> notes, warnings;
@@ -138,6 +145,17 @@ struct lsdtt_macrostrat_fetch_result
 // too many tiles, an unwritable output); a failed API lookup is a warning and
 // lith_primary then falls back to the tile's lith text.
 lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetch_options& opts);
+
+// Link health (B3). The probes are keyless and small: a fixed zoom-10 tile
+// over the western US (the first 4096 bytes; any non-empty, non-HTML body),
+// and the lithology definition 1 from the API (a JSON body holding
+// "success"). The products name what was being downloaded in the messages.
+[[nodiscard]] lsdtt_link_probe_spec macrostrat_tile_link_probe(
+    const std::string& tile_url_template = "https://tiles.macrostrat.org/carto/{z}/{x}/{y}.mvt");
+[[nodiscard]] lsdtt_link_probe_spec macrostrat_api_link_probe(
+    const std::string& api_base = "https://macrostrat.org/api/v2");
+[[nodiscard]] lsdtt_link_product macrostrat_tile_product(int zoom);
+[[nodiscard]] lsdtt_link_product macrostrat_api_product();
 
 // The attribution text for a fetch: Macrostrat and every source map (CC BY 4.0).
 [[nodiscard]] std::string macrostrat_attribution_text(const lsdtt_macrostrat_fetch_result& r);

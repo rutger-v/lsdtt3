@@ -169,6 +169,8 @@ int main(int argc, char* argv[])
     lsdtt::declare_http_request_parameters(int_default_map, help_map);
     lsdtt::declare_vector_output_format_parameter(string_default_map, help_map, "");
 
+    lsdtt::declare_source_link_check_parameter(bool_default_map, help_map,
+        "Checks the OCTOPUS WFS (the basins layer description).");
     if (cli_args.help_requested)
     {
         lsdtt::lsdtt_param_parser::print_terminal_help(
@@ -195,6 +197,14 @@ int main(int argc, char* argv[])
     auto ff  = pp.get_float_parameters();
     auto ifs = pp.get_int_parameters();
     auto sf  = pp.get_string_parameters();
+
+    // run_source_link_check: probe each download link and stop (no area needed).
+    if (bf["run_source_link_check"])
+    {
+        const int n_not_fine = lsdtt::print_link_check({{"octopus", lsdtt::octopus_link_probe()}}, std::cout);
+        if (n_not_fine > 0) return 1;
+        return run_record.succeed();
+    }
 
     try
     {
@@ -244,6 +254,7 @@ int main(int argc, char* argv[])
         o.http.connect_timeout_seconds = ifs["http_connect_timeout_seconds"];
         o.http.max_retry = ifs["http_max_retry"];
         o.http.user_agent = "lsdtt3 lsdtt-fetch-erosion-rates/" + lsdtt::lsdtt3_package_version();
+        o.diagnose_link_failures = true;
         if (!sf["octopus_response_dir"].empty())
             o.response_dir = pp.add_read_path_if_needed(sf["octopus_response_dir"]);
 

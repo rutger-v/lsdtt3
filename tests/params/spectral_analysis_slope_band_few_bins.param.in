@@ -1,0 +1,16 @@
+# The wavelength-band spectral-slope fit of lsdtt-spectral-analysis with a band
+# too narrow for a fit, on the stream-burning fixture DEM (200 x 200 at 30 m):
+# 1000-1100 m holds fewer than 3 bins of the log-binned radial spectrum, so the
+# run warns, reports n_bins and NaN values, and completes.
+read_path: __READ_PATH__
+read_fname: sb_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: slopebandfew
+
+write_output_format: gtiff
+n_threads: 1
+n_background_iterations: 5
+write_2d_spectrum_rasters: false
+write_significant_frequencies_2d: false
+spectral_slope_min_wavelength_metres: 1000
+spectral_slope_max_wavelength_metres: 1100

@@ -10,7 +10,7 @@ If you are modelling a landscape for the first time (I'm not sure you would be r
 
 ## Overview
 
-The lsdtt3 LEM computes landscape evolution by applying three processes to a DEM at each timestep (or iteratively for steady-state): **fluvial incision**, **hillslope sediment transport**, and **uniform tectonic uplift**. Each process is optional and can be switched on independently. The core idea is that erosion/deposition = stream power (on channels) + diffusive/threshold transport (on hillslopes) + uplift, and the landscape evolves by solving this differential equation forward in time or toward a steady state.
+The lsdtt3 LEM computes landscape evolution by applying three processes to a DEM at each timestep (or iteratively for steady-state): **fluvial incision**, **hillslope sediment transport**, and **tectonic uplift** (uniform, or varying from pixel to pixel). Each process is optional and can be switched on independently. The core idea is that erosion/deposition = stream power (on channels) + diffusive/threshold transport (on hillslopes) + uplift, and the landscape evolves by solving this differential equation forward in time or toward a steady state.
 
 Two broad strategies are available:
 
@@ -55,6 +55,41 @@ The stream power law is stiff: steep hillslopes try to transport sediment very f
 
 See the CLI reference for the `n_exponent` and `slope_clamp` parameters that control this solver.
 
+#### Knickpoints: the implicit scheme and the explicit TVD scheme
+
+The implicit sweep is stable at any timestep, but it is first order in space (upwind) and in time (backward Euler). Its leading error is a diffusion, `D_num = (c dx / 2)(1 + C)`, where `c = n K a^m S^(n-1)` is the speed at which a slope break (a knickpoint) travels upstream and `C = c dt / L` is the **Courant number** of the step on a link of length `L`. A knickpoint therefore spreads to a width of about
+
+```
+sigma = sqrt(dx (1 + C) X)
+```
+
+after travelling a distance `X`. For constant `c` this is exact: the tests measure the implicit step's spread within 1% of it. Because `C` grows as the cell size shrinks, a finer grid only keeps knickpoints sharp if the timestep shrinks with it. `lsdtt-lem` reports the largest Courant number of every D8 step, and the fraction of incising cells with `C > 1`, in `_model_elevation_stats.csv` (`fluvial_max_courant_number`, `fluvial_fraction_courant_above_one`).
+
+`fluvial_incision_algorithm_choice: tvd` selects an explicit, flux-limited (total-variation-diminishing) scheme after [Campforts, Schwanghart & Govers (2017)](https://doi.org/10.5194/esurf-5-47-2017), with these differences from their TTLEM implementation:
+
+- **It works in an erodibility-weighted chi coordinate.** Each link's length is `dchi = L (K w a^m)^(-1/n)`, so the incision law becomes `z_t = U - sigma^n` with `sigma = dz/dchi`. The implicit scheme's steady state is a straight line in this coordinate through junctions, diagonal links and erodibility contacts, so under uniform uplift it is an **exact fixed point** of the TVD scheme, and the limiter does nothing on reaches that are not changing.
+- **Unequal links are weighted.** D8 paths change between cardinal and diagonal links; without a weight the scheme is first order on such paths. With it, the measured order is 2.
+- **The substep comes from the scheme's own stability bound.** For `n >= 1` this is the Courant number `n sigma^(n-1) h / dchi <= fluvial_cfl_safety`. For `n < 1` that bound lets cells drop below their receivers, so a stricter one is used. For `n = 1` each LEM step is split into equal substeps; for `n ≠ 1` the substep is chosen again from the surface at the start of each one, because the wave speed depends on slope. For `n < 1` the speed grows as slopes flatten, so gentle reaches can need many substeps (hundreds per step in tests at `C` about 100).
+- **Uplift and base-level fall enter at the same time level as the erosion**, in every substep. Applying them before the substeps would lower the steady state by `U` times the substep.
+- **D8 only.** D-infinity splits each knickpoint over two receivers, which no limiter can keep sharp, so `tvd` with `enable_dinf_fluvial_erosion` is refused.
+
+`fluvial_flux_limiter_algorithm_choice` selects the limiter: `van_leer` (default), `minmod`, `mc`, `superbee`, or `upwind` (first order, no limiter).
+
+What the tests measure (`unit_lem_stream_power_tvd`, `rigorous_lem_stream_power_tvd_network`):
+
+| Measure | Result |
+|---|---|
+| Knickpoint width after 100 and 200 cells of travel, `n = 1` | van Leer 2.5 and 3.1 cells, minmod 2.8 and 3.5, MC 2.4 and 3.0, superbee 1.9 and 2.4; the width grows as about `X^0.3` (first-order schemes: `X^0.5`) |
+| First-order `upwind` and the implicit scheme | widths match `sqrt(dx (1 - nu) X)` and `sqrt(dx (1 + C) X)` within 1% |
+| Steady state under uniform uplift, `n` = 1, 1.5, 0.7, on a network with diagonal links and varying `K` | unchanged after 500 yr: 0 m |
+| Four uplift pulses on a network, against the exact solution ([Royden & Perron, 2013](https://doi.org/10.1002/jgrf.20031)), `C = 5` | RMSE: `tvd` 0.018 m, `upwind` 0.076 m, implicit 0.169 m |
+| A step in uplift: shock at `n = 1.5`, fan at `n = 0.7` | RMSE 0.05% and 0.6% of relief |
+| Thread count | identical results, bit for bit |
+
+The `tvd` width is not bounded: it keeps growing, more slowly than the implicit scheme's. Knickpoint arrival is first-order accurate in `dx` wherever `K a^m` varies along the channel, for either scheme, because the steady state both share uses each cell's own drainage area.
+
+**Cost.** On a 2000 × 1000 grid at 3 m (synthetic surface, `lsdtt-lem` defaults, `n = 1`, 100 yr step, maximum `C` 2.5, 3 substeps), one `tvd` step took 0.15–0.16 s on four threads, of which about 0.10 s was setting up the step (drainage area, link lengths, donors) and about 0.017 s each substep; the implicit sweep took about 0.2 s on the same surface. These are laptop timings (Intel i5-1145G7, WSL2), and the laptop's speed is limited by its temperature (repeat runs differed by up to 30 %), so treat them as indicative. At larger Courant numbers the substeps dominate: their number grows in proportion to `C`.
+
 ---
 
 ### Hillslope sediment transport
@@ -90,7 +125,7 @@ This nonlinear law is physically motivated by hillslope processes: at low angles
 
 ## Numerical schemes and solvers for hillslope transport
 
-lsdtt3 offers multiple solvers for hillslope transport. The primary choice is the **transient solver**, selected via `hillslope_model` (`cellular`, `cidre`, `roering_implicit`, or `adi`; legacy explicit names remain internal). For steady-state solves, Newton is used with SOR/Picard fallback.
+lsdtt3 offers multiple solvers for hillslope transport. The primary choice is the **transient solver**, selected via `hillslope_model` (`linear_implicit`, `roering_explicit_fv`, `roering_implicit`, `adi` or `cidre`; the older explicit names `linear` and `roering` are retained for testing). The default, `auto`, runs `linear_implicit` (linear diffusion); with `enable_nonlinear_hillslopes: true` it runs `roering_explicit_fv` with the `rkl2` integrator, which was the fastest nonlinear solver in the benchmark below at errors of 1e-4 of relief and smaller. Models named after a flux law ignore `enable_nonlinear_hillslopes`: `roering_implicit` and `roering_explicit_fv` always use the Roering law, `linear_implicit` and `adi` always linear diffusion. For steady-state solves, Newton is used with SOR/Picard fallback.
 
 > **Newton is the default steady-state solver.** Steady-state runs (`run_steady_state: true`)
 > use Newton for both linear and nonlinear flux laws, and transient `roering_implicit` steps use
@@ -103,50 +138,71 @@ lsdtt3 offers multiple solvers for hillslope transport. The primary choice is th
 
 | Solver | Equation | Time stepping | Stability | Best for |
 |---|---|---|---|---|
-| `linear` | D · ∇²z | explicit FD | CFL-limited | Thick sediment cover, long time horizons, when diffusion dominates |
-| `roering` | Roering (1999) nonlinear law | explicit FD with auto-subcycling | CFL-limited near S_c | Transient dynamics, landscapes with strong slope feedback |
+| `linear` (retained for testing) | D · ∇²z | explicit FD | CFL-limited | Thick sediment cover, long time horizons, when diffusion dominates |
+| `roering` (retained for testing) | Roering (1999) nonlinear law | explicit FD with auto-subcycling | CFL-limited near S_c | Transient dynamics, landscapes with strong slope feedback |
 | `cidre` | Carretier et al. (2016) finite-volume | explicit FV + D-infinity routing | CFL-limited, but stable near Sc via slope-restoration | Coupled fluvial–hillslope on emergent network (D-infinity). Note that this does not have significant time savings over roering for test cases.|
-| `roering_implicit` | Roering nonlinear law | implicit backward-Euler or TR-BDF2 (Newton, Picard fallback) | unconditionally stable (nonlinear) | Long, fine-grid runs; relief-targeting studies; see caveat below |
+| `linear_implicit` (default) | D · ∇²z | implicit backward Euler (Newton: one linear solve per step, factorisation reused at a fixed timestep) | unconditionally stable | Linear diffusion |
+| `roering_implicit` | Roering nonlinear law (always) | implicit backward-Euler or TR-BDF2 (Newton, Picard fallback) | unconditionally stable (nonlinear) | Long, fine-grid runs; relief-targeting studies; see caveat below |
 | `adi` | Laplacian | alternating-direction implicit | unconditionally stable (linear only) | Regular grids; when explicit schemes bottleneck |
-| `cellular` | Roering below `r_match`, finite tangent continuation above | conservative face transfers with automatic subcycling | CFL controlled, finite above S_c | Fast nonlinear coupling, nonlocal transport and tracing |
+| `roering_explicit_fv` | Roering below `r_match`, finite tangent continuation above | conservative face transfers with automatic subcycling | CFL controlled, finite above S_c | Fast nonlinear coupling, nonlocal transport and tracing |
 
 ### Linear diffusion solver (`linear`)
 
 Solves `dz/dt = D · ∇²z` using an **explicit finite-difference stencil** (forward Euler). Stability is subject to the CFL condition: the timestep must not exceed `Δt ≤ h² / (4D)`, where `h` is the cell size. On fine grids (`h = 1` m) this can force very small timesteps unless `D` is large. However, it is simple, well-understood, and when the diffusivity is genuinely high (thick mantles of soil or saprolite), the CFL limit is not severe.
 
-### Roering explicit solver (`roering`)
+### Roering explicit solver (`roering`, retained for testing)
 
 Solves the nonlinear Roering law using an **explicit finite-difference stencil** with **automatic subcycling** near critical slope. When a cell's slope approaches `S_c`, the time step is locally subdivided to remain stable. This is slower than linear diffusion but captures the nonlinear threshold behaviour without the cost of matrix solves. It is suitable for transient models where you want to see how hillslopes respond to a changing climate or base level, and where you have time to run.
 
 ### Cidre solver (`cidre`)
 
-**Cidre** (from Carretier et al. 2016) is a **finite-volume forward sweep** along a D-infinity flow graph. It sweeps headwaters to outlet and routes sediment using receiver weights. It supports emergent drainage, but rebuilding/routing the graph can be expensive; `cellular` and transient `roering_implicit` also support an empty channel set.
+**Cidre** (from Carretier et al. 2016) is a **finite-volume forward sweep** along a D-infinity flow graph. It sweeps headwaters to outlet and routes sediment using receiver weights. It supports emergent drainage, but rebuilding/routing the graph can be expensive; `roering_explicit_fv` and transient `roering_implicit` also support an empty channel set.
 
 It uses D-infinity routing (Tarboton 1997), so it is more expensive than a regular-grid stencil, but it scales well on distributed networks.
 
-### Roering implicit solver (`roering_implicit`)
+### Backward-Euler solvers (`roering_implicit`, `linear_implicit`)
 
-The **unconditionally stable backward-Euler solver** for the Roering law. It solves an implicit nonlinear equation with a sparse linear solver from Eigen3, and is the most robust for long runs on fine grids: being implicit, it carries no CFL restriction, so the timestep is set by accuracy rather than stability. (`adi` is also unconditionally stable, but only for **linear** diffusion; `roering_implicit` is the unconditionally stable option for the **nonlinear** law.)
+The **unconditionally stable backward-Euler solver**: `roering_implicit` for the Roering law, and `linear_implicit` for linear diffusion (the default model). The rest of this section is about the nonlinear case. It solves an implicit nonlinear equation with a sparse linear solver from Eigen3, and is the most robust for long runs on fine grids: being implicit, it carries no CFL restriction, so the timestep is set by accuracy rather than stability. (`adi` is also unconditionally stable, but only for **linear** diffusion; `roering_implicit` is the unconditionally stable option for the **nonlinear** law.)
 
-**Newton first, Picard as fallback.** The nonlinear solve is Newton–Raphson by default: differentiating the nonlinear mobility gives an iteration count that does not grow with the grid. Picard is retained as the automatic fallback — it is the only option in an Eigen-free build, and a step Newton cannot take is worth retrying with a damped method rather than failing the run. `hillslope_force_sor` forces the Picard path for transient runs as well as steady ones.
+**Newton first, Picard as fallback.** The nonlinear solve is Newton–Raphson by default: differentiating the nonlinear mobility gives an iteration count that does not grow with the grid. Picard is retained as the automatic fallback — it is the only option in an Eigen-free build, and a step Newton cannot take is worth retrying with Picard (damped when `hillslope_implicit_relaxation_omega` < 1) rather than failing the run. `hillslope_force_sor` forces the Picard path for transient runs as well as steady ones.
 
 Transient `roering_implicit` can run in the emergent-drainage regime: transient diffusion is well posed without channel Dirichlet nodes and distributed fluvial incision supplies the sink. Only a purely steady elliptic solve without any Dirichlet boundary is singular.
 
-### Cellular soft-critical solver (`cellular`)
+### Explicit finite-volume soft-critical solver (`roering_explicit_fv`)
 
-`cellular` computes one conservative flux per raster face. It follows Roering exactly below
-`cellular_r_match` (default 0.85), then continues mobility with a finite tangent, allowing temporary
+`roering_explicit_fv` computes one conservative flux per raster face. It follows Roering exactly below
+`explicit_fv_r_match` (default 0.99), then continues mobility with a finite tangent, allowing temporary
 slopes above `S_c`. Near ridgetops it retains linear flux and the steady `U/D` curvature relation.
 Optional nonlocal transport splits near-critical excess flux into a bounded geometric downhill
 kernel; channels/open boundaries intercept it. Sparse Lagrangian superparticles sample the same
 accepted fluxes without changing topography. Particle CSVs preserve provenance, age, distance,
 random seed and substep index for deterministic restart.
 
+**Time integration.** `explicit_fv_integrator` chooses how the fluxes are advanced in time:
+
+- `ftcs`: forward Euler, subcycled at `explicit_fv_cfl_safety × Δx² / (4 D T)` (the default safety factor is 0.9), where `T = (1+r²)/(1−r²)²` is the largest flux tangent on the grid and `r = S/S_c`. First order. The number of substeps grows as `1/Δx²`, and quickly as slopes approach `S_c`.
+- `rkl2`: second-order Runge–Kutta–Legendre super-time-stepping ([Meyer et al., 2014](https://doi.org/10.1016/j.jcp.2013.08.021)). A superstep of `s` flux evaluations is stable for `(s²+s−2)/4` forward-Euler steps, so its cost grows as `1/Δx`. The limit is tested with the slopes of every stage, and a superstep that outgrows it is abandoned and halved.
+- `auto` (default): `rkl2`, except `ftcs` where `ftcs` needs at most three substeps (the cost of the smallest `rkl2` superstep) and with nonlocal transport or particle tracking, where `rkl2` is not available.
+
+Both use the same fluxes and flux law, so they converge to the same answer. Stability alone does not make a long superstep accurate, so `rkl2` also estimates its error ([Sommeijer et al., 1998](https://doi.org/10.1016/S0377-0427(97)00219-7)) and keeps it below `explicit_fv_rkl2_error_tolerance_metres` (1 mm by default) at every cell, in every superstep. Expect the first steps from a rough starting surface to cost more than later ones. `rkl2` is not available with nonlocal transport or particle tracking.
+
+The flux law follows Roering only up to `explicit_fv_r_match`, for either integrator. Lowering it makes both integrators cheaper near and above `S_c`, at the cost of a different flux law there. A surface that *starts* well above `S_c` (a real DEM with cliffs, for example) needs very small steps at the default: use a lower value, or `rkl2`, for such a start.
+
+**Measured performance.** A server benchmark (AMD EPYC 9654P, single thread, lsdtt3 commit `bdd2904`, 2 December 2026) timed these solvers on the strip and disc problems of Perron (2011), at 25 to 300 cells per side. The reference is Q-imp, the implicit solver of Perron (2011), taken at its best of three linear solvers. Each time is the least time to reach an error target, where the error is the RMS difference from the method's own converged answer, as a fraction of relief over the evolving cells. Each ratio below is Q-imp time divided by RKL2 time, and holds only at the error target stated. The case and problem definitions are on the [LEM benchmarking page](../developer_notes/benchmarking_lem_algorithms.md). Ratios above 1 mean RKL2 is faster.
+
+- At targets of 1e-4 of relief and stricter, RKL2 was faster in every case where Q-imp reached the target, except strip N97 at 150 cells (Q-imp 0.91 times RKL2's time). Where RKL2 was faster the ratio was 1.07 to 34 at 1e-4, and 5.7 to 32 at 1e-5.
+- At 1e-3, Q-imp was faster in 27 of the 43 cases where it reached the target, by up to 14 times (strip N97, 150 cells). RKL2 was faster in case T at every grid, in disc S at 50 cells and above, and in disc R at 25 to 100 cells.
+- At 3e-3 and 1e-2, Q-imp was faster in 37 and 38 of the 43 cases, by up to 25 times (strip S, 150 cells). RKL2 was faster only for disc case T, at every grid (2.6 to 3.8 times at 3e-3 and 1.1 to 2.1 at 1e-2), and for strip case T at 100 cells at 3e-3 (1.04).
+- The ratio is roughly constant with grid size. At 1e-4, each case varies by less than a factor of 1.8 between 25 and 300 cells per side. Strip case T falls steadily, from 14.5 at 25 cells to 8.1 at 150 cells; the other cases show no common trend.
+- Q-imp did not reach some targets within its time limit, for example case T on the 300-cell disc at 1e-4. It did not run at all in case R on the 300-cell disc and on the 150-cell strip, because a slope reached S_c.
+
+**RKL2 and FTCS.** On the same error targets, RKL2 was 1.6 to 22 times faster than forward Euler with its CFL factor swept. The factor grows with grid size: the smallest ratio is 1.6 at 25 cells, 3.0 at 50, 4.2 at 100 and 6.0 at 150, and the largest is 3.8, 8.8, 15.2 and 22.2 at the same grids. FTCS was run only up to 150 cells.
+
 ### ADI solver (`adi`)
 
 **Alternating-Direction Implicit** (ADI) method for solving the Laplacian, splitting the 2D problem into two 1D line solves and repeating. It is unconditionally stable and very fast on regular grids, but it applies only to linear diffusion (no nonlinearity). It does not require Eigen and is a useful fallback when explicit schemes bottleneck but you want to avoid a full sparse-matrix solve.
 
-### The steady-state hillslope solver: red–black SOR
+### The fallback steady-state solver: red–black SOR
 
 The five solvers above all march forward in time. When `run_steady_state: true` the hillslope
 field is instead obtained directly, by solving the **steady** equation in which uplift is
@@ -156,7 +212,7 @@ exactly balanced by divergence of the sediment flux:
 
 with channels held as Dirichlet boundaries. Discretised on the regular grid this is a
 system of `N = n_rows × n_cols` coupled equations, and it is solved iteratively by
-**red–black successive over-relaxation (SOR)**.
+**red–black successive over-relaxation (SOR)**. This is the fallback steady-state solver. Since Newton became the default, SOR runs when `hillslope_force_sor: true` is set, when Eigen is absent, or when Newton fails to converge. The default solve is described in *Newton's method for nonlinear steady-state*.
 
 #### What SOR is, and why over-relaxation
 
@@ -280,11 +336,12 @@ where S_n is the slope component normal to the face, S_t is the slope component 
 
 ### Boundary conditions for hillslope solvers
 
-Boundary conditions are specified as a four-character string (`boundary_conditions` parameter), one character per cardinal direction (N, E, S, W in that order). A short string pads with `'o'` on the right. Each character takes one of three values:
+Boundary conditions are specified as a four-character string (`boundary_conditions` parameter), one character per cardinal direction (N, E, S, W in that order). A short string pads with `'o'` on the right. Each character takes one of these values:
 
 - **`'p'` — Periodic wrap.** The cell wraps to the opposite side, so a cell at the eastern edge has its eastern neighbour at the western edge. Used for cyclic domains to eliminate edge effects.
 - **`'o'` — Dirichlet (fixed elevation at base level).** The edge cell is held at its input elevation and is not updated; it acts as a fixed-elevation boundary condition. Channel cells are always treated as `'o'` boundaries regardless of the boundary string.
 - **`'n'` — Neumann zero-flux (reflecting).** The edge cell is reflected: the gradient normal to the boundary is set to zero by treating the edge as a mirror, so sediment flux across the boundary is zero.
+- **`'b'` — base level (forced outlet).** For flow routing the edge is a forced outlet. In `lsdtt-lem` the edge cells are base level exactly as for `'o'`: they are held fixed in every hillslope step, whichever model and coupling scheme run, and move only by `baselevel_fall_rate`.
 
 The default is `"oooo"` (all edges fixed at base level), which is appropriate for a confined study area. A periodic domain uses `"pppp"` or (e.g.) `"poop"` for periodic east–west with fixed north–south edges.
 
@@ -335,7 +392,7 @@ about 1000× here.
 **Where a direct solve stops paying.** Newton's cost is dominated by sparse-LU fill-in, and the
 time exponent in `N` sits near 1.5 up to a few hundred thousand unknowns before climbing (the
 measured points are in the benchmarking record). Above `direct_solve_max_unknowns` (default
-250,000) the solver therefore switches automatically to BiCGSTAB with an incomplete-LU
+250,000; `direct_solve_max_unknowns_transient`, 40,000, for nonlinear transient steps) the solver therefore switches automatically to BiCGSTAB with an incomplete-LU
 preconditioner, which trades the factorisation for iterations and keeps memory bounded.
 
 **Measurements (41×41 cross-slope fixture):** outer-iteration counts of 10 / 42 / 6 for n = 21 / 41 / 81 — the point being that the count does **not grow with the grid**, unlike SOR's O(n). It is not monotonic in n either: the count depends on how far each initial guess sits above `S_c`, because the restoration phase pays for that (the n = 41 case spends 89 line-search backtracks getting back under `S_c`). Linear mode solves in exactly one iteration and matches SOR to 3.8e-6 m; the transient form relaxes to the steady state in 15 sub-steps (49 Newton iterations) to within 1.9e-6 m.
@@ -348,7 +405,7 @@ The explicit Roering solver (`roering`) handles this by **auto-subcycling**: cel
 
 **Implicit (backward-Euler) schemes are unconditionally stable.** There is **no CFL condition**. The timestep is chosen for *accuracy* and *nonlinear solvability*, not for stability. In a transient Newton solver with adaptive sub-stepping, a rejected sub-step means the nonlinear system was too hard to solve at that size or an accuracy gate fired — it never means the scheme went unstable. This is why implicit schemes are strongly preferred for long, fine-grid runs: they trade dense matrix solves for the freedom to take large timesteps without numerical instability. The cost-benefit depends on the problem; on short runs or coarse grids explicit schemes may be faster, but on geological timescales or sub-metre resolution the unconditional stability of implicit schemes is essential.
 
-**Practical guidance:** choose `cellular` for fast nonlinear transient runs, emergent drainage, nonlocal transport or tracing. Choose `roering_implicit` when exact Roering behavior near its subcritical barrier is required and sparse-solve cost is acceptable. Newton remains recommended for nonlinear steady-state work.
+**Practical guidance:** choose `roering_explicit_fv` for fast nonlinear transient runs, emergent drainage, nonlocal transport or tracing. Choose `roering_implicit` when exact Roering behavior near its subcritical barrier is required and sparse-solve cost is acceptable. Newton remains recommended for nonlinear steady-state work.
 
 ---
 
@@ -364,13 +421,13 @@ Here is a comprehensive view of all available options, with the trade-offs that 
 | `adi` (implicit) | Laplacian only | Long linear runs on regular grids | Unconditionally stable | ~10 ms per line solve (1D subproblems) | Very fast; no sparse matrix fill; linear only |
 | `roering_implicit` (backward-Euler, Newton with Picard fallback) | Roering nonlinear law | Long runs with imposed channels; relief targeting | Unconditionally stable | ~20–40 s per steady solve (62.5k unknowns); transient uses similar per step | Newton needs no relaxation factor; the Picard fallback is limited to ω ≤ 0.5 on nonlinear and limit-cycles at high ω |
 | **Newton** (backward-Euler + Newton) *(default for steady state)* | Roering nonlinear law | Nonlinear steady-state and transient, especially near critical slopes | Unconditionally stable | ~10–30 s per steady solve (62.5k unknowns); O(1) iterations independent of grid | Converges where Picard cannot; 9-point Jacobian costs more per iteration but far fewer iterations; use SparseLU for grids <10⁶, BiCGSTAB/ILUT for larger |
-| `cellular` | Soft-critical conservative flux, optional nonlocal split | Fast transient coupling and tracing | Explicit tangent-based subcycling | 19–136x faster than Newton in tested one-step grids | Exact Roering below `r_match`; finite above; deterministic topography |
+| `roering_explicit_fv` | Soft-critical conservative flux, optional nonlocal split | Fast transient coupling and tracing | Explicit tangent-based subcycling (FTCS) or RKL2 super-stepping | Against Q-imp (see *Measured performance* above): RKL2 is faster at 1e-4 of relief and stricter; Q-imp is faster in most cases at 1e-3 and coarser | Exact Roering below `r_match`; finite above; deterministic topography |
 | SOR steady-state (Picard) | Roering nonlinear law | Linear steady-state, or nonlinear at low ω (legacy) | N/A (steady-state only) | ~5–10 s per solve; O(n) iteration count scales with grid | Same operator as above; serves as fallback/predictor for Newton; documented here for completeness |
 
 **Choosing a steady-state approach:**
 
-- **Linear hillslopes:** use SOR (`run_steady_state: true`, `enable_nonlinear_hillslopes: false`). It is fast and exact.
-- **Nonlinear hillslopes, imposed channels:** `run_steady_state: true`, `enable_nonlinear_hillslopes: true`. Newton is used automatically and needs no relaxation factor.
+- **Linear hillslopes:** `run_steady_state: true` with `hillslope_ss_model: linear`. Newton solves the linear problem in one direct solve.
+- **Nonlinear hillslopes, imposed channels:** `run_steady_state: true` with `hillslope_ss_model: roering` (the default). Newton is used automatically and needs no relaxation factor. `enable_nonlinear_hillslopes` is read only for `cidre`.
 - **Legacy code or special cases:** the Picard solver within `roering_implicit` is still available as a fallback, but it should not be a first choice for nonlinear work.
 
 ---
@@ -381,7 +438,29 @@ lsdtt3 offers two fundamentally different routes to evolve a landscape: **transi
 
 ### Time-stepping mode (`run_steady_state: false`)
 
-The straightforward approach: apply fluvial incision, hillslope transport, and uplift as a sequence at each timestep, advance by `timestep` (yr), and repeat for `number_of_iterations` steps or until `stop_at_steady_state` is met.
+The straightforward approach: apply uplift, fluvial incision, and hillslope transport as a sequence at each timestep, advance by `timestep` (yr), and repeat for `number_of_iterations` steps or until `stop_at_steady_state` is met.
+
+Uplift (and any base-level fall) comes first because the incision is solved implicitly. Starting the implicit update from the uplifted surface gives
+
+$$\frac{z^{new} - z^{old}}{\Delta t} = U - K A^m S_{new}^n$$
+
+so uplift acts *during* the incision rather than after it. If uplift is added after incision instead, the whole landscape stands `U Δt` too high above its fixed base level, however long the model runs. Flow directions and drainage areas are those of the surface at the start of the step. Fixed base-level pixels are never uplifted.
+
+### How uplift and incision reach the hillslopes
+
+`hillslope_coupling_scheme` sets how the hillslope step receives what uplift and the rivers have done.
+
+- **`auto`** (default): `source` when `enable_hillslope_transport` is on and the model can take a rate. That is `roering_explicit_fv` without nonlocal transport or particle tracing, or `roering_implicit` / `linear_implicit` with Newton, so the default model runs `source`. Otherwise `split` (`adi`, `cidre`, and the testing models).
+- **`split`**: the rivers cut first, all at once, and the hillslopes then respond to the incised surface.
+- **`source`**: the hillslopes start from the surface *before* the step. The change uplift and incision make to each cell over the step, divided by `Δt`, is given to the hillslope solver as a steady rate. Cells that are fixed for the hillslope solver (channels as boundaries, and base level) move at that rate and ignore the hillslope flux.
+
+Splitting removes `K A^m S^n Δt` from the channels in one go. If that drop is large compared with `S_c` times the cell size, the channel banks start the hillslope step steeper than `S_c`, where the nonlinear flux law has no solution (Perron, 2011). `source` avoids this, and works in both coupling regimes. It needs `hillslope_model: roering_explicit_fv`, `roering_implicit` or `linear_implicit` (with Newton); the other models refuse it. Backward Euler uses only the elevations at the end of a step, so with Newton the two schemes agree when both converge; `source` is the easier one to solve. With the explicit model `source` is the more accurate.
+
+If a Newton step does not converge under `auto`, that step is taken split with the Picard solver, and a message. With `source` requested explicitly the run stops instead.
+
+Both schemes are first order in the LEM timestep.
+
+The uplift rate can vary in space (`uplift_rate_fname`). Stream power is detachment limited, so at steady state each pixel balances its own uplift, `K A^m S^n = U(x, y)`, whatever the uplift upstream.
 
 This is the mode that directly solves the governing differential equations and is most appropriate when you want to **see transient dynamics** — e.g., a landscape's response to a change in climate, tectonics, or base level. It is also the mode that can run the coupled emergent-drainage case with Cidre (or other explicit schemes).
 
@@ -461,7 +540,7 @@ kept.
 * **Every pixel.** On red-noise surfaces with a two-region field, run until no
   pixel moves more than 1e-3 U dt per step, K_i a^m S^n = U holds on every pixel
   to within 1e-3, for D8 and D-infinity, n = 1 and 2. The identity must be
-  measured on the surface the implicit step solved (before uplift and before the
+  measured on the surface the implicit step solved (after uplift and before the
   boundary pixels are restored): boundary pixels that are not flow outlets erode
   within the sweep and are reset only afterwards, so their donors are solved
   against the eroded value.
@@ -625,10 +704,10 @@ lsdtt3 supports both. If you want to model long-lived landscape evolution on a k
 
 Here is a decision tree:
 
-1. **Do you want to see transient dynamics** (response to climate change, base-level fall, etc.)? → **Time stepping** (`run_steady_state: false`) with one of the explicit solvers (`linear`, `roering`, or `cidre`), or `roering_implicit` for unconditional stability on fine grids.
+1. **Do you want to see transient dynamics** (response to climate change, base-level fall, etc.)? → **Time stepping** (`run_steady_state: false`) with `roering_explicit_fv` or `cidre`, or `roering_implicit` for unconditional stability on fine grids.
 
 2. **Do you want a landscape in steady state quickly?** → **Analytical steady state** (`run_steady_state: true`):
-   - **Linear hillslopes:** use the SOR solver (fast, exact).
+   - **Linear hillslopes:** `hillslope_ss_model: linear` (Newton, one direct solve).
    - **Nonlinear hillslopes:** Newton is the default and needs no relaxation factor. (If you force SOR with `hillslope_force_sor`, set `hillslope_sor_omega` to 0.3–0.5 — the auto value is the linear optimum and diverges for the nonlinear operator.)
    - Optional: add snapping (`steady_state_n_cycles > 1`) or the equilibration cycle (`use_landscape_equilibration_cycle: true`) to let drainage divides migrate.
 
@@ -639,7 +718,7 @@ Here is a decision tree:
 5. **How long is your run?**
    - Short transient (synthetic, < 1 My) with explicit scheme: any solver is fine.
    - Long transient (realistic timescale, > 10 My): use `roering_implicit` or `adi` for unconditional stability.
-   - Steady-state: Newton is now the recommended solver for nonlinear work (fast, robust); SOR for linear work.
+   - Steady-state: Newton, for both linear and nonlinear work (fast, robust).
 
 ---
 
@@ -650,6 +729,14 @@ text names a paper, this is the paper it means.
 
 **Fluvial incision**
 
+- **Campforts, B., Schwanghart, W., & Govers, G. (2017).** Accurate simulation
+  of transient landscape evolution by eliminating numerical diffusion: the
+  TTLEM 1.0 model. *Earth Surface Dynamics*, 5(1), 47–66.
+  doi:10.5194/esurf-5-47-2017 — the flux-limited scheme that `tvd` follows.
+- **Royden, L., & Perron, J. T. (2013).** Solutions of the stream power equation
+  and application to the evolution of river longitudinal profiles. *Journal of
+  Geophysical Research: Earth Surface*, 118(2), 497–518. doi:10.1002/jgrf.20031 —
+  the slope-patch solutions used to test it.
 - **Howard, A. D., & Kerby, G. (1983).** Channel changes in badlands.
   *Geological Society of America Bulletin*, 94(6), 739–752.
   doi:10.1130/0016-7606(1983)94&lt;739:CCIB&gt;2.0.CO;2 — the badlands study from

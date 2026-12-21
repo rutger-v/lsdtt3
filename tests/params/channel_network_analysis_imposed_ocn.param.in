@@ -1,0 +1,17 @@
+# Tokunaga statistics of an OCN measured on the OCN's own graph: the
+# generator's ArcMap D8 raster imposed (arcmap_d8_flowdirection_fname) on its
+# DEM. The domain edges are closed ('nnnn'): with imposed routing only the
+# outlet code ends the network, so every basin is complete and nothing is left
+# out of the Tokunaga counts.
+read_path: __READ_PATH__
+read_fname: ocnfd_ocn_dem.tif
+write_path: __WRITE_PATH__
+write_fname: cnaocn
+
+write_output_format: gtiff
+n_threads: 1
+boundary_conditions: nnnn
+threshold_contributing_pixels: 5
+arcmap_d8_flowdirection_fname: ocnfd_ocn_d8_flow_direction.tif
+write_tokunaga_summary_data: true
+write_tokunaga_channel_data: true

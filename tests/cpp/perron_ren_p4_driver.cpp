@@ -1,7 +1,7 @@
 // P4: Perron transient timestep convergence at 250 kyr.
 #include "../../src/cpu/lsdtt_perron_qimp_cpu.hpp"
 #include "../../src/cpu/lsdtt_ren_modular_implicit_cpu.hpp"
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 
@@ -109,15 +109,15 @@ run newton(const fixture& f, const std::string& boundary)
             result.converged, false, elapsed(start), result.message};
 }
 
-run cellular(const fixture& f, const std::string& boundary, double r_match,
+run explicit_fv(const fixture& f, const std::string& boundary, double r_match,
              long& substeps, long long& faces)
 {
-    lsdtt::lsdtt_hillslope_cellular_options o;
+    lsdtt::lsdtt_hillslope_explicit_fv_options o;
     o.D = K; o.U = 2e-4; o.Sc = SC; o.r_match = r_match; o.cfl_safety = 0.8;
     o.boundary_conditions = boundary; o.max_substeps = 1000000; o.n_threads = 1;
-    lsdtt::lsdtt_hillslope_cellular_workspace workspace;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace workspace;
     const auto start = clock_type::now();
-    const auto result = lsdtt::compute_hillslope_cellular_transport(
+    const auto result = lsdtt::compute_hillslope_explicit_fv_transport(
         raster(f), f.fixed, T_END, o, &workspace);
     substeps = result.n_substeps; faces = result.n_face_evaluations;
     return {std::vector<double>(result.elevation.get_data().begin(), result.elevation.get_data().end()),
@@ -167,8 +167,8 @@ int main(int argc, char** argv)
     { std::cout << "P2 Q-imp dt=" << dt << "\n"; emit(out, "P2", "perron_qimp", dt, qimp(two, 2e-4, dt), p2_ref.z, two.relief, !full_p2); out.flush(); }
     { const run value = newton(two, "nnnn"); emit(out, "P2", "newton_dt1k", 1000.0, value, p2_ref.z, two.relief, !full_p2); }
     for (double match : {0.99, 0.85})
-    { long steps = 0; long long faces = 0; const run value = cellular(two, "nnnn", match, steps, faces);
-      emit(out, "P2", match > 0.9 ? "cellular_c99" : "cellular_c85", 0.0, value, p2_ref.z, two.relief, !full_p2, steps, faces); }
+    { long steps = 0; long long faces = 0; const run value = explicit_fv(two, "nnnn", match, steps, faces);
+      emit(out, "P2", match > 0.9 ? "explicit_fv_c99" : "explicit_fv_c85", 0.0, value, p2_ref.z, two.relief, !full_p2, steps, faces); }
 
     const fixture ren_two = p2(1e-4);
     const double ren_reference_dt = full_p2 ? 1.0 : 50.0;

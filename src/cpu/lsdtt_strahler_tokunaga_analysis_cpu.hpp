@@ -148,6 +148,18 @@ struct lsdtt_strahler_channel
     std::int32_t receiver_order      = -1;
     std::int32_t tokunaga_offset     = -1;
 
+    // True when this channel joins its receiver as a side tributary; false
+    // when it is one of the order j - 1 channels that create the order-j
+    // receiver at its upstream junction, or when it has no receiver. Set by
+    // assign_tokunaga_receiver_channels.
+    bool side_tributary = false;
+
+    // False when the basin draining to this channel's last own pixel touches
+    // an open edge or nodata, so its order or side tributaries may be
+    // truncated. Set by flag_strahler_channel_basin_completeness; true until
+    // then.
+    bool basin_complete = true;
+
     bool flows_to_outlet = false;
 
     bool empty() const noexcept
@@ -187,73 +199,124 @@ struct lsdtt_strahler_channel_network
 };
 
 // -----------------------------------------------------------------------------
-// lsdtt_tokunaga_pair_count
+// TOKUNAGA STATISTICS: DEFINITIONS (Tokunaga 1978; Peckham 1995; Zanardo,
+// Zaliapin & Foufoula-Georgiou 2013)
 //
-// Count of channels of order i flowing into channels of order j.
+// A Strahler channel of order i that ends at a junction on a Strahler channel
+// of order j > i is either
+//   - one of the channels that CREATE the order-j channel: it ends at the
+//     order-j channel's upstream junction and i = j - 1 (two or more order
+//     j - 1 channels meet there, which is what makes order j); or
+//   - a SIDE TRIBUTARY of the order-j channel: any other case, including a
+//     channel of order i < j - 1 that enters at that same upstream junction.
+// Only side tributaries enter the Tokunaga counts.
+//
+//   N_j       number of order-j channels (receiving channels)
+//   N_ij      number of order-i side tributaries of order-j channels (i < j)
+//   T_ij      N_ij / N_j, the mean number of order-i side tributaries per
+//             order-j channel
+//   T_k       for offset k = j - i:
+//               mean_t   = mean over j (k < j <= Omega, N_j > 0) of T_{j-k,j},
+//                          zero T_ij included
+//               pooled_t = sum_j N_{j-k,j} / sum_j N_j over the same j
+//   Tokunaga law  T_k = a c^(k-1)
+//
+// Fits:
+//   ols      least squares of log(mean_t) on k - 1, over offsets with
+//            mean_t > 0 (a = exp(intercept), c = exp(slope)); slope standard
+//            error from the residuals (needs 3 offsets).
+//   poisson  maximum-likelihood Poisson GLM on the (i, j) cells:
+//            N_ij ~ Poisson(N_j a c^(j-i-1)), log link with log N_j as the
+//            offset, every cell with i < j and N_j > 0 (zeros included);
+//            standard error of log c from the inverse Fisher information.
+//
+// BASIN COMPLETENESS (truncation by the DEM edge or nodata). A channel's order
+// and its side-tributary counts are only known if nothing upstream of it was
+// cut off. A channel is complete when no cell of the basin draining to its
+// last own pixel (the pixel just above its downstream junction, which belongs
+// to the receiving channel) touches an open ('o' / 'b') edge or a nodata cell
+// (lsdtt_flow_base::is_influenced_by_invalid; 'n' edges are closed and count
+// as complete, 'p' edges wrap). With reject_incomplete_channels, only complete
+// channels count, as receivers (N_j) and as side tributaries (a side tributary
+// of a complete channel is always complete: its basin is inside the
+// receiver's).
+// -----------------------------------------------------------------------------
+
+struct lsdtt_tokunaga_options
+{
+    // Count only channels whose basin is complete (see above). Off: every
+    // channel counts (right for a network known to be whole, e.g. a synthetic
+    // domain whose edges and nodata are true boundaries).
+    bool reject_incomplete_channels = true;
+};
+
+// -----------------------------------------------------------------------------
+// lsdtt_tokunaga_order_count: channels of one Strahler order.
+// -----------------------------------------------------------------------------
+struct lsdtt_tokunaga_order_count
+{
+    std::int32_t order = -1;
+    std::int64_t n_channels   = 0;   // all channels of this order
+    std::int64_t n_incomplete = 0;   // of which basin_complete is false
+    std::int64_t n_used       = 0;   // N_j: channels counted
+};
+
+// -----------------------------------------------------------------------------
+// lsdtt_tokunaga_pair_count: one (i, j) cell, i < j, N_j > 0. Cells with no
+// side tributaries are listed (n_side_tributaries = 0).
 // -----------------------------------------------------------------------------
 struct lsdtt_tokunaga_pair_count
 {
-    std::int32_t donor_order    = -1;
-    std::int32_t receiver_order = -1;
-    std::int64_t count          = 0;
+    std::int32_t donor_order          = -1;   // i
+    std::int32_t receiver_order       = -1;   // j
+    std::int64_t n_side_tributaries   = 0;    // N_ij
+    std::int64_t n_receiving_channels = 0;    // N_j
+    double       t_ij = std::numeric_limits<double>::quiet_NaN();   // N_ij / N_j
 };
 
 // -----------------------------------------------------------------------------
-// lsdtt_tokunaga_offset_stat
-//
-// Summary by Tokunaga offset k = j - i.
-//
-// count   : total count of all channels with this offset
-// mean_t  : mean Tokunaga count for this offset after aggregating by receiver
-//           order where appropriate in later analysis
+// lsdtt_tokunaga_offset_stat: offset k = j - i.
 // -----------------------------------------------------------------------------
 struct lsdtt_tokunaga_offset_stat
 {
-    std::int32_t offset = -1;
-    std::int64_t count  = 0;
-    double mean_t       = std::numeric_limits<double>::quiet_NaN();
+    std::int32_t offset               = -1;
+    std::int32_t n_receiver_orders    = 0;   // number of j averaged
+    std::int64_t n_side_tributaries   = 0;   // sum_j N_{j-k,j}
+    std::int64_t n_receiving_channels = 0;   // sum_j N_j
+    double mean_t   = std::numeric_limits<double>::quiet_NaN();
+    double pooled_t = std::numeric_limits<double>::quiet_NaN();
 };
 
 // -----------------------------------------------------------------------------
-// lsdtt_tokunaga_fit
-//
-// Fit of the classical Tokunaga law:
-//
-//   T_k = a * c^(k - 1)
-//
-// The fitted exponent is log(c) in a log-linear regression of T_k against
-// (k - 1).
+// lsdtt_tokunaga_fit: T_k = a c^(k-1), exponent = log c.
 // -----------------------------------------------------------------------------
 struct lsdtt_tokunaga_fit
 {
     bool valid = false;
-
     double a         = std::numeric_limits<double>::quiet_NaN();
     double c         = std::numeric_limits<double>::quiet_NaN();
-
-    double intercept = std::numeric_limits<double>::quiet_NaN();
-    double exponent  = std::numeric_limits<double>::quiet_NaN();
-    double r_squared = std::numeric_limits<double>::quiet_NaN();
-
+    double intercept = std::numeric_limits<double>::quiet_NaN();   // log a
+    double exponent  = std::numeric_limits<double>::quiet_NaN();   // log c
+    double exponent_se = std::numeric_limits<double>::quiet_NaN(); // SE of log c
+    double r_squared = std::numeric_limits<double>::quiet_NaN();   // ols only
     std::size_t n_offsets_used = 0;
+    std::size_t n_pairs_used   = 0;   // poisson: (i, j) cells; ols: 0
 };
 
 // -----------------------------------------------------------------------------
-// lsdtt_tokunaga_self_similarity_test
-//
-// Full Tokunaga summary for a Strahler channel network.
+// lsdtt_tokunaga_self_similarity_test: the full summary.
 // -----------------------------------------------------------------------------
 struct lsdtt_tokunaga_self_similarity_test
 {
     bool valid = false;
-
+    bool rejected_incomplete_channels = true;
+    std::vector<lsdtt_tokunaga_order_count> order_counts;
     std::vector<lsdtt_tokunaga_pair_count>  pair_counts;
     std::vector<lsdtt_tokunaga_offset_stat> offset_stats;
-
-    lsdtt_tokunaga_fit fit;          // ordinary log-linear least squares
-    lsdtt_tokunaga_fit fit_poisson;  // count-weighted Poisson GLM (IRLS)
-
-    double rmse_log_space = std::numeric_limits<double>::quiet_NaN();
+    std::int64_t n_creator_channels = 0;   // counted channels ending as creators
+    lsdtt_tokunaga_fit fit;          // ols on log mean_t
+    lsdtt_tokunaga_fit fit_poisson;  // Poisson GLM on the (i, j) cells
+    double rmse_log_space = std::numeric_limits<double>::quiet_NaN();   // ols
 };
 
 // -----------------------------------------------------------------------------
@@ -278,75 +341,74 @@ lsdtt_strahler_channel_network build_strahler_channel_network(
 // -----------------------------------------------------------------------------
 // assign_tokunaga_receiver_channels
 //
-// Populate Tokunaga receiver information for each Strahler channel:
-//
-//   receiver_channel_id
-//   receiver_order
-//   tokunaga_offset = receiver_order - strahler_order
-//
-// Channels draining directly to the outlet retain receiver_channel_id < 0.
+// For each Strahler channel: receiver_channel_id, receiver_order,
+// tokunaga_offset = receiver_order - strahler_order, and side_tributary
+// (see TOKUNAGA STATISTICS above). Channels draining directly to an outlet keep
+// receiver_channel_id < 0 and side_tributary false. Throws std::runtime_error
+// if a receiver's order is not above its donor's (impossible under Strahler
+// ordering, so a defect in the network).
 // -----------------------------------------------------------------------------
 void assign_tokunaga_receiver_channels(
     lsdtt_strahler_channel_network& strahler_network
 );
 
 // -----------------------------------------------------------------------------
-// calculate_tokunaga_pair_counts
+// flag_strahler_channel_basin_completeness
 //
-// Count all observed Tokunaga order pairs (i, j), where i is the order of a
-// Strahler channel and j is the order of the Strahler channel it flows into.
-// Channels with no receiving Strahler channel are excluded.
+// Sets basin_complete on every channel (see BASIN COMPLETENESS above). Cost:
+// one neighbour test per cell, then a scan of each channel's basin; a cell lies
+// in the basins of at most one channel per order along its flow path, so the
+// total is O(N x the highest order). Needs the flow object's s-vector.
 // -----------------------------------------------------------------------------
-std::vector<lsdtt_tokunaga_pair_count> calculate_tokunaga_pair_counts(
-    const lsdtt_strahler_channel_network& strahler_network
+void flag_strahler_channel_basin_completeness(
+    lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_flow_base&          flow
 );
 
 // -----------------------------------------------------------------------------
-// calculate_tokunaga_offset_statistics
+// calculate_tokunaga_order_counts / _pair_counts / _offset_statistics
 //
-// Group Tokunaga pair counts by offset k = j - i.
+// The counts defined above. Pair counts list every (i, j) with 1 <= i < j and
+// N_j > 0, in (j, i) ascending order. Receiver assignment must have run; with
+// options.reject_incomplete_channels, so must
+// flag_strahler_channel_basin_completeness.
 // -----------------------------------------------------------------------------
+std::vector<lsdtt_tokunaga_order_count> calculate_tokunaga_order_counts(
+    const lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_tokunaga_options&         options = lsdtt_tokunaga_options{}
+);
+
+std::vector<lsdtt_tokunaga_pair_count> calculate_tokunaga_pair_counts(
+    const lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_tokunaga_options&         options = lsdtt_tokunaga_options{}
+);
+
 std::vector<lsdtt_tokunaga_offset_stat> calculate_tokunaga_offset_statistics(
     const std::vector<lsdtt_tokunaga_pair_count>& pair_counts
 );
 
 // -----------------------------------------------------------------------------
-// fit_tokunaga_law
-//
-// Fit the classical Tokunaga law:
-//
-//   T_k = a * c^(k - 1)
-//
-// using the available offset statistics.
+// fit_tokunaga_law (ols) / fit_tokunaga_law_poisson (Poisson GLM); see above.
+// Invalid (valid = false) when fewer than two offsets carry information.
 // -----------------------------------------------------------------------------
 lsdtt_tokunaga_fit fit_tokunaga_law(
     const std::vector<lsdtt_tokunaga_offset_stat>& offset_stats
 );
 
-// -----------------------------------------------------------------------------
-// fit_tokunaga_law_poisson
-//
-// Count-weighted Poisson GLM fit of T_k = a*c^(k-1) by iteratively reweighted
-// least squares (log link). Each offset k contributes its observed mean T_k with
-// a prior weight equal to its pair count, so sparsely-populated high offsets no
-// longer dominate the slope as they do in ordinary log-linear least squares.
-// This is the statistically appropriate model for T_k as a count rate.
-// -----------------------------------------------------------------------------
 lsdtt_tokunaga_fit fit_tokunaga_law_poisson(
-    const std::vector<lsdtt_tokunaga_offset_stat>& offset_stats
+    const std::vector<lsdtt_tokunaga_pair_count>& pair_counts
 );
 
 // -----------------------------------------------------------------------------
 // analyse_tokunaga_self_similarity
 //
-// One-stop Tokunaga analysis:
-//
-//   1. calculate pair counts
-//   2. reduce to offset statistics
-//   3. fit Tokunaga law
+// Order counts, pair counts, offset statistics and both fits. Receiver
+// assignment (and, when rejecting incomplete channels, the completeness flags)
+// must already be set.
 // -----------------------------------------------------------------------------
 lsdtt_tokunaga_self_similarity_test analyse_tokunaga_self_similarity(
-    const lsdtt_strahler_channel_network& strahler_network
+    const lsdtt_strahler_channel_network& strahler_network,
+    const lsdtt_tokunaga_options&         options = lsdtt_tokunaga_options{}
 );
 
 // -----------------------------------------------------------------------------

@@ -1,0 +1,12 @@
+# The spectral_slope band fit needs the spectrum; refused when
+# run_spectral_analysis is false. Refused before the DEM is read.
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: bandnospec
+
+write_output_format: gtiff
+run_spectral_analysis: false
+run_holder_exponent: true
+spectral_slope_min_wavelength_metres: 120
+spectral_slope_max_wavelength_metres: 1920

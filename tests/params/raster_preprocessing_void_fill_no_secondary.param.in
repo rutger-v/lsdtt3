@@ -1,0 +1,11 @@
+# delta_surface fills from a secondary DEM: without
+# nodata_fill_secondary_raster_fname it is refused.
+read_path: __READ_PATH__
+read_fname: void_fill/vf_primary.asc
+write_path: __WRITE_PATH__
+write_fname: vfnosec
+enforce_projection: false
+write_output_format: gtiff
+write_hillshade_raster: false
+write_filled_nodata_raster: true
+nodata_fill_method_choice: delta_surface

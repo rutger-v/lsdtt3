@@ -91,6 +91,8 @@ def manifest_inputs(_wc):
         return chi_region_manifest()
     if MODULE == "lithology_channels":
         return lithology_channels_manifest()
+    if MODULE == "gauged_basins":
+        return gauged_basins_manifest()
     if MODULE == "check_basins":
         return [
             f"{ROOT}/{RUN_ID}/fetch/fetch_bbox.param",

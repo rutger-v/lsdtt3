@@ -25,6 +25,7 @@ include: "rules/domain_valley_widths.smk"
 include: "rules/common_regions.smk"
 include: "rules/domain_chi_region.smk"
 include: "rules/domain_lithology_channels.smk"
+include: "rules/domain_gauged_basins.smk"
 include: "rules/reporting.smk"
 
 
@@ -94,6 +95,8 @@ def _targets():
         outs.extend(chi_region_targets())
     if MODULE == "lithology_channels":
         outs.extend(lithology_channels_targets())
+    if MODULE == "gauged_basins":
+        outs.extend(gauged_basins_targets())
     if config["stages"].get("report", False):
         outs.append(f"{root}/{RUN_ID}/reports/{RUN_ID}_RUN_MANIFEST.json")
     return outs

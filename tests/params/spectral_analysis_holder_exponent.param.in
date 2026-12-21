@@ -1,0 +1,14 @@
+# Smoke test for the pointwise Hölder exponent of lsdtt-spectral-analysis, on
+# the stream-burning fixture DEM (200 x 200 cells at 30 m, no nodata). Default
+# window radii {1,2,3,4,5,7,11,16} and non-periodic edges, so the cells at least
+# 16 cells from every edge, (200 - 32)^2 = 28224, get alpha.
+read_path: __READ_PATH__
+read_fname: sb_diamond_square.tif
+write_path: __WRITE_PATH__
+write_fname: holder
+
+write_output_format: gtiff
+n_threads: 1
+run_holder_exponent: true
+write_holder_exponent_raster: true
+write_holder_fit_r2_raster: true

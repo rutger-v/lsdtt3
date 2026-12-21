@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(lsdtt3 VERSION 0.9.5 LANGUAGES CXX)
+project(lsdtt3 VERSION 0.11.1 LANGUAGES CXX)
 
 include(CTest)
 
@@ -272,6 +272,7 @@ endif()
 # =============================================================================
 set(LSDTT3_CORE_SOURCES
     src/core/lsdtt_gdal_init.cpp
+    src/core/lsdtt_proj_grid_check.cpp
     src/core/lsdtt_pixel_type.cpp
     src/core/lsdtt_raster_meta.cpp
     src/core/lsdtt_raster_base.cpp
@@ -298,6 +299,9 @@ set(LSDTT3_CORE_SOURCES
     src/core/lsdtt_coastal_mask.cpp
     src/core/lsdtt_dem_grouping.cpp
     src/core/lsdtt_csv_table.cpp
+    src/core/lsdtt_channel_attribute_input.cpp
+    src/core/lsdtt_channel_network_ingest.cpp
+    src/core/lsdtt_vertical_datum.cpp
     src/core/lsdtt_distributed_hydrology_forcing.cpp
     src/core/lsdtt_stat_csv.cpp
     src/core/lsdtt_outlet_clusters.cpp
@@ -323,6 +327,17 @@ target_link_libraries(lsdtt3_core
         ${GDAL_LIBRARIES}
 )
 
+# The PROJ C API, for the grid-availability warning only
+# (src/core/lsdtt_proj_grid_check). Everything else goes through GDAL. Only the
+# PROJ beside GDAL's own library is used (see the helper); otherwise the check
+# is compiled out and `-v` says so.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/lsdtt_find_proj_api.cmake")
+if(LSDTT_PROJ_API_FOUND)
+    target_include_directories(lsdtt3_core PRIVATE ${LSDTT_PROJ_INCLUDE_DIR})
+    target_link_libraries(lsdtt3_core PUBLIC ${LSDTT_PROJ_LIBRARY})
+    target_compile_definitions(lsdtt3_core PRIVATE LSDTT_HAS_PROJ_API=1)
+endif()
+
 # =============================================================================
 # lsdtt3_utils  (static library)
 #
@@ -336,16 +351,27 @@ set(LSDTT3_UTILS_SOURCES
     src/utils/lsdtt_histogram.cpp
     src/utils/lsdtt_statistical_tests.cpp
     src/utils/lsdtt_distributions.cpp
+    src/utils/lsdtt_scaling_fit.cpp
     src/utils/lsdtt_splines.cpp
     src/utils/lsdtt_regression.cpp
     src/utils/lsdtt_binary_array2d_tracing.cpp
     src/utils/lsdtt_signal1d.cpp
     src/utils/lsdtt_natural_breaks.cpp
     src/utils/lsdtt_threshold_selection.cpp
+    src/utils/lsdtt_sensitivity.cpp
     src/utils/lsdtt_image_filters.cpp
 )
 
 add_library(lsdtt3_utils STATIC ${LSDTT3_UTILS_SOURCES})
+
+# The explicit finite-volume kernel takes a square root on every face; without
+# this, setting errno for a negative argument (impossible there) stops the loop
+# from being vectorised. Contraction off keeps its fluxes identical across CPUs.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+        src/cpu/lsdtt_hillslope_explicit_fv_kernel_cpu.cpp
+        PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-ffp-contract=off")
+endif()
 
 # The image-filter primitives reproduce OpenCV's float32 accumulation order bit
 # for bit, and least-cost breaching reproduces Whitebox's f64 arithmetic (Rust
@@ -390,11 +416,15 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_raster_flat_resolution_cpu.cpp
     src/cpu/lsdtt_fill_flat_resolution_reporting_cpu.cpp
     src/cpu/lsdtt_raster_nodata_filling_cpu.cpp
+    src/cpu/lsdtt_raster_fetch_void_fill_cpu.cpp
     src/cpu/lsdtt_raster_spectral_cpu.cpp
+    src/cpu/lsdtt_holder_exponent_cpu.cpp
+    src/cpu/lsdtt_holder_hypsometry_cpu.cpp
     src/cpu/lsdtt_raster_synthetic_surfaces_cpu.cpp
     src/cpu/lsdtt_synthetic_network_cpu.cpp
     src/cpu/lsdtt_synthetic_domain_cpu.cpp
     src/cpu/lsdtt_flowinfo_cpu.cpp
+    src/cpu/lsdtt_arcmap_d8_cpu.cpp
     src/cpu/lsdtt_flow_base.cpp
     src/cpu/lsdtt_junction_network_cpu.cpp
     src/cpu/lsdtt_junction_network_base.cpp
@@ -458,6 +488,17 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_chi_knickpoints_cpu.cpp
     src/cpu/lsdtt_chi_step_changes_cpu.cpp
     src/cpu/lsdtt_channel_gradient_cpu.cpp
+    src/cpu/lsdtt_slope_area_cpu.cpp
+    src/cpu/lsdtt_slope_stability_sinmap_cpu.cpp
+    src/cpu/lsdtt_slope_stability_rupture_cpu.cpp
+    src/cpu/lsdtt_slope_stability_catalogue_cpu.cpp
+    src/cpu/lsdtt_slope_stability_dem_change_cpu.cpp
+    src/cpu/lsdtt_slope_stability_hazard_area_cpu.cpp
+    src/cpu/lsdtt_slope_stability_scar_drape_cpu.cpp
+    src/cpu/lsdtt_slope_stability_slip_surface_cpu.cpp
+    src/cpu/lsdtt_slope_stability_columns_cpu.cpp
+    src/cpu/lsdtt_groundwater_dupuit_cpu.cpp
+    src/cpu/lsdtt_hillslope_channel_tagging_cpu.cpp
     src/cpu/lsdtt_channel_point_attributes_cpu.cpp
     src/cpu/lsdtt_sea_mask_cpu.cpp
     src/cpu/lsdtt_chi_disorder_cpu.cpp
@@ -486,6 +527,19 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_crn_diagnostics.cpp
     src/cpu/lsdtt_cosmo_raster_cpu.cpp
     src/cpu/lsdtt_cosmo_site_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_detectability_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_stratigraphy_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_network_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_active_layer_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_scenario_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_well_mixed_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_hollow_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_benda_dunne_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_event_fill_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_grain_history_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_attribution_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp
@@ -509,6 +563,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_tidal_skeleton_metrics_cpu.cpp
     src/cpu/lsdtt_landscape_drape_cpu.cpp
     src/cpu/lsdtt_stream_power_cpu.cpp
+    src/cpu/lsdtt_stream_power_tvd_cpu.cpp
     src/cpu/lsdtt_hillslope_transport_cpu.cpp
     src/cpu/lsdtt_hillslope_implicit_cpu.cpp
     src/cpu/lsdtt_lem_cpu.cpp
@@ -518,12 +573,17 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_lithology_channel_stats_cpu.cpp
     src/cpu/lsdtt_lithology_relative_erodibility_cpu.cpp
     src/cpu/lsdtt_erodibility_calibration_cpu.cpp
+    src/cpu/lsdtt_sample_basins_cpu.cpp
+    src/cpu/lsdtt_sample_basin_dams_cpu.cpp
+    src/cpu/lsdtt_outlet_dem_sizing_cpu.cpp
+    src/cpu/lsdtt_chi_steady_state_cpu.cpp
     src/cpu/lsdtt_steady_state_cpu.cpp
     src/cpu/lsdtt_hillslope_steady_state_cpu.cpp
     src/cpu/lsdtt_hillslope_newton_cpu.cpp
     src/cpu/lsdtt_perron_qimp_cpu.cpp
     src/cpu/lsdtt_ren_modular_implicit_cpu.cpp
-    src/cpu/lsdtt_hillslope_cellular_cpu.cpp
+    src/cpu/lsdtt_hillslope_explicit_fv_cpu.cpp
+    src/cpu/lsdtt_hillslope_explicit_fv_kernel_cpu.cpp
     src/cpu/lsdtt_hillslope_particle_io.cpp
     src/cpu/lsdtt_valley_spacing_cpu.cpp
     src/cpu/lsdtt_lem_timestep_cpu.cpp
@@ -663,9 +723,11 @@ lsdtt_cli(lsdtt-synthetic-networks     cli/lsdtt-synthetic-networks.cpp)
 lsdtt_cli(lsdtt-surface-metrics        cli/lsdtt-surface-metrics.cpp)
 lsdtt_cli(lsdtt-medial-axis             cli/lsdtt-medial-axis.cpp)
 lsdtt_cli(lsdtt-slope-area             cli/lsdtt-slope-area.cpp)
+lsdtt_cli(lsdtt-slope-stability        cli/lsdtt-slope-stability.cpp)
 lsdtt_cli(lsdtt-channel-extraction     cli/lsdtt-channel-extraction.cpp)
 lsdtt_cli(lsdtt-internal-drainage      cli/lsdtt-internal-drainage.cpp)
 lsdtt_cli(lsdtt-hillslope-channel-coupling cli/lsdtt-hillslope-channel-coupling.cpp)
+lsdtt_cli(lsdtt-hillslope-channel-tagging cli/lsdtt-hillslope-channel-tagging.cpp)
 lsdtt_cli(lsdtt-drainage-analysis      cli/lsdtt-drainage-analysis.cpp)
 lsdtt_cli(lsdtt-distributed-hydrology  cli/lsdtt-distributed-hydrology.cpp)
 lsdtt_cli(lsdtt-feature-finder         cli/lsdtt-feature-finder.cpp)
@@ -685,6 +747,7 @@ lsdtt_cli(lsdtt-cosmo-tool             cli/lsdtt-cosmo-tool.cpp)
 lsdtt_cli(lsdtt-cosmo-prediction       cli/lsdtt-cosmo-prediction.cpp)
 lsdtt_cli(lsdtt-cosmo-landslides       cli/lsdtt-cosmo-landslides.cpp)
 lsdtt_cli(lsdtt-cosmo-column-tool      cli/lsdtt-cosmo-column-tool.cpp)
+lsdtt_cli(lsdtt-cosmo-storage          cli/lsdtt-cosmo-storage.cpp)
 lsdtt_cli(lsdtt-marsh-topography       cli/lsdtt-marsh-topography.cpp)
 lsdtt_cli(lsdtt-linear-stats           cli/lsdtt-linear-stats.cpp)
 lsdtt_cli(lsdtt-swath-profile          cli/lsdtt-swath-profile.cpp)

@@ -343,7 +343,7 @@ lsdtt::lsdtt_help_registry make_awkward_parent_registry()
 
     // 4. Parent is not a declared key at all: several CLIs put the ALLOWED
     //    VALUES or a CONDITION in the parent slot (lsdtt-raster-preprocessing's
-    //    vertical_units, lsdtt-lem's cellular_* under "hillslope_model=cellular").
+    //    vertical_units, lsdtt-lem's explicit_fv_* under "hillslope_model=roering_explicit_fv").
     help["parent_is_an_enum_list"] = {"string","metres",
         "Parent slot holds allowed values, not a key.", "",
         "Group A", "param", "metres|feet|us_survey_feet"};
@@ -416,9 +416,9 @@ void test_every_parameter_renders_exactly_once()
           "a grandchild is indented one level deeper again");
 
     // A dependency on a non-switch parameter must nest too. This is the shape
-    // lsdtt-lem's cellular_nonlocal_* parameters have: they depend on
-    // cellular_nonlocal_fraction, which is a float, not a switch. Before the
-    // parent slot was corrected they declared "cellular_nonlocal_fraction>0" -
+    // lsdtt-lem's explicit_fv_nonlocal_* parameters have: they depend on
+    // explicit_fv_nonlocal_fraction, which is a float, not a switch. Before the
+    // parent slot was corrected they declared "explicit_fv_nonlocal_fraction>0" -
     // a CONDITION, not a key - and rendered nowhere at all.
     check(out.find("    child_of_a_param (") != std::string::npos,
           "a dependant of a non-switch parameter nests under it");
@@ -432,8 +432,8 @@ void test_every_parameter_renders_exactly_once()
 // THE PARENT SLOT NAMES A PARAMETER, NOT A VALUE SET OR A CONDITION.
 //
 // Several CLIs used to put allowed values ("metres|feet|us_survey_feet",
-// "true|false") or a condition ("hillslope_model=cellular",
-// "cellular_nonlocal_fraction>0") in the parent slot. Both read naturally and
+// "true|false") or a condition ("hillslope_model=roering_explicit_fv",
+// "explicit_fv_nonlocal_fraction>0") in the parent slot. Both read naturally and
 // both were wrong: the renderer looks the parent up as a key, so those entries
 // matched nothing and vanished from the help. They are fixed at the
 // declarations - allowed values moved to the description, conditions to the
@@ -455,7 +455,7 @@ void test_parent_slot_naming_a_non_key_still_renders()
         "Group A", "param", "metres|feet|us_survey_feet"};
     help["condition_in_parent_slot"] = {"float","0.85",
         "A condition wrongly placed in the parent slot.", "",
-        "Group A", "param", "some_model=cellular"};
+        "Group A", "param", "some_model=roering_explicit_fv"};
 
     const std::string out = render_overview(help);
     for (const auto& key : help.key_order())

@@ -1,0 +1,12 @@
+read_path: __READ_PATH__
+read_fname: tiny_dem.asc
+write_path: __WRITE_PATH__
+write_fname: cosmo_d8
+
+sample_points_fname: cosmo_tiny_points.csv
+nuclide: Be10
+scaling_scheme: stone
+threshold_contributing_pixels: 2
+sample_snap_max_search_radius_pixels: 3
+# sample_basin_keep_incomplete left at its default (false): TINY1's basin
+# reaches the open DEM edge, so it must be reported and not inverted.

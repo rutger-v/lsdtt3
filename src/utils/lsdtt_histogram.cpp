@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace lsdtt {
@@ -1034,6 +1036,252 @@ lsdtt_qq_data compute_qq(
         out.normal_reference.push_back(intercept + slope * out.standard_normal_variate[i]);
     }
 
+    return out;
+}
+
+// -----------------------------------------------------------------------------
+// compute_log_binned_quantiles: see the header. The arithmetic below is
+// lsdtt-slope-area's make_bins / percentile, kept operation for operation.
+// -----------------------------------------------------------------------------
+namespace {
+
+// lsdtt-slope-area's percentile(): two nth_element selections and
+// lo + (hi - lo) * frac. Reorders `values`.
+double slope_area_interpolated_quantile(std::vector<double>& values, double fraction)
+{
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    const double position = fraction * static_cast<double>(values.size() - 1);
+    const std::size_t lower = static_cast<std::size_t>(std::floor(position));
+    const std::size_t upper = static_cast<std::size_t>(std::ceil(position));
+    std::nth_element(values.begin(), values.begin() + lower, values.end());
+    const double low = values[lower];
+    if (upper == lower) return low;
+    std::nth_element(values.begin(), values.begin() + upper, values.end());
+    return low + (values[upper] - low) * (position - lower);
+}
+
+// The guide's type matters: the CLI bins float rasters and takes std::log of
+// the FLOAT value (float precision), while its minimum and maximum are logged
+// as doubles. GuideT = float reproduces that; GuideT = double logs in double.
+template<typename GuideT, typename ValueT>
+lsdtt_log_binned_quantiles compute_log_binned_quantiles_impl(
+    const std::vector<GuideT>& guide_values,
+    const std::vector<ValueT>& values_to_bin,
+    std::size_t n_bins,
+    const std::vector<double>& quantile_levels)
+{
+    const char* fn = "compute_log_binned_quantiles";
+    if (guide_values.size() != values_to_bin.size())
+        throw std::invalid_argument(std::string(fn) + ": guide_values and values_to_bin must have the same size");
+    require_positive_bin_count(n_bins, fn);
+    if (guide_values.empty())
+        throw std::invalid_argument(std::string(fn) + ": no values");
+    for (const double q : quantile_levels)
+        if (!(q >= 0.0 && q <= 1.0))
+            throw std::invalid_argument(std::string(fn) + ": quantile levels must be in [0, 1]");
+
+    double minimum = std::numeric_limits<double>::infinity();
+    double maximum = 0.0;
+    for (const GuideT g : guide_values)
+    {
+        if (!(g > 0) || !std::isfinite(g))
+            throw std::invalid_argument(std::string(fn) + ": guide values must be finite and > 0");
+        minimum = std::min(minimum, static_cast<double>(g));
+        maximum = std::max(maximum, static_cast<double>(g));
+    }
+    if (!(maximum > minimum))
+        throw std::invalid_argument(std::string(fn) + ": all guide values are equal (no log range)");
+
+    const int n = static_cast<int>(n_bins);
+    const double log_min = std::log(minimum);
+    const double log_max = std::log(maximum);
+    std::vector<std::vector<double>> per_bin(n_bins);
+    for (std::size_t i = 0; i < guide_values.size(); ++i)
+    {
+        const double fraction = (std::log(guide_values[i]) - log_min) / (log_max - log_min);
+        const int bin = std::min(n - 1, std::max(0, static_cast<int>(fraction * n)));
+        per_bin[static_cast<std::size_t>(bin)].push_back(static_cast<double>(values_to_bin[i]));
+    }
+
+    lsdtt_log_binned_quantiles out;
+    out.n_input_values = guide_values.size();
+    out.n_bins_requested = n_bins;
+    out.quantile_levels = quantile_levels;
+    out.quantiles.assign(quantile_levels.size(), {});
+    for (int bin = 0; bin < n; ++bin)
+    {
+        std::vector<double>& values = per_bin[static_cast<std::size_t>(bin)];
+        if (values.empty()) continue;
+        const double left = std::exp(log_min + (log_max - log_min) * bin / n);
+        const double right = std::exp(log_min + (log_max - log_min) * (bin + 1) / n);
+        out.bin_index.push_back(static_cast<std::size_t>(bin));
+        out.left_edge.push_back(left);
+        out.right_edge.push_back(right);
+        out.geometric_centre.push_back(std::sqrt(left * right));
+        out.counts.push_back(values.size());
+        for (std::size_t k = 0; k < quantile_levels.size(); ++k)
+            out.quantiles[k].push_back(slope_area_interpolated_quantile(values, quantile_levels[k]));
+    }
+    return out;
+}
+
+} // namespace
+
+lsdtt_log_binned_quantiles compute_log_binned_quantiles(
+    const std::vector<double>& guide_values,
+    const std::vector<double>& values_to_bin,
+    std::size_t n_bins,
+    const std::vector<double>& quantile_levels)
+{
+    return compute_log_binned_quantiles_impl(guide_values, values_to_bin, n_bins, quantile_levels);
+}
+
+lsdtt_log_binned_quantiles compute_log_binned_quantiles(
+    const std::vector<float>& guide_values,
+    const std::vector<float>& values_to_bin,
+    std::size_t n_bins,
+    const std::vector<double>& quantile_levels)
+{
+    return compute_log_binned_quantiles_impl(guide_values, values_to_bin, n_bins, quantile_levels);
+}
+
+log_binned_density compute_log_binned_density(const std::vector<double>& values, int bins_per_decade, bool discrete)
+{
+    if (bins_per_decade < 1) throw std::invalid_argument("compute_log_binned_density: bins_per_decade must be >= 1");
+    log_binned_density out;
+    std::vector<double> x;
+    for (double v : values)
+        if (std::isfinite(v) && v > 0.0) x.push_back(discrete ? std::round(v) : v);
+    out.n_total = x.size();
+    if (x.empty()) return out;
+    std::sort(x.begin(), x.end());
+    const double lo = discrete ? x.front() - 0.5 : x.front();
+    const double hi = discrete ? x.back() + 0.5 : x.back();
+    const double llo = std::log10(lo), lhi = std::log10(hi);
+    const int nb = std::max(1, static_cast<int>(std::ceil((lhi - llo) * bins_per_decade - 1e-9)));
+    std::vector<double> edges(static_cast<std::size_t>(nb) + 1);
+    for (int k = 0; k <= nb; ++k) edges[static_cast<std::size_t>(k)] = std::pow(10.0, llo + (lhi - llo) * k / nb);
+    edges.front() = lo;
+    edges.back() = hi;
+    std::size_t j = 0;
+    const double n = static_cast<double>(x.size());
+    for (int k = 0; k < nb; ++k)
+    {
+        const double a = edges[static_cast<std::size_t>(k)], b = edges[static_cast<std::size_t>(k) + 1];
+        double c = 0.0;
+        while (j < x.size() && (x[j] < b || (k == nb - 1 && x[j] <= b))) { c += 1.0; ++j; }
+        double w = b - a;
+        if (discrete)
+        {
+            // Integers in [a, b): ceil(a) .. ceil(b) - 1.
+            w = std::ceil(b) - std::ceil(a);
+            if (k == nb - 1) w = std::floor(b) - std::ceil(a) + 1.0;
+            if (!(w > 0.0)) continue;
+        }
+        out.lower.push_back(a);
+        out.upper.push_back(b);
+        out.centre.push_back(std::sqrt(a * b));
+        out.width.push_back(w);
+        out.count.push_back(c);
+        out.density.push_back(c / (n * w));
+    }
+    return out;
+}
+
+// -----------------------------------------------------------------------------
+// compute_equal_count_bands
+// -----------------------------------------------------------------------------
+lsdtt_equal_count_bands compute_equal_count_bands(const std::vector<double>& values,
+                                                  std::size_t n_bands)
+{
+    const std::size_t n = values.size();
+    if (n_bands < 1)
+        throw std::invalid_argument("compute_equal_count_bands: n_bands must be >= 1");
+    if (n_bands > n)
+        throw std::invalid_argument(
+            "compute_equal_count_bands: n_bands (" + std::to_string(n_bands) +
+            ") exceeds the number of values (" + std::to_string(n) + ")");
+    for (const double v : values)
+        if (std::isnan(v))
+            throw std::invalid_argument("compute_equal_count_bands: values must not be NaN");
+
+    // Sort (value, index) lexicographically: a total order, so std::sort is
+    // deterministic and ties are broken by ascending index.
+    std::vector<std::pair<double, std::size_t>> keyed(n);
+    for (std::size_t i = 0; i < n; ++i) keyed[i] = {values[i], i};
+    std::sort(keyed.begin(), keyed.end());
+
+    lsdtt_equal_count_bands out;
+    out.n_values = n;
+    out.n_bands  = n_bands;
+    out.band_start.resize(n_bands + 1);
+    const std::size_t q = n / n_bands;
+    const std::size_t r = n % n_bands;
+    for (std::size_t b = 0; b <= n_bands; ++b)
+        out.band_start[b] = b * q + (b * r) / n_bands;   // floor(b n / n_bands)
+
+    out.band_count.resize(n_bands);
+    out.band_median.resize(n_bands);
+    out.band_single_value.resize(n_bands);
+    for (std::size_t b = 0; b < n_bands; ++b)
+    {
+        const std::size_t s = out.band_start[b];
+        const std::size_t e = out.band_start[b + 1];
+        const std::size_t c = e - s;
+        out.band_count[b] = c;
+        const std::size_t mid = s + c / 2;
+        out.band_median[b] = (c % 2 == 1)
+            ? keyed[mid].first
+            : 0.5 * (keyed[mid - 1].first + keyed[mid].first);
+        out.band_single_value[b] = (keyed[s].first == keyed[e - 1].first) ? 1 : 0;
+    }
+
+    out.order.resize(n);
+    for (std::size_t k = 0; k < n; ++k) out.order[k] = keyed[k].second;
+    return out;
+}
+
+// -----------------------------------------------------------------------------
+// compute_histogram_2d
+// -----------------------------------------------------------------------------
+lsdtt_histogram_2d compute_histogram_2d(const std::vector<double>& x,
+                                        const std::vector<double>& y,
+                                        std::size_t nx, std::size_t ny,
+                                        double x_lower, double x_upper,
+                                        double y_lower, double y_upper)
+{
+    if (x.size() != y.size())
+        throw std::invalid_argument("compute_histogram_2d: x and y differ in size");
+    if (nx < 1 || ny < 1)
+        throw std::invalid_argument("compute_histogram_2d: nx and ny must be >= 1");
+    if (!std::isfinite(x_lower) || !std::isfinite(x_upper) ||
+        !std::isfinite(y_lower) || !std::isfinite(y_upper))
+        throw std::invalid_argument("compute_histogram_2d: bounds must be finite");
+    if (!(x_lower < x_upper) || !(y_lower < y_upper))
+        throw std::invalid_argument("compute_histogram_2d: each lower bound must be < its upper bound");
+
+    lsdtt_histogram_2d out;
+    out.nx = nx;
+    out.ny = ny;
+    out.x_edges = compute_equal_width_bin_edges(x_lower, x_upper, nx);
+    out.y_edges = compute_equal_width_bin_edges(y_lower, y_upper, ny);
+    out.counts.assign(nx * ny, 0);
+
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double xv = x[i];
+        const double yv = y[i];
+        // Written so NaN fails the test and counts as outside.
+        if (!(xv >= x_lower && xv <= x_upper && yv >= y_lower && yv <= y_upper))
+        {
+            ++out.n_outside;
+            continue;
+        }
+        const std::size_t ix = find_bin_index_unchecked(xv, out.x_edges);
+        const std::size_t iy = find_bin_index_unchecked(yv, out.y_edges);
+        ++out.counts[ix * ny + iy];
+        ++out.n_counted;
+    }
     return out;
 }
 

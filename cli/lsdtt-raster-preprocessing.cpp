@@ -91,6 +91,7 @@
 #include "../src/cpu/lsdtt_fill_flat_resolution_reporting_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_linear_features_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_nodata_filling_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_fetch_void_fill_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_algebra.hpp"
 #include "../src/cpu/lsdtt_raster_mosaic_cpu.hpp"
 #include "../src/cpu/lsdtt_depression_hierarchy_cpu.hpp"
@@ -402,41 +403,9 @@ int main(int argc, char* argv[])
     lsdtt::declare_min_elevation_parameter(float_default_map, help_map, 0.0f, "Threshold masking");
 
     // --- Sea mask from a vector (polygons or an open coastline) ---
-    string_default_map["sea_mask_fname"] = "";
-    help_map["sea_mask_fname"] = {"string", "",
-        "Vector file of sea (or land) polygons, or a coastline: the sea becomes nodata. Empty = off.",
-        "For DEMs with land below 0 m (a coastal DTM with a large tidal range, reclaimed land), where "
-        "min_elevation would remove real land: set min_elevation to -9999 and give the sea as a vector. "
-        "Relative to read_path unless absolute; any OGR format and CRS (reprojected); only features "
-        "meeting the DEM are read, so a national file is fine. Polygons: cells whose centre is inside. "
-        "Lines (need not be closed): the sea is what a flood from the sea side of the lines reaches "
-        "without crossing them; if it reaches the land side (a gap, or lines that do not cross the "
-        "DEM) the sea side within sea_mask_max_distance_metres is used instead, and the log says so. "
-        "The removed sea is always an outlet: interior_nodata_method fill never refills it. A file "
-        "with both polygons and lines is refused.",
-        "Sea mask", "param", ""};
-    string_default_map["sea_mask_layer"] = "";
-    help_map["sea_mask_layer"] = {"string", "",
-        "Layer of sea_mask_fname to read (empty: the first).", "",
-        "Sea mask", "param", "sea_mask_fname"};
-    string_default_map["sea_mask_side_choice"] = "auto";
-    help_map["sea_mask_side_choice"] = {"string", "auto",
-        "Which side of the vector is sea: auto, sea_inside, land_inside, sea_left, sea_right.",
-        "sea_inside / land_inside for polygons; sea_left / sea_right for lines, looking along the "
-        "direction they were digitised (OpenStreetMap coastlines have the land on the left: "
-        "sea_right). auto decides from the DEM and logs the evidence: the side whose cells are "
-        "already nodata much more often, else the side with the lower median elevation (by at "
-        "least 0.5 m); for lines per line part, from the cells within 3 cells of it. auto refuses "
-        "when neither tells the sides apart.",
-        "Sea mask", "param", "sea_mask_fname"};
-    float_default_map["sea_mask_max_distance_metres"] = 500.0f;
-    help_map["sea_mask_max_distance_metres"] = {"float", "500",
-        "Lines only: the fallback after a leak, the sea side within this distance (m) of the lines.",
-        "", "Sea mask", "param", "sea_mask_fname"};
-    bool_default_map["write_sea_mask_raster"] = false;
-    help_map["write_sea_mask_raster"] = {"bool", "false",
-        "Write the sea mask: 1 = sea, 0 = land (<write_fname>_sea_mask.tif).", "",
-        "Sea mask", "switch", "sea_mask_fname"};
+    lsdtt::declare_sea_mask_parameters(bool_default_map, float_default_map, string_default_map,
+                                       help_map,
+                                       lsdtt::void_fill_parameter_context::raster_preprocessing);
 
     float_default_map["maximum_elevation"] = 30000.0f;
     help_map["maximum_elevation"] = {"float","30000",
@@ -481,6 +450,12 @@ int main(int argc, char* argv[])
     // interior_nodata_method, nodata_fill_method_choice, nodata_fill_max_iter.
     // The fill controls also drive write_filled_nodata_raster.
     lsdtt::declare_interior_nodata_parameters(int_default_map, string_default_map, help_map);
+    // Filling from a second DEM, edge voids and the sea: extends
+    // nodata_fill_method_choice (declared just above) in place.
+    lsdtt::declare_void_fill_parameters(bool_default_map, int_default_map, float_default_map,
+                                        string_default_map, help_map,
+                                        lsdtt::void_fill_parameter_context::raster_preprocessing,
+                                        "laplacian");
 
     // --- Clip to rectangle ---
     bool_default_map["write_clipped_rectangle_raster"] = false;
@@ -1524,6 +1499,9 @@ int main(int argc, char* argv[])
     }
 
     loader.print_raster_info();
+    // The DEM's own vertical datum tag, for the void-fill datum guard (read
+    // here: a reprojected or rotated copy need not carry it).
+    const std::string dem_vertical_datum = lsdtt::read_vertical_datum_tag(active_path);
 
     // -------------------------------------------------------------------------
     // Step 1 - Projection check and reprojection
@@ -1785,16 +1763,75 @@ int main(int argc, char* argv[])
     };
     const std::size_t valid_before_masking = count_valid(dem);
 
+    // Cells min_elevation removed (1), on the DEM's grid: those touching the
+    // raster edge are sea for the void fill. Empty when nothing was removed.
+    lsdtt::lsdtt_raster_cpu min_elevation_removed;
+
     // -9999 (or lower) disables; any other value, negative included, applies.
+    std::size_t n_removed_min = 0, n_removed_min_below_minus1 = 0, n_removed_max = 0;
     if (min_elev > -9998.0f)
     {
         std::cout << "\nMasking pixels at or below " << min_elev << " m\n";
+        const std::vector<uint8_t> mask_before = dem.get_mask();
+        const std::vector<float>   z_before    = dem.get_data();
         dem = lsdtt::mask_to_nodata_using_threshold(dem, min_elev, true);
+        const std::vector<uint8_t>& mask_after = dem.get_mask();
+        std::vector<float> removed(mask_before.size(), 0.0f);
+        bool any_removed = false;
+        for (std::size_t i = 0; i < removed.size(); ++i)
+            if (mask_before[i] != 0u && mask_after[i] == 0u)
+            {
+                removed[i] = 1.0f;
+                any_removed = true;
+                ++n_removed_min;
+                if (z_before[i] < -1.0f) ++n_removed_min_below_minus1;
+            }
+        if (any_removed)
+            min_elevation_removed = lsdtt::lsdtt_raster_cpu(
+                std::move(removed), std::vector<uint8_t>(mask_before.size(), 1u), dem.get_meta());
     }
     if (max_elev < 30000.0f)
     {
         std::cout << "Masking pixels above " << max_elev << " m\n";
+        const std::size_t before = count_valid(dem);
         dem = lsdtt::mask_to_nodata_using_threshold(dem, max_elev, false);
+        n_removed_max = before - count_valid(dem);
+    }
+
+    // What was done to the elevation range, always said (Simon, 2026-12-06):
+    // lsdtt-raster-preprocessing removes cells by elevation, unlike
+    // lsdtt-fetch-raster, and land below sea level is removed with the sea
+    // unless min_elevation is lowered or switched off.
+    {
+        std::ostringstream w;
+        w << "WARNING: elevation thresholds in lsdtt-raster-preprocessing:\n";
+        if (min_elev > -9998.0f)
+        {
+            w << "  min_elevation = " << min_elev << " m"
+              << (pp.parameter_supplied("min_elevation") ? "" : " (the default)")
+              << ": " << n_removed_min << " valid cell(s) at or below it were set to NoData "
+                 "(treated as sea; those touching the DEM edge are an open boundary and are "
+                 "never refilled).\n"
+              << "  Land below sea level is removed too: polders, fens and low coasts on "
+                 "some geoids, Death Valley (-86 m), the Dead Sea (-430 m).";
+            if (n_removed_min_below_minus1 > 0)
+                w << " " << n_removed_min_below_minus1 << " of the removed cells were below "
+                     "-1 m; if they are land, lower min_elevation below the lowest land, set "
+                     "it to -9999 and give the coastline as sea_mask_fname, or both.";
+            else
+                w << " To keep it, set min_elevation below the lowest land, or to -9999 with "
+                     "the coastline as sea_mask_fname.";
+            w << "\n";
+        }
+        else
+            w << "  min_elevation is off (-9999): no cell is removed for being low; land "
+                 "below sea level is kept, and the sea is removed only by sea_mask_fname.\n";
+        if (max_elev < 30000.0f)
+            w << "  maximum_elevation = " << max_elev << " m: " << n_removed_max
+              << " valid cell(s) above it were set to NoData.\n";
+        else
+            w << "  maximum_elevation is off (30000): no cell is removed for being high.\n";
+        std::cerr << w.str();
     }
 
     if (count_valid(dem) < valid_before_masking)
@@ -1891,6 +1928,9 @@ int main(int argc, char* argv[])
                 // Crop the DEM to the polygon bbox.
                 dem = lsdtt::clip_raster_to_bbox(
                           dem, bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax);
+                if (min_elevation_removed.n_rows() > 0)
+                    min_elevation_removed = lsdtt::clip_raster_to_bbox(
+                        min_elevation_removed, bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax);
 
                 // Optionally mask pixels outside the polygon shape.
                 if (!bf["force_rectangular_raster"])
@@ -2075,6 +2115,12 @@ int main(int argc, char* argv[])
 
     // -------------------------------------------------------------------------
     // Step 3 - Interior nodata filling
+    //
+    // After the sea removal (min_elevation, sea_mask_fname), before the rest.
+    // The secondary methods, a secondary DEM or nodata_fill_scope_choice: all
+    // go through fill_voids (lsdtt_raster_fetch_void_fill_cpu), with the sea
+    // passed as a mask; otherwise apply_interior_nodata_method exactly as
+    // before. The masked sea is never in a written or reused filled DEM.
     // -------------------------------------------------------------------------
     lsdtt::lsdtt_raster_cpu nodata_filled_dem = dem;
     bool did_nodata_fill = false;
@@ -2083,12 +2129,96 @@ int main(int argc, char* argv[])
     try
     {
         const bool fill_interior = sf["interior_nodata_method"] == "fill";
-        if (fill_interior || bf["write_filled_nodata_raster"])
+        const bool want_fill = fill_interior || bf["write_filled_nodata_raster"];
+        const std::string fill_choice = sf["nodata_fill_method_choice"];
+        const bool legacy_choice =
+            fill_choice == "laplacian" || fill_choice == "iterative_weighted_average";
+        std::string secondary_path = sf["nodata_fill_secondary_raster_fname"];
+        if (!secondary_path.empty() && !std::filesystem::path(secondary_path).is_absolute() &&
+            secondary_path.rfind("/vsi", 0) != 0)
+            secondary_path = pp.get_read_path() + secondary_path;
+        const bool use_void_fill = !legacy_choice || !secondary_path.empty() ||
+                                   sf["nodata_fill_scope_choice"] != "interior";
+
+        lsdtt::lsdtt_void_fill_stage_options vf_options;
+        vf_options.fill.method = fill_choice;
+        vf_options.fill.scope = sf["nodata_fill_scope_choice"];
+        vf_options.fill.sea_tolerance_metres =
+            static_cast<double>(ff["nodata_fill_sea_tolerance_metres"]);
+        vf_options.fill.max_iter = ifs["nodata_fill_max_iter"];
+        vf_options.fill.n_threads = n_threads;
+        vf_options.resampling = sf["resampling_method"];
+        vf_options.allow_datum_mismatch = bf["nodata_fill_allow_datum_mismatch"];
+        if (use_void_fill)
         {
-            std::cout << lsdtt::apply_interior_nodata_method(
-                             nodata_filled_dem, "fill", sf["nodata_fill_method_choice"],
-                             ifs["nodata_fill_max_iter"], n_threads)
-                      << "\n";
+            // Refused before any work, naming this CLI's parameters.
+            const std::string fill_error = lsdtt::check_void_fill_options(
+                vf_options.fill, !secondary_path.empty(), "nodata_fill_secondary_raster_fname");
+            if (!fill_error.empty()) throw std::invalid_argument(fill_error);
+        }
+
+        if (want_fill && use_void_fill)
+        {
+            // The sea for fill_voids: sea_mask_fname cells, and cells removed
+            // by min_elevation that touch the raster edge through nodata.
+            // Interior cells min_elevation removed stay fillable, as before.
+            const int nr = dem.n_rows(), nc = dem.n_cols();
+            lsdtt::lsdtt_array2d<uint8_t> sea(nr, nc, 0u);
+            std::size_t n_sea = 0;
+            const lsdtt::lsdtt_array2d<uint8_t> interior = lsdtt::identify_interior_nodata(dem);
+            const bool have_removed = min_elevation_removed.n_rows() == nr &&
+                                      min_elevation_removed.n_cols() == nc;
+            for (int r = 0; r < nr; ++r)
+                for (int c = 0; c < nc; ++c)
+                {
+                    const std::size_t i = static_cast<std::size_t>(r) * nc + c;
+                    const bool sea_cell =
+                        (!sea_cells.empty() && sea_cells[i] != 0u) ||
+                        (have_removed && min_elevation_removed.get_data()[i] > 0.5f &&
+                         dem.get_mask()[i] == 0u && interior(r, c) == 0u);
+                    if (sea_cell) { sea(r, c) = 1u; ++n_sea; }
+                }
+            if (vf_options.fill.scope == "all" &&
+                (bf["run_binary_mask"] ||
+                 (bf["clip_raster_to_polygon"] && !bf["force_rectangular_raster"])))
+                std::cerr << "WARNING: nodata_fill_scope_choice: all also fills the cells "
+                             "masked out by run_binary_mask or clip_raster_to_polygon where "
+                             "the secondary covers them.\n";
+            if (bf["write_nodata_fill_code_raster"])
+                vf_options.code_raster_path = pp.make_output_path("_nodata_fill_code.tif");
+            vf_options.code_raster_format = out_fmt;
+
+            std::cout << "Void fill: " << fill_choice << " (scope " << vf_options.fill.scope
+                      << "), secondary "
+                      << (secondary_path.empty() ? std::string("none") : secondary_path)
+                      << ", " << n_sea << " sea cell(s) never filled\n";
+            // With sea_mask_fname the vector decides: every void off its sea is
+            // land, whatever its elevation (the about-0 m flood never calls it sea).
+            lsdtt::lsdtt_array2d<uint8_t> land;
+            if (!sea_cells.empty())
+            {
+                land.resize(nr, nc, uint8_t{0});
+                for (int r = 0; r < nr; ++r)
+                    for (int c = 0; c < nc; ++c)
+                        land(r, c) = sea(r, c) ? 0u : 1u;
+            }
+            const lsdtt::lsdtt_void_fill_stage_result vf = lsdtt::fill_raster_voids(
+                dem, dem_vertical_datum, secondary_path,
+                std::filesystem::path(secondary_path).filename().string(),
+                n_sea > 0 ? &sea : nullptr, sea_cells.empty() ? nullptr : &land, vf_options);
+            for (const std::string& w : vf.warnings) std::cerr << "WARNING: " << w << "\n";
+            if (!vf.ok) throw std::runtime_error(vf.message);
+            std::cout << vf.message << "\n" << std::fixed << std::setprecision(2)
+                      << "Voids: " << vf.void_percent << " % of the cells (" << vf.fill.n_void
+                      << "); filled " << vf.filled_percent << " %, left "
+                      << vf.left_percent << " %, sea " << vf.sea_percent << " % of the voids\n"
+                      << std::defaultfloat << std::setprecision(6);
+            for (const auto& kv : vf.provenance)
+                lsdtt::lsdtt_run_record::add_provenance(kv.first, kv.second);
+            if (!vf.code_raster_path.empty())
+                std::cout << "Writing: " << vf.code_raster_path << "\n";
+            // Sea cells (code 6) are nodata in vf.fill.filled already.
+            nodata_filled_dem = vf.fill.filled;
             did_nodata_fill = true;
             if (bf["write_filled_nodata_raster"])
             {
@@ -2097,22 +2227,48 @@ int main(int argc, char* argv[])
                 loader.write_full(nodata_filled_dem.get_data(),
                                   nodata_filled_dem.get_meta(), o, out_fmt);
             }
+            if (fill_interior) dem = nodata_filled_dem;
         }
-        // The later steps use the filled DEM only when asked to; "sink" (or an
-        // invalid value) goes through the helper to be reported or refused.
-        if (fill_interior)
+        else if (want_fill)
         {
-            dem = nodata_filled_dem;
-            // The masked sea is always an outlet: never refilled.
-            if (!sea_cells.empty())
-                std::cout << "Sea mask kept: " << lsdtt::apply_sea_mask(dem, sea_cells)
-                          << " filled sea cell(s) set back to nodata\n";
-        }
-        else
             std::cout << lsdtt::apply_interior_nodata_method(
-                             dem, sf["interior_nodata_method"], sf["nodata_fill_method_choice"],
+                             nodata_filled_dem, "fill", fill_choice,
                              ifs["nodata_fill_max_iter"], n_threads)
                       << "\n";
+            did_nodata_fill = true;
+            // The masked sea is always an outlet: never refilled, so it is
+            // set back before the filled DEM is written or reused.
+            if (!sea_cells.empty())
+                std::cout << "Sea mask kept: " << lsdtt::apply_sea_mask(nodata_filled_dem, sea_cells)
+                          << " filled sea cell(s) set back to nodata\n";
+            if (bf["write_filled_nodata_raster"])
+            {
+                std::string o = pp.make_output_path( "_nodata_filled.tif");
+                std::cout << "Writing: " << o << "\n";
+                loader.write_full(nodata_filled_dem.get_data(),
+                                  nodata_filled_dem.get_meta(), o, out_fmt);
+            }
+            // The later steps use the filled DEM only when asked to.
+            if (fill_interior) dem = nodata_filled_dem;
+        }
+        if (!fill_interior)
+        {
+            // "sink" (or an invalid value) goes through the helper to be
+            // reported or refused. The secondary methods are fill_voids
+            // methods, which the helper does not know: the report uses
+            // laplacian, which a sink never uses.
+            if (use_void_fill && !want_fill)
+                std::cerr << "WARNING: the void-fill parameters (nodata_fill_method_choice "
+                          << fill_choice << ", nodata_fill_secondary_raster_fname, "
+                             "nodata_fill_scope_choice) are set, but neither "
+                             "interior_nodata_method: fill nor write_filled_nodata_raster: "
+                             "true is, so nothing is filled.\n";
+            std::cout << lsdtt::apply_interior_nodata_method(
+                             dem, sf["interior_nodata_method"],
+                             legacy_choice ? fill_choice : std::string("laplacian"),
+                             ifs["nodata_fill_max_iter"], n_threads)
+                      << "\n";
+        }
     }
     catch (const std::exception& e)
     {

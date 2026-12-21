@@ -17,6 +17,13 @@
 #include <core/lsdtt_secret.hpp>
 #include <core/lsdtt_dem_grouping.hpp>
 #include <cpu/lsdtt_outlet_basin_verification_cpu.hpp>
+#include <cpu/lsdtt_raster_fetch_void_fill_cpu.hpp>
+#include <cpu/lsdtt_sea_mask_cpu.hpp>
+#include <core/lsdtt_http_fetch.hpp>
+#include <core/lsdtt_macrostrat_fetch.hpp>
+#include <core/lsdtt_octopus_fetch.hpp>
+#include <core/lsdtt_river_line_fetch.hpp>
+#include <chrono>
 
 #include "binding_common.hpp"
 #include "rotation_frames.hpp"
@@ -48,11 +55,13 @@ void warn(const std::string& text)
     if (PyErr_WarnEx(PyExc_UserWarning, text.c_str(), 2) < 0) throw nb::python_error();
 }
 
-// The limits lsdtt-fetch-raster applies to every source.
+// The limits lsdtt-fetch-raster applies to every source, and its link
+// diagnosis (on in the CLI and here; off by default in the library).
 void set_fetch_limits(lsdtt::lsdtt_fetch_options& options, std::int64_t max_output_pixels,
                       double max_download_megabytes, int max_tiles,
                       int request_delay_milliseconds)
 {
+    options.diagnose_link_failures = true;
     options.max_output_pixels = max_output_pixels;
     options.max_download_megabytes = max_download_megabytes;
     options.max_tiles = max_tiles;
@@ -71,9 +80,55 @@ Raster fetch_dem(
     double linear_feature_fetch_end_buffer, bool rotate_after_fetch,
     double source_resolution_metres, const std::string& surface_model_choice,
     const std::string& source_collection_choice, std::int64_t max_output_pixels,
-    double max_download_megabytes, int max_tiles, int request_delay_milliseconds)
+    double max_download_megabytes, int max_tiles, int request_delay_milliseconds,
+    bool run_fetched_nodata_fill, const std::string& nodata_fill_secondary_source,
+    const std::string& nodata_fill_method_choice, const std::string& nodata_fill_scope_choice,
+    double nodata_fill_sea_tolerance_metres, double nodata_fill_min_elevation,
+    const std::string& sea_mask_fname, const std::string& sea_mask_layer,
+    const std::string& sea_mask_side_choice, double sea_mask_max_distance_metres,
+    bool nodata_fill_allow_datum_mismatch, int nodata_fill_max_iter)
 {
     lsdtt::gdal_init();
+    // The fill options, checked before any download (as lsdtt-fetch-raster).
+    lsdtt::lsdtt_fetched_void_fill_options fill;
+    if (run_fetched_nodata_fill)
+    {
+        fill.secondary_source = source_from_name(nodata_fill_secondary_source);
+        fill.stage.fill.method = nodata_fill_method_choice;
+        fill.stage.fill.scope = nodata_fill_scope_choice;
+        fill.stage.fill.sea_tolerance_metres = nodata_fill_sea_tolerance_metres;
+        fill.stage.fill.max_iter = nodata_fill_max_iter;
+        if (nodata_fill_max_iter <= 0)
+            throw std::invalid_argument("nodata_fill_max_iter must be positive");
+        fill.stage.resampling = resampling;
+        fill.stage.allow_datum_mismatch = nodata_fill_allow_datum_mismatch;
+        if (!sea_mask_fname.empty())
+        {
+            fill.stage.sea_vector_path = sea_mask_fname;
+            fill.stage.sea_vector_layer = sea_mask_layer;
+            fill.stage.sea_vector_options.side =
+                lsdtt::parse_sea_side_choice(sea_mask_side_choice, "sea_mask_side_choice");
+            fill.stage.sea_vector_options.max_distance_metres = sea_mask_max_distance_metres;
+            if (nodata_fill_min_elevation != -9999.0)
+                warn("nodata_fill_min_elevation is ignored: sea_mask_fname decides the sea "
+                     "(every other void is land)");
+        }
+        else if (nodata_fill_min_elevation != -9999.0)
+            fill.stage.fill.min_elevation = nodata_fill_min_elevation;
+        const std::string fill_error = lsdtt::check_void_fill_options(
+            fill.stage.fill, true, "nodata_fill_secondary_source");
+        if (!fill_error.empty()) throw std::invalid_argument(fill_error);
+        if (fill.secondary_source == lsdtt::lsdtt_dem_source::opentopography)
+        {
+            const lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret({
+                "OT_API_KEY", "OT_API_KEY_FILE", "OpenTopography API key", false
+            });
+            if (!secret.found)
+                throw std::runtime_error("the void-fill secondary (opentopography) needs an "
+                                         "OpenTopography API key: " + secret.message);
+            fill.secondary_api_key = secret.value;
+        }
+    }
     const lsdtt::lsdtt_dem_source parsed_source = source_from_name(source);
     // grid_spacing not given: the frame's cell size, a catalogue source's
     // native resolution (source_resolution_metres if set), as
@@ -200,6 +255,21 @@ Raster fetch_dem(
 
     try
     {
+        if (run_fetched_nodata_fill)
+        {
+            const lsdtt::lsdtt_void_fill_stage_result vf =
+                lsdtt::fill_fetched_dem_voids(temporary_path, options, fill);
+            for (const std::string& w : vf.warnings)
+                warn(lsdtt::mask_secret(w, fill.secondary_api_key));
+            if (!vf.ok)
+                throw std::runtime_error(lsdtt::mask_secret(vf.message, fill.secondary_api_key));
+            if (vf.fill.n_sea > 0 && fill.stage.sea_vector_path.empty() &&
+                !std::isfinite(fill.stage.fill.min_elevation))
+                warn("the sea was found by the about-0 m rule (edge-connected voids where the "
+                     "secondary is within nodata_fill_sea_tolerance_metres of 0 m). Low coastal "
+                     "land near 0 m joined to the sea can be called sea by it; give the "
+                     "coastline as sea_mask_fname to fill every land void.");
+        }
         Raster raster = Raster::read(temporary_path);
         VSIUnlink(temporary_path.c_str());
         return raster;
@@ -209,6 +279,62 @@ Raster fetch_dem(
         VSIUnlink(temporary_path.c_str());
         throw;
     }
+}
+
+// ---- run_source_link_check (every fetch CLI) ----
+nb::list run_source_link_check(const std::string& tool, const std::string& dem_source)
+{
+    lsdtt::gdal_init();
+    std::vector<lsdtt::lsdtt_link_check_entry> entries;
+    if (tool == "fetch_raster")
+    {
+        if (!dem_source.empty())
+        {
+            const auto info = lsdtt::dem_source_info(source_from_name(dem_source));
+            entries.push_back({info.name, lsdtt::dem_source_link_probe(info)});
+        }
+        else
+            for (const auto& info : lsdtt::dem_source_catalogue())
+                entries.push_back({info.name, lsdtt::dem_source_link_probe(info)});
+    }
+    else
+    {
+        if (!dem_source.empty())
+            throw std::invalid_argument("dem_source is only used with tool='fetch_raster'");
+        if (tool == "fetch_lithology")
+            entries = {{"macrostrat_tiles", lsdtt::macrostrat_tile_link_probe()},
+                       {"macrostrat_api", lsdtt::macrostrat_api_link_probe()}};
+        else if (tool == "fetch_erosion_rates")
+            entries = {{"octopus", lsdtt::octopus_link_probe()}};
+        else if (tool == "fetch_river_lines")
+            entries = {{"gb_os_open_rivers", lsdtt::os_open_rivers_api_link_probe()}};
+        else
+            throw std::invalid_argument("tool must be fetch_raster, fetch_lithology, "
+                                        "fetch_erosion_rates or fetch_river_lines");
+    }
+    nb::list rows;
+    for (const auto& e : entries)
+    {
+        lsdtt::lsdtt_link_diagnosis d;
+        double ms = 0.0;
+        {
+            nb::gil_scoped_release release;
+            const auto start = std::chrono::steady_clock::now();
+            d = lsdtt::diagnose_link(e.spec);
+            ms = std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - start).count();
+        }
+        nb::dict row;
+        row["source"] = e.name;
+        row["url"] = lsdtt::mask_url_query(e.spec.url);
+        row["outcome"] = lsdtt::link_outcome_name(d.outcome);
+        row["http_status"] = d.http_status;
+        row["milliseconds"] = ms;
+        row["reason"] = d.reason;
+        row["reference_host_answered"] = d.reference_host_answered;
+        rows.append(row);
+    }
+    return rows;
 }
 
 Raster fetch_with_options(const lsdtt::lsdtt_fetch_options& options)
@@ -637,6 +763,17 @@ corners. Geometry is transformed to WGS84 before its bounds are calculated.
         nb::arg("max_output_pixels") = 250000000,
         nb::arg("max_download_megabytes") = 2048.0,
         nb::arg("max_tiles") = 256, nb::arg("request_delay_milliseconds") = 200,
+        nb::arg("run_fetched_nodata_fill") = false,
+        nb::arg("nodata_fill_secondary_source") = "cop30_aws",
+        nb::arg("nodata_fill_method_choice") = "delta_surface",
+        nb::arg("nodata_fill_scope_choice") = "all",
+        nb::arg("nodata_fill_sea_tolerance_metres") = 0.5,
+        nb::arg("nodata_fill_min_elevation") = -9999.0,
+        nb::arg("sea_mask_fname") = "", nb::arg("sea_mask_layer") = "",
+        nb::arg("sea_mask_side_choice") = "auto",
+        nb::arg("sea_mask_max_distance_metres") = 500.0,
+        nb::arg("nodata_fill_allow_datum_mismatch") = false,
+        nb::arg("nodata_fill_max_iter") = 10000,
         R"doc(
 Fetch a DEM for a WGS84 bounding box as an in-memory projected raster.
 
@@ -651,7 +788,9 @@ Besides the global 30 m sources there are keyless national and polar
 high-resolution DEMs (``us_3dep``, ``arctic_arcticdem``,
 ``antarctic_rema``, ``no_dtm``, ``nl_ahn``, ``es_mdt``, ``pl_nmt``,
 ``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_sct_lidar``,
-``jp_gsi``); ``dem_sources()`` lists each one's resolutions, surface models
+``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain
+model by default; its water bodies and salt pans are nodata, which
+``run_fetched_nodata_fill`` fills); ``dem_sources()`` lists each one's resolutions, surface models
 (DSM or DTM), vertical datum, coverage and attribution. Warnings from the
 fetch (partial coverage, overviews read, a LERC-compressed source this GDAL
 cannot read, older Scottish collections covering the area) are issued as
@@ -754,6 +893,47 @@ max_tiles : int, optional
     Largest number of tiles, source files or service requests allowed.
 request_delay_milliseconds : int, optional
     Pause between requests to tile services (ms).
+run_fetched_nodata_fill : bool, optional
+    Fill the fetched DEM's nodata voids (GEM-15's water bodies and salt
+    pans, lidar gaps) from a second DEM fetched over the same area, as
+    lsdtt-fetch-raster does, with the same routine. Default False. The sea is
+    never filled, and no valid cell is removed for its elevation. A secondary
+    that cannot be fetched raises ``RuntimeError``.
+nodata_fill_secondary_source : str, optional
+    The ``source`` the voids are filled from (default ``cop30_aws``,
+    Copernicus GLO-30: keyless, global, EGM2008 like GEM-15).
+nodata_fill_method_choice : str, optional
+    ``delta_surface`` (default: the secondary's shape, offset to meet the DEM
+    at each void's rim; see :func:`fill_raster_voids`), ``secondary_direct``,
+    ``laplacian``, ``iterative_weighted_average`` or ``flat_minimum``.
+nodata_fill_scope_choice : {"all", "interior"}, optional
+    ``all`` (default) fills voids touching the DEM edge too (a river leaving
+    the area); ``interior`` only voids not joined to the edge.
+nodata_fill_sea_tolerance_metres : float, optional
+    The about-0 m sea rule (default 0.5): void cells joined to the edge where
+    the secondary is nodata or within this of 0 m are sea. Used when neither
+    ``sea_mask_fname`` nor ``nodata_fill_min_elevation`` is given; a
+    ``UserWarning`` says when it found sea.
+nodata_fill_min_elevation : float, optional
+    When not -9999 (the default, off): void cells joined to the edge where
+    the secondary is nodata or below this (m) are sea, in place of the
+    about-0 m rule.
+sea_mask_fname, sea_mask_layer, sea_mask_side_choice, sea_mask_max_distance_metres : optional
+    A coastline or sea polygon file (any OGR format and CRS): void cells on
+    its sea side are sea and every other void is filled, whatever its
+    elevation. Valid cells of the DEM are not changed. As
+    lsdtt-fetch-raster.
+nodata_fill_allow_datum_mismatch : bool, optional
+    Fill even when the two sources' vertical datums differ (default False:
+    refused).
+nodata_fill_max_iter : int, optional
+    Iteration cap of the fill's solves (default 10000).
+
+When a fetch fails, the source's link is checked as in lsdtt-fetch-raster: a
+link that fails while other hosts answer raises ``RuntimeError`` with "the
+download link for this data product does not appear to be working, please
+check with the provider" and what was being downloaded. See
+:func:`run_source_link_check`.
 
 Returns
 -------
@@ -763,6 +943,36 @@ Raster
     an area outside the source's coverage or over a size limit) raise
     ``RuntimeError``; an inconsistent combination of arguments raises
     ``ValueError``.
+)doc");
+
+    module.def("run_source_link_check", &run_source_link_check,
+        nb::arg("tool") = "fetch_raster", nb::arg("dem_source") = "", R"doc(
+Check that each download link a fetch tool uses still works.
+
+The ``run_source_link_check`` of the fetch CLIs, through the same probes: one
+small keyless request per link (and, when it fails, a few well-known
+reference hosts). Downloads no data and needs no area.
+
+Parameters
+----------
+tool : str, default="fetch_raster"
+    ``fetch_raster`` (every DEM source, or only ``dem_source``),
+    ``fetch_lithology`` (the Macrostrat tiles and API),
+    ``fetch_erosion_rates`` (the OCTOPUS WFS) or ``fetch_river_lines`` (the OS
+    Downloads API for Open Rivers).
+dem_source : str, default=""
+    ``fetch_raster`` only: check this source alone.
+
+Returns
+-------
+list of dict
+    One dict per link: ``source``, ``url`` (query masked), ``outcome``
+    (``fine``; ``stale``: the link fails while other hosts answer, so the
+    provider has moved or removed the data; ``offline``: no host answered;
+    ``not_judged``: HTTP 401, 403, 407 or 429), ``http_status``,
+    ``milliseconds``, ``reason`` and ``reference_host_answered``.
+    ``pandas.DataFrame(rows)`` makes a table. An unknown ``tool`` or
+    ``dem_source`` raises ``ValueError``.
 )doc");
 
     module.def("fetch_dem_for_outlets", &fetch_dem_for_outlets,

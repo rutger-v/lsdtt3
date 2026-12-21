@@ -122,6 +122,7 @@ public:
     double initial_energy() const { return network_.initial_energy(); }
     double final_energy() const { return network_.final_energy(); }
     nb::object receivers() const { return array_2d(network_.receivers(), network_.n_rows(), network_.n_cols()); }
+    Raster arcmap_d8_flow_direction() const { return as_raster(network_.get_arcmap_d8_flowdirection_raster()); }
 private:
     lsdtt::lsdtt_synthetic_network_cpu network_;
 };
@@ -273,6 +274,8 @@ dict
         .def_prop_ro("drainage_area_cells", &SyntheticNetworkResult::drainage_area_cells, "Drainage area in cells (Raster).")
         .def_prop_ro("initial_energy", &SyntheticNetworkResult::initial_energy, "Network energy sum(A^gamma L) before optimisation.")
         .def_prop_ro("final_energy", &SyntheticNetworkResult::final_energy, "Network energy after optimisation.")
+        .def_prop_ro("arcmap_d8_flow_direction", &SyntheticNetworkResult::arcmap_d8_flow_direction,
+            "The network's own receivers as an ArcMap D8 flow-direction Raster (E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128; outlets 0), as lsdtt-synthetic-networks writes with write_arcmap_d8_flowdirection_raster. Pass it to FlowInfo.from_arcmap_d8 to analyse the optimised graph rather than the DEM re-routed by steepest descent.")
         .def_prop_ro("receivers", &SyntheticNetworkResult::receivers, nb::sig("def receivers(self) -> numpy.ndarray"),
             "Int array (n_rows, n_cols) of each cell's receiver flat index.");
     module.def("synthetic_network", &synthetic_network, nb::arg("metadata"),

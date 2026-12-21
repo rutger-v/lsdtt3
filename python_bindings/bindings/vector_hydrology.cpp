@@ -420,7 +420,7 @@ RiverLinesResult fetch_river_lines(
     double tangent_fit_length_metres, double road_intersection_tolerance_metres, bool require_mutual_best,
     const std::string& road_vector_fname, const std::string& road_layer, const std::string& road_name_field,
     const std::string& river_cache_dir, int http_timeout_seconds, int http_connect_timeout_seconds,
-    int http_max_retry)
+    int http_max_retry, double max_download_megabytes)
 {
     // The CLI's parameter names and the CLI's option builder.
     lsdtt::lsdtt_river_line_parameters p;
@@ -440,7 +440,8 @@ RiverLinesResult fetch_river_lines(
            {"max_heading_misalignment_degrees", max_heading_misalignment_degrees},
            {"road_max_facing_angle_degrees", road_max_facing_angle_degrees},
            {"tangent_fit_length_metres", tangent_fit_length_metres},
-           {"road_intersection_tolerance_metres", road_intersection_tolerance_metres}};
+           {"road_intersection_tolerance_metres", road_intersection_tolerance_metres},
+           {"max_download_megabytes", max_download_megabytes}};
     p.i = {{"output_epsg", output_epsg}, {"http_timeout_seconds", http_timeout_seconds},
            {"http_connect_timeout_seconds", http_connect_timeout_seconds}, {"http_max_retry", http_max_retry}};
     p.b = {{"digitised_downstream", digitised_downstream}, {"require_mutual_best", require_mutual_best}};
@@ -449,6 +450,7 @@ RiverLinesResult fetch_river_lines(
     lsdtt::lsdtt_river_line_fetch_options o =
         lsdtt::build_river_line_fetch_options(p, [](const std::string& f) { return f; }, warnings, &area_note);
     o.http.user_agent = "lsdtt3 python fetch_river_lines/" + lsdtt::lsdtt3_package_version();
+    o.diagnose_link_failures = true;   // as lsdtt-fetch-river-lines
 
     // The CLI's writer, into memory, read back: the same fields as the files.
     static std::uint64_t counter = 0;
@@ -645,7 +647,7 @@ BurnCorridorResult
         nb::arg("require_mutual_best") = true, nb::arg("road_vector_fname") = "", nb::arg("road_layer") = "",
         nb::arg("road_name_field") = "roadName", nb::arg("river_cache_dir") = "",
         nb::arg("http_timeout_seconds") = 60, nb::arg("http_connect_timeout_seconds") = 15,
-        nb::arg("http_max_retry") = 3,
+        nb::arg("http_max_retry") = 3, nb::arg("max_download_megabytes") = 2048.0,
         R"doc(
 Fetch or read river centrelines for an area and prepare them for burning.
 
@@ -734,6 +736,15 @@ http_connect_timeout_seconds : int, default=15
     Connection timeout (s).
 http_max_retry : int, default=3
     Download retries.
+max_download_megabytes : float, default=2048.0
+    ``gb_os_open_rivers`` only: OS publishes Open Rivers as one national file
+    (about 52 MB), downloaded once into the cache. Its size, from the OS
+    Downloads API listing, is checked against this before the download
+    (``RuntimeError`` if larger; nothing downloaded). 0 disables the check; a
+    cached file is never checked. A failed download is diagnosed as in
+    lsdtt-fetch-river-lines: a link that fails while other hosts answer gives
+    "the download link for this data product does not appear to be working,
+    please check with the provider".
 
 Returns
 -------

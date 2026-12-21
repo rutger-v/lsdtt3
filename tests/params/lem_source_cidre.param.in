@@ -1,0 +1,19 @@
+# a model that takes no rate is refused.
+read_path: __READ_PATH__
+read_fname: lemk_dem.tif
+write_path: __WRITE_PATH__
+read_initial_dem: true
+erodibility: 1e-4
+snap_initial_surface_to_steady_state: false
+boundary_conditions: oooo
+n_threads: 1
+number_of_iterations: 20
+timestep: 100
+frequency_of_output_writing: 10
+write_output_format: gtiff
+write_fname: lemscid
+enable_hillslope_transport: true
+enable_nonlinear_hillslopes: true
+critical_hillslope_slope: 0.8
+hillslope_coupling_scheme: source
+hillslope_model: cidre

@@ -12,6 +12,7 @@
 // name and default declared here.
 
 #include "lsdtt_common_parameters.hpp"
+#include "lsdtt_param_parser.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,13 @@ namespace lsdtt
 
 namespace
 {
+
+// The page that compares the snapping methods and explains the sample
+// statuses and basin completeness (docs/design_and_algorithms).
+std::string points_to_basins_url()
+{
+    return lsdtt3_documentation_url() + "design_and_algorithms/points_to_basins.html";
+}
 
 // Group label for the help entry. Prefixed groups get their own section so a
 // CLI declaring the same group twice does not collapse into one heading.
@@ -197,6 +205,269 @@ void declare_interior_nodata_parameters(
         "Maximum iterations for iterative nodata fill methods.",
         "Used when " + method_key + " is fill.",
         group, "param", method_key + "=fill"};
+}
+
+// -----------------------------------------------------------------------------
+void declare_void_fill_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, int>&         int_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context,
+    const std::string&                  method_default)
+{
+    const bool fetch = context == void_fill_parameter_context::fetch_raster;
+    const std::string group = "Void filling";
+    // What switches the fill on, and what gives the secondary, in this CLI.
+    const std::string trigger_text =
+        fetch ? "Used when run_fetched_nodata_fill is true."
+              : "Used when interior_nodata_method is fill or write_filled_nodata_raster is true.";
+    const std::string secondary_key =
+        fetch ? "nodata_fill_secondary_source" : "nodata_fill_secondary_raster_fname";
+    const std::string parent = fetch ? "run_fetched_nodata_fill" : "";
+
+    if (fetch)
+    {
+        bool_default_map["run_fetched_nodata_fill"] = false;
+        help_map["run_fetched_nodata_fill"] = {"bool", "false",
+            "Fill the NoData voids of the fetched DEM from a second DEM source.",
+            "After the fetch, nodata_fill_secondary_source is fetched over the same area "
+            "(padded by one of its pixels plus the resampling kernel, at its native "
+            "resolution, held in memory and discarded), put onto the fetched grid, and "
+            "the voids are filled with nodata_fill_method_choice; the DEM is then "
+            "rewritten with LSDTT_NODATA_FILL_* provenance. For GEM-15 (gem15), whose "
+            "water bodies, salt pans, snow/ice and some dense forest are NoData. The sea "
+            "is never filled (nodata_fill_sea_tolerance_metres). A secondary that cannot "
+            "be fetched is fatal: no unfilled DEM is left in place of the filled one. An "
+            "area with no valid cell is kept rather than refused, so it can be filled "
+            "(with nodata_fill_scope_choice: all). Not available with bounds_mode: "
+            "outlets. The cache (cache_dir) holds the raw fetch, never the filled one.",
+            group, "switch", ""};
+
+        string_default_map["nodata_fill_secondary_source"] = "cop30_aws";
+        help_map["nodata_fill_secondary_source"] = {"string", "cop30_aws",
+            "The DEM source the voids are filled from (any dem_source).",
+            "cop30_aws (the default: Copernicus GLO-30, keyless, global, EGM2008 like "
+            "GEM-15 v1.1) covers the GEM-15 voids. GLO-30 is a SURFACE model: filling a "
+            "terrain model (the gem15 default) from it carries canopy and buildings at the "
+            "void rim, which delta_surface reduces with a robust rim offset. A keyed "
+            "source (opentopography) uses the same key as dem_source (OT_API_KEY or "
+            "OT_API_KEY_FILE). A failed or stale secondary link names the void-fill "
+            "secondary in its message.",
+            group, "param", parent};
+    }
+    else
+    {
+        string_default_map["nodata_fill_secondary_raster_fname"] = "";
+        help_map["nodata_fill_secondary_raster_fname"] = {"string", "",
+            "A second DEM to fill the voids from (empty: none).",
+            "Relative to read_path unless absolute. Any GDAL raster with a CRS and any cell "
+            "size: it is warped onto the DEM grid in memory (resampling_method; cells whose "
+            "kernel touches its NoData or edge are not used), so give it a margin beyond "
+            "the DEM. Needed by delta_surface and secondary_direct and by "
+            "nodata_fill_scope_choice: all; with the other methods it only marks the sea "
+            "(nodata_fill_sea_tolerance_metres). Elevations in metres. " + trigger_text,
+            group, "param", ""};
+    }
+
+    // nodata_fill_method_choice: the same name and the same first two methods
+    // as declare_interior_nodata_parameters, plus the secondary methods.
+    string_default_map["nodata_fill_method_choice"] = method_default;
+    help_map["nodata_fill_method_choice"] = {"string", method_default,
+        "Method for filling nodata voids: laplacian, iterative_weighted_average, "
+        "delta_surface, secondary_direct or flat_minimum.",
+        "laplacian: smooth Dirichlet interpolation from the void rim. "
+        "iterative_weighted_average: fast, well-suited to thin voids. Both fill only "
+        "voids not touching the raster edge, and turn a river void into a surface at "
+        "bank height. delta_surface (needs " + secondary_key + "): the secondary's "
+        "shape kept, offset by the primary - secondary difference measured on a "
+        "2-pixel ring round each void (median, outliers beyond 3 MADs rejected) and "
+        "interpolated across the void; after Grohman, Kroenung & Strebeck (2006), "
+        "recommended for rivers and lakes. secondary_direct (needs " + secondary_key +
+        "): secondary values pasted in, leaving a step at the rim (for comparison). "
+        "flat_minimum: each void set to its lowest rim elevation (closed lakes; wrong "
+        "for rivers). With delta_surface and secondary_direct, interior voids the "
+        "secondary also misses are filled by laplacian. " + trigger_text,
+        fetch ? group : std::string("Interior nodata"), "param", parent};
+
+    // Scope: all in fetch-raster (a secondary is always there, and rivers and
+    // lakes nearly always cross a fetched box's edge: C4 filled 0-50 % of the
+    // voids with interior); interior in preprocessing (no secondary by default).
+    const std::string scope_default = fetch ? "all" : "interior";
+    string_default_map["nodata_fill_scope_choice"] = scope_default;
+    help_map["nodata_fill_scope_choice"] = {"string", scope_default,
+        "Which voids are filled: interior or all.",
+        "interior: only voids not connected to the raster edge through NoData. all: "
+        "voids touching the edge too (a river or lake leaving the DEM, an all-NoData "
+        "area); needs delta_surface or secondary_direct and " + secondary_key +
+        ", because extrapolating a membrane off the edge is refused. The sea is never "
+        "filled in either case (see sea_mask_fname" +
+        std::string(fetch ? ", nodata_fill_min_elevation" : ", min_elevation") +
+        " and nodata_fill_sea_tolerance_metres). " + trigger_text,
+        group, "param", parent};
+
+    float_default_map["nodata_fill_sea_tolerance_metres"] = 0.5f;
+    help_map["nodata_fill_sea_tolerance_metres"] = {"float", "0.5",
+        "Band around 0 m (metres, +/-) within which a secondary cell counts as sea.",
+        "A void cell is sea, and stays NoData, when a flood from the raster edge through "
+        "void cells reaches it and the secondary there is NoData or within this band of "
+        "0 m (GLO-30 stores the sea surface at 0 m). Decided per cell, so an estuary "
+        "joined to a river void is split. Land below sea level (a salt pan at -80 m, "
+        "the Dead Sea) is not within the band and is filled. On a measured coast 99.27 % "
+        "of the sea voids were within 0.5 m. Low coastal land near 0 m joined to the "
+        "sea void can be called sea: give the coastline as sea_mask_fname to fill every "
+        "land void. " +
+        std::string(fetch ? "Not used when sea_mask_fname or nodata_fill_min_elevation "
+                            "is given."
+                          : "Cells removed by sea_mask_fname, and cells removed by "
+                            "min_elevation that touch the raster edge, are always sea; "
+                            "with sea_mask_fname every other void is land.") +
+        " " + trigger_text,
+        group, "param", parent};
+
+    if (fetch)
+    {
+        float_default_map["nodata_fill_min_elevation"] = -9999.0f;
+        help_map["nodata_fill_min_elevation"] = {"float", "-9999",
+            "Edge-connected voids whose secondary is below this elevation (m) are sea and "
+            "stay NoData. -9999 = off.",
+            "Replaces the about-0 m rule (nodata_fill_sea_tolerance_metres) when set: a "
+            "void cell is sea when a flood from the raster edge through void cells reaches "
+            "it and the secondary there is NoData or below this value. Interior voids are "
+            "never sea by it. Off by default so that land below sea level is never removed "
+            "unasked; set it below the lowest land in the area (e.g. -100 for a coast whose "
+            "land dips below 0 m on the geoid). Ignored, with a warning, when sea_mask_fname "
+            "is given. " + trigger_text,
+            group, "param", parent};
+    }
+
+    bool_default_map["nodata_fill_allow_datum_mismatch"] = false;
+    help_map["nodata_fill_allow_datum_mismatch"] = {"bool", "false",
+        "Fill even when the DEM and the secondary carry different vertical datums.",
+        "Each side's LSDTT_VERTICAL_DATUM tag (stamped by lsdtt-fetch-raster) is read. "
+        "Both present and different: the fill is refused unless this is true. Either "
+        "missing (most rasters not fetched by lsdtt3): a warning names the assumption "
+        "that both are on the same datum. " + trigger_text,
+        group, "param", parent};
+
+    bool_default_map["write_nodata_fill_code_raster"] = false;
+    help_map["write_nodata_fill_code_raster"] = {"bool", "false",
+        "Write a raster of what the void fill did per cell (<write_fname>_nodata_fill_code.tif).",
+        "uint8: 0 valid in the DEM, 1 filled by an algorithm (laplacian, "
+        "iterative_weighted_average), 2 secondary + delta (delta_surface), 3 secondary "
+        "pasted in, 4 left NoData, 5 flat_minimum, 6 sea; 255 is NoData. The counts are "
+        "printed and recorded in the run summary either way. " + trigger_text,
+        group, "switch", parent};
+
+    if (fetch)
+    {
+        int_default_map["nodata_fill_max_iter"] = 10000;
+        help_map["nodata_fill_max_iter"] = {"int", "10000",
+            "Maximum iterations for iterative nodata fill methods.",
+            trigger_text, group, "param", parent};
+    }
+}
+
+// -----------------------------------------------------------------------------
+void declare_sea_mask_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context)
+{
+    const bool fetch = context == void_fill_parameter_context::fetch_raster;
+    const std::string group  = fetch ? "Void filling" : "Sea mask";
+    const std::string parent = fetch ? "run_fetched_nodata_fill" : "";
+    const std::string what =
+        fetch ? "Vector file of sea (or land) polygons, or a coastline: void cells on the sea "
+                "side stay NoData and every other void is filled. Empty = off."
+              : "Vector file of sea (or land) polygons, or a coastline: the sea becomes nodata. "
+                "Empty = off.";
+    const std::string why =
+        fetch ? "For coastal areas: every land void is filled whatever its elevation (land "
+                "below 0 m, the Dead Sea, Death Valley) and the sea never is; valid cells of "
+                "the fetched DEM are not changed. Replaces nodata_fill_min_elevation and the "
+                "about-0 m rule (nodata_fill_sea_tolerance_metres). "
+              : "For DEMs with land below 0 m (a coastal DTM with a large tidal range, "
+                "reclaimed land), where min_elevation would remove real land: set "
+                "min_elevation to -9999 and give the sea as a vector. ";
+    string_default_map["sea_mask_fname"] = "";
+    help_map["sea_mask_fname"] = {"string", "", what,
+        why +
+        "Relative to read_path unless absolute; any OGR format and CRS (reprojected); only features "
+        "meeting the DEM are read, so a national file is fine. Polygons: cells whose centre is inside. "
+        "Lines (need not be closed): the sea is what a flood from the sea side of the lines reaches "
+        "without crossing them; if it reaches the land side (a gap, or lines that do not cross the "
+        "DEM) the sea side within sea_mask_max_distance_metres is used instead, and the log says so. " +
+        std::string(fetch ? "A file with both polygons and lines is refused."
+                          : "The removed sea is always an outlet: interior_nodata_method fill "
+                            "never refills it. A file with both polygons and lines is refused."),
+        group, "param", parent};
+    const std::string sub_parent = "sea_mask_fname";
+    string_default_map["sea_mask_layer"] = "";
+    help_map["sea_mask_layer"] = {"string", "",
+        "Layer of sea_mask_fname to read (empty: the first).", "",
+        group, "param", sub_parent};
+    string_default_map["sea_mask_side_choice"] = "auto";
+    help_map["sea_mask_side_choice"] = {"string", "auto",
+        "Which side of the vector is sea: auto, sea_inside, land_inside, sea_left, sea_right.",
+        "sea_inside / land_inside for polygons; sea_left / sea_right for lines, looking along the "
+        "direction they were digitised (OpenStreetMap coastlines have the land on the left: "
+        "sea_right). auto decides from the DEM and logs the evidence: the side whose cells are "
+        "already nodata much more often, else the side with the lower median elevation (by at "
+        "least 0.5 m); for lines per line part, from the cells within 3 cells of it. auto refuses "
+        "when neither tells the sides apart.",
+        group, "param", sub_parent};
+    float_default_map["sea_mask_max_distance_metres"] = 500.0f;
+    help_map["sea_mask_max_distance_metres"] = {"float", "500",
+        "Lines only: the fallback after a leak, the sea side within this distance (m) of the lines.",
+        "", group, "param", sub_parent};
+    if (!fetch)
+    {
+        bool_default_map["write_sea_mask_raster"] = false;
+        help_map["write_sea_mask_raster"] = {"bool", "false",
+            "Write the sea mask: 1 = sea, 0 = land (<write_fname>_sea_mask.tif).", "",
+            group, "switch", sub_parent};
+    }
+}
+
+// -----------------------------------------------------------------------------
+void declare_max_download_megabytes_parameter(
+    std::map<std::string, float>& float_default_map,
+    lsdtt_help_registry&          help_map,
+    const std::string&            how_it_is_checked,
+    const std::string&            group)
+{
+    float_default_map["max_download_megabytes"] = 2048.0f;
+    help_map["max_download_megabytes"] = {"float", "2048",
+        "Refuse a fetch that would download more than this (megabytes, 10^6 bytes).",
+        how_it_is_checked + " 0 disables the check.",
+        group, "param", ""};
+}
+
+// -----------------------------------------------------------------------------
+void declare_source_link_check_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           what_is_checked)
+{
+    bool_default_map["run_source_link_check"] = false;
+    help_map["run_source_link_check"] = {"bool", "false",
+        "Check that each download link this tool uses still works, then stop.",
+        "Sends one small keyless request per link (a catalogue or capabilities document, "
+        "an API document, or the first kilobytes of one fixed file; no key and nothing "
+        "about you) and prints a table: source, the URL checked (query masked), the "
+        "outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what "
+        "it should); stale (the link fails while other hosts answer: the provider has moved "
+        "or removed the data, so the tool needs updating); offline (no host answered: check "
+        "your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or "
+        "throttling). " + what_is_checked + " Downloads no data and needs no bounding box. "
+        "Exits 0 only if every link checked is fine. Ordinary fetches make the same check "
+        "by themselves when a fetch fails, and stop with an error naming the link if it is "
+        "stale.",
+        "Network", "param", ""};
 }
 
 // -----------------------------------------------------------------------------
@@ -806,7 +1077,8 @@ void declare_basin_outlet_parameters(
         "largest_area: take the pixel with the most contributing pixels in the "
         "square of half-width basin_outlet_snap_max_search_radius_pixels, if it "
         "reaches basin_outlet_contributing_pixels_threshold (a large radius can "
-        "jump onto a bigger neighbouring river).",
+        "jump onto a bigger neighbouring river). "
+        "Choosing a method, and complete basins: " + points_to_basins_url(),
         group, "param", ""};
 
     const std::string k_basin_outlet_contributing_pixels_threshold =
@@ -843,6 +1115,104 @@ void declare_basin_outlet_parameters(
         "radius containing one or more qualifying pixels; for largest_area it "
         "is the half-width of the square searched.",
         group, "param", ""};
+}
+
+void declare_sample_basin_keep_incomplete_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix)
+{
+    const std::string key = prefixed_parameter_key(prefix, "sample_basin_keep_incomplete");
+    bool_default_map[key] = false;
+    help_map[key] = {"bool", "false",
+        "Keep (and invert) a sample whose basin reaches an open DEM edge or nodata.",
+        "By default such a basin is incomplete: part of its catchment is outside the DEM, so "
+        "its concentration cannot be compared with the basin the DEM gives, and the sample is "
+        "reported as incomplete_basin and not used. Set true only when the DEM is the whole "
+        "world of the problem, as for a synthetic landscape whose samples sit at the DEM outlet "
+        "on the edge.",
+        prefixed_group_label(prefix, "Sample basins"), "param", ""};
+}
+
+void declare_basin_outlet_snap_csv_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix)
+{
+    const std::string key = prefixed_parameter_key(prefix, "write_basin_outlet_snap_csv");
+    bool_default_map[key] = false;
+    help_map[key] = {"bool", "false",
+        "Write a per-point report of the basin outlet snapping (<write_fname>_basin_outlet_snap.csv).",
+        "One row per point read from basin_outlet_fname, in file order: the point as read, "
+        "whether it mapped onto the grid, the snapping method and its result (snapped "
+        "row/col/x/y, distance moved, search radius or downstream steps, contributing "
+        "pixels). outcome is snapped, not_on_grid, snap_failed or not_snapped (method none, "
+        "mapped pixel used as it is). It reports snapping only; a snapped outlet the "
+        "analysis later leaves out (for example one that is off the channel network) is "
+        "reported in the log.",
+        prefixed_group_label(prefix, "Basin outlets"), "param", "basin_outlet_fname"};
+}
+
+// -----------------------------------------------------------------------------
+// Carve before fill
+// -----------------------------------------------------------------------------
+void declare_breach_before_fill_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, int>&         int_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    int                                 default_max_dist)
+{
+    bool_default_map["breach_before_fill"] = true;
+    help_map["breach_before_fill"] = {"bool", "true",
+        "Breach (carve) depressions before filling pits.",
+        "The carve comes first, then the fill (fill_before_routing) takes only the "
+        "pits the carve could not solve, so large filled areas (and their "
+        "artificially low slopes) are avoided. SINMAP itself only fills: false "
+        "reproduces that.",
+        "DEM preparation", "switch", ""};
+    string_default_map["breach_algorithm_choice"] = "least_cost";
+    help_map["breach_algorithm_choice"] = {"string", "least_cost",
+        "Algorithm for depression breaching.",
+        "lindsay2016: Lindsay (2016) efficient breaching. "
+        "least_cost: Lindsay (2020) pit-centric least-cost breaching.",
+        "DEM preparation", "param", "breach_before_fill"};
+    int_default_map["breach_lc_max_dist"] = default_max_dist;
+    help_map["breach_lc_max_dist"] = {"int", "1000 (outlet) / 100 (whitebox)",
+        "Maximum breach path length in cells for least-cost breaching.",
+        "Counted in steps from the pit. Pits that need a longer path are left "
+        "unbreached (and filled if fill_before_routing is true). 1 to 32767. If "
+        "not set, 1000 with breach_lc_edge_policy outlet and 100 with whitebox. "
+        "Only used when breach_algorithm_choice is least_cost.",
+        "DEM preparation", "param", "breach_before_fill"};
+    float_default_map["breach_lc_max_cost"] = std::numeric_limits<float>::max();
+    help_map["breach_lc_max_cost"] = {"float", "unlimited",
+        "Maximum cost of a least-cost breach path.",
+        "The summed depth each cell on the path is lowered (m; m x cells with "
+        "breach_lc_minimize_dist). A pit whose cheapest path costs more is left "
+        "unbreached. Only used when breach_algorithm_choice is least_cost.",
+        "DEM preparation", "param", "breach_before_fill"};
+    bool_default_map["breach_lc_minimize_dist"] = false;
+    help_map["breach_lc_minimize_dist"] = {"bool", "false",
+        "Weight least-cost breach paths by their length.",
+        "false: a path costs the total depth lowered (m). true: each step is "
+        "weighted by its length in cells. Only used when breach_algorithm_choice "
+        "is least_cost.",
+        "DEM preparation", "param", "breach_before_fill"};
+    string_default_map["breach_lc_edge_policy"] = "outlet";
+    help_map["breach_lc_edge_policy"] = {"string", "outlet",
+        "Whether a least-cost breach may drain off the raster edge.",
+        "outlet: the raster edge is an outlet. whitebox: it is not (as in "
+        "WhiteboxTools). Only used when breach_algorithm_choice is least_cost.",
+        "DEM preparation", "param", "breach_before_fill"};
+    float_default_map["breach_lc_flat_increment"] = 0.0f;
+    help_map["breach_lc_flat_increment"] = {"float", "0.0",
+        "Elevation drop (m) per cell along a least-cost breach channel.",
+        "0 or less selects the automatic value (twice the float32 spacing at the "
+        "largest absolute elevation). Only used when breach_algorithm_choice is "
+        "least_cost.",
+        "DEM preparation", "param", "breach_before_fill"};
 }
 
 // -----------------------------------------------------------------------------
@@ -1384,6 +1754,161 @@ void declare_true_north_bearing_parameters(
         "Orientations", "param", ""};
 }
 
+void declare_holder_exponent_parameters(std::map<std::string, int>&         int_default_map,
+                                        std::map<std::string, float>&       float_default_map,
+                                        std::map<std::string, std::string>& string_default_map,
+                                        lsdtt_help_registry&                help_map)
+{
+    int_default_map["holder_min_window_radius_pixels"] = 1;
+    help_map["holder_min_window_radius_pixels"] = {"int","1",
+        "Smallest window half-width delta_1 (pixels).",
+        "The window is the (2 delta + 1) x (2 delta + 1) square centred on the "
+        "cell. Must be >= 1. Must stay at its default when the radii are given "
+        "in metres (holder_min_window_radius_metres).",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_max_window_radius_pixels"] = 16;
+    help_map["holder_max_window_radius_pixels"] = {"int","16",
+        "Largest window half-width delta_K (pixels).",
+        "Must exceed holder_min_window_radius_pixels by at least "
+        "holder_n_window_scales - 1. Cells closer than this to a non-periodic "
+        "edge lose the largest scales. Must stay at its default when the radii "
+        "are given in metres (holder_max_window_radius_metres).",
+        "Holder exponent", "param", ""};
+
+    // 0 (the default) = unset. An explicit 0 is the same as unset: parameter
+    // files written from a run carry every default, so a re-run from one
+    // supplies both keys, and the parser cannot tell a request from the default.
+    float_default_map["holder_min_window_radius_metres"] = 0.0f;
+    help_map["holder_min_window_radius_metres"] = {"float","0",
+        "Smallest window half-width delta_1 in metres; unset (0) = use the pixel radii.",
+        "Set together with holder_max_window_radius_metres to give the window "
+        "radii in metres, so DEMs of different resolution are compared over the "
+        "same physical scales. The holder_n_window_scales radii are spaced "
+        "geometrically in metres from the minimum to the maximum, each "
+        "converted to pixels with round(radius / dx), where dx is the DEM's x "
+        "cell size (the x and y cell sizes must agree to 1e-4 relative), then "
+        "forced to distinct increasing integers with the last equal to "
+        "round(maximum / dx), as for the pixel radii; so 30 to 480 m on a 30 m "
+        "DEM gives the pixel defaults 1, 2, 3, 4, 5, 7, 11, 16. 0 (the default) "
+        "means unset; both 0 = the pixel options apply. Otherwise both must be "
+        "set, finite and > 0, with the minimum less than the maximum, and "
+        "holder_min_window_radius_pixels and holder_max_window_radius_pixels "
+        "must stay at their defaults; one set and the other 0 is refused. Once "
+        "the DEM is read, a range that rounds to a minimum below 1 pixel, or to "
+        "fewer than holder_n_window_scales distinct pixel radii, is refused.",
+        "Holder exponent", "param", ""};
+
+    float_default_map["holder_max_window_radius_metres"] = 0.0f;
+    help_map["holder_max_window_radius_metres"] = {"float","0",
+        "Largest window half-width delta_K in metres; unset (0) = use the pixel radii.",
+        "See holder_min_window_radius_metres. 0 (the default) means unset; when "
+        "set, must be finite, > 0 and greater than the minimum.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_n_window_scales"] = 8;
+    help_map["holder_n_window_scales"] = {"int","8",
+        "Number of window scales K, spaced geometrically (2 to 16).",
+        "Radii are round(delta_1 r^(k-1)) with r = (delta_K/delta_1)^(1/(K-1)), "
+        "forced to distinct increasing integers, the last equal to delta_K "
+        "(in pixels, or in metres converted to pixels; see "
+        "holder_min_window_radius_metres). The defaults give 1, 2, 3, 4, 5, 7, "
+        "11, 16. The radii used are printed and recorded in the run summary.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_min_valid_scales"] = 4;
+    help_map["holder_min_valid_scales"] = {"int","4",
+        "Fewest usable scales for a cell to get an alpha (3 to holder_n_window_scales).",
+        "Two scales always fit a line exactly, so 3 is the floor.",
+        "Holder exponent", "param", ""};
+
+    float_default_map["holder_min_oscillation_metres"] = 1.0e-6f;
+    help_map["holder_min_oscillation_metres"] = {"float","1e-06",
+        "Oscillation O, or second difference D (metres), at or below which a scale is unusable at a cell.",
+        "The floor of both estimators. Flat windows have O = 0 and planes have "
+        "D = 0, with no logarithm. The default is a fixed "
+        "1e-6 m because the DEM's vertical resolution cannot be read from the "
+        "raster; set it to the vertical resolution (e.g. 0.01 for centimetre "
+        "DEMs) to keep quantisation steps out of the fit.",
+        "Holder exponent", "param", ""};
+
+    string_default_map["holder_estimator_algorithm_choice"] = "oscillation";
+    help_map["holder_estimator_algorithm_choice"] = {"string","oscillation",
+        "Holder estimator. Allowed values: oscillation, second_difference.",
+        "oscillation: O = max z - min z over the square window of each radius "
+        "delta, and alpha is the slope of log O against log delta (Kolwankar "
+        "and Levy Vehel 2002; Keylock et al.). "
+        "second_difference: at each radius delta, D = the largest of "
+        "|z(x + delta e) - 2 z(x) + z(x - delta e)| along the row and the "
+        "column and half of it along the two diagonals (whose points are "
+        "sqrt(2) delta away), and alpha is the slope of log D against log "
+        "delta. A linear trend cancels, so curved smooth surfaces give alpha "
+        "near 2 wherever they are curved, not only at stationary points, and "
+        "planes give D = 0: no usable scale, alpha nodata (counted as cells "
+        "below the floor). A scale is skipped when any of its "
+        "9 points is nodata or beyond a non-periodic edge, or D <= "
+        "holder_min_oscillation_metres. Not in Keylock et al.; noisier than "
+        "the oscillation (one lag per direction, not a window extreme).",
+        "Holder exponent", "param", ""};
+}
+
+void declare_arcmap_d8_flowdirection_input_parameter(
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map)
+{
+    string_default_map["arcmap_d8_flowdirection_fname"] = "";
+    help_map["arcmap_d8_flowdirection_fname"] = {"string","",
+        "Route on this D8 flow-direction raster instead of steepest descent on the DEM.",
+        "ArcMap D8 codes: E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128, and 0 for an "
+        "outlet (what lsdtt-channel-extraction's write_arcmap_d8_flowdirection_raster and "
+        "lsdtt-synthetic-networks' write_arcmap_d8_flowdirection_raster write). Relative "
+        "to read_path. It must be on the DEM's grid, and every DEM cell with data needs a "
+        "code. The DEM then supplies only the valid cells and the elevations; it is not "
+        "filled, because routing no longer depends on it. A step off the grid through an "
+        "'o' or 'b' boundary, or into nodata, ends at an outlet; through an 'n' boundary it "
+        "is an error; through a 'p' boundary it wraps. A cycle is an error. Empty "
+        "(default): steepest-descent routing on the DEM.",
+        "Flow routing", "param", ""};
+}
+
+void declare_holder_hypsometry_parameters(std::map<std::string, int>&         int_default_map,
+                                          std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map)
+{
+    string_default_map["holder_hypsometry_normalisation_choice"] = "percentile";
+    help_map["holder_hypsometry_normalisation_choice"] = {"string","percentile",
+        "How z and alpha are normalised to [0, 1]. Allowed values: percentile, min_max.",
+        "percentile: (v - lo) / (hi - lo) clamped to [0, 1], with lo and hi the "
+        "holder_hypsometry_normalisation_min_percentile and _max_percentile "
+        "percentiles of the used cells; resists extreme alpha at edges, flats "
+        "and single-cell spikes. min_max: lo and hi are the minimum and maximum "
+        "(Keylock et al. 2020, eqs 1-2).",
+        "Holder hypsometry", "param", ""};
+
+    float_default_map["holder_hypsometry_normalisation_min_percentile"] = 1.0f;
+    help_map["holder_hypsometry_normalisation_min_percentile"] = {"float","1",
+        "Lower percentile bound of the percentile normalisation.",
+        "Percentiles interpolate linearly between sorted values. Must satisfy 0 <= "
+        "min < max <= 100 (checked under either normalisation; ignored by min_max).",
+        "Holder hypsometry", "param", ""};
+
+    float_default_map["holder_hypsometry_normalisation_max_percentile"] = 99.0f;
+    help_map["holder_hypsometry_normalisation_max_percentile"] = {"float","99",
+        "Upper percentile bound of the percentile normalisation.",
+        "Must satisfy 0 <= min < max <= 100 (checked under either normalisation; "
+        "ignored by min_max).",
+        "Holder hypsometry", "param", ""};
+
+    int_default_map["holder_hypsometry_n_bands"] = 0;
+    help_map["holder_hypsometry_n_bands"] = {"int","0",
+        "Number of equal-count bands of alpha* and of z*; 0 = automatic.",
+        "Automatic: N / 8000 (integer division) clamped to 20..500, and at most N, "
+        "for N usable cells, so a band holds about 8000 cells (Keylock et al. "
+        "used 500 bands on a 2048 x 2048 DEM). A value above N is an error.",
+        "Holder hypsometry", "param", ""};
+}
+
 void declare_http_request_parameters(std::map<std::string, int>& int_default_map,
                                      lsdtt_help_registry&        help_map)
 {
@@ -1636,12 +2161,6 @@ void declare_erosion_rate_input_parameters(std::map<std::string, float>&       f
         string_default_map[k] = def;
         help_map[k] = {"string", def, text, guidance, group, "param", depends};
     };
-    auto flt = [&](const char* key, float def, const char* def_text, const char* text,
-                   const char* guidance) {
-        const std::string k = prefixed_parameter_key(prefix, key);
-        float_default_map[k] = def;
-        help_map[k] = {"float", def_text, text, guidance, group, "param", dep};
-    };
 
     str("erosion_rate_fname", "",
         "Basin-averaged erosion-rate samples: a CSV with latitude/longitude (EPSG:4326) or an "
@@ -1675,30 +2194,7 @@ void declare_erosion_rate_input_parameters(std::map<std::string, float>&       f
         "Column holding each sample's reported drainage area in km^2.",
         "Used for area-matched snapping and the DEM-vs-reported area check. Empty, or a column "
         "not in the file, skips both.", dep.c_str());
-    str("erosion_rate_snapping_method", "reported_area",
-        "How a sample is snapped to the channel network: reported_area, expanding_square, "
-        "downstream, largest_area or none.",
-        "reported_area takes the nearest channel cell whose drainage area is within "
-        "erosion_rate_area_mismatch_tolerance of the reported area, else the cell closest in "
-        "area. Without a reported area it falls back to expanding_square (nearest channel "
-        "cell). largest_area takes the cell with the most contributing pixels within "
-        "erosion_rate_snap_max_distance_metres.", dep.c_str());
-    flt("erosion_rate_snap_max_distance_metres", 300.0f, "300",
-        "Search radius for snapping a sample, in metres.",
-        "Converted to pixels with the cell size and rounded up, so a parameter file stays valid "
-        "across resolutions.");
-    flt("erosion_rate_area_mismatch_tolerance", 1.25f, "1.25",
-        "Ratio tolerance (> 1) between the DEM drainage area and the reported area.",
-        "A basin with A_dem / A_reported outside [1/tol, tol] is area_mismatch. Also the "
-        "matching tolerance of reported_area snapping.");
-    str("erosion_rate_area_mismatch_action", "exclude",
-        "What an area_mismatch basin does: exclude (written, kept out of every fit) or flag "
-        "(kept in the fits and flagged).", "", dep.c_str());
-    str("erosion_rate_nested_basins", "keep",
-        "Nested sample basins: keep, outermost or innermost.",
-        "keep uses all basins and resamples nesting groups in the bootstrap; outermost keeps "
-        "only basins nested in no other sample; innermost only basins containing no other "
-        "sample.", dep.c_str());
+    (void)float_default_map;   // the float keys moved to declare_sample_basin_parameters
 }
 
 void declare_erodibility_calibration_parameters(std::map<std::string, bool>&        bool_default_map,
@@ -1737,9 +2233,6 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
         "reach_median is the median k_sn of the basin's qualifying reaches (split at "
         "confluences only), with a bootstrap interval. The others are written as diagnostics "
         "either way.");
-    integer("erosion_rate_min_reach_pixels", 10,
-            "Minimum channel nodes for a basin reach to qualify.",
-            "Reaches run between confluences, sources and the outlet.");
     integer("erosion_rate_min_reaches_per_basin", 5,
             "Minimum qualifying reaches for a basin to enter the calibration.",
             "Basins with fewer are written with status too_few_reaches and enter no fit.");
@@ -1777,6 +2270,206 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
     flag("write_erodibility_calibration_property_table", true,
          "Write a draft lithology property table from the per-unit K.",
          "Needs lithology_fname.");
+}
+
+
+void declare_sample_basin_snap_parameters(std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map,
+                                          const std::string&                  prefix)
+{
+    const std::string group = prefixed_group_label(prefix, "Sample basins");
+    const std::string k_method = prefixed_parameter_key(prefix, "sample_basin_snapping_method");
+    string_default_map[k_method] = "reported_area";
+    help_map[k_method] = {"string", "reported_area",
+        "How a sample point is snapped to the channel network: reported_area, expanding_square, "
+        "downstream, largest_area or none.",
+        "The search starts at the sample's own pixel. reported_area takes the nearest channel cell "
+        "whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's "
+        "reported area, else the cell closest in area; without a reported area (always the case "
+        "for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area "
+        "takes the cell with the most contributing pixels within the search radius. In "
+        "lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a "
+        "warning). Choosing a method, the sample statuses, and complete basins: "
+            + points_to_basins_url(),
+        group, "param", ""};
+    const std::string k_radius = prefixed_parameter_key(prefix, "sample_basin_snap_max_search_radius_metres");
+    float_default_map[k_radius] = 300.0f;
+    help_map[k_radius] = {"float", "300",
+        "Search radius for snapping a sample, in metres.",
+        "Converted to pixels with the cell size and rounded up, so a parameter file stays valid "
+        "across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres "
+        "(still accepted, with a warning).",
+        group, "param", ""};
+}
+
+void declare_sample_snap_pixels_parameter(std::map<std::string, int>& int_default_map,
+                                          lsdtt_help_registry&        help_map,
+                                          const std::string&          prefix)
+{
+    const std::string k = prefixed_parameter_key(prefix, "sample_snap_max_search_radius_pixels");
+    int_default_map[k] = -1;
+    help_map[k] = {"int", "-1",
+        "Deprecated: use sample_basin_snap_max_search_radius_metres. The sample snap radius in "
+        "pixels; -1 = not set.",
+        "When set (>= 0) it is used as it is in place of the radius in metres, with a warning. "
+        "Kept so existing parameter files give the same snaps.",
+        prefixed_group_label(prefix, "Sample basins"), "param", ""};
+}
+
+void declare_sample_basin_parameters(std::map<std::string, int>&         int_default_map,
+                                     std::map<std::string, float>&       float_default_map,
+                                     std::map<std::string, std::string>& string_default_map,
+                                     lsdtt_help_registry&                help_map,
+                                     const std::string&                  prefix)
+{
+    const std::string group = prefixed_group_label(prefix, "Sample basins");
+    auto str = [&](const char* key, const char* def, const char* text, const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        string_default_map[k] = def;
+        help_map[k] = {"string", def, text, guidance, group, "param", ""};
+    };
+    auto integer = [&](const char* key, int def, const char* text, const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        int_default_map[k] = def;
+        help_map[k] = {"int", std::to_string(def), text, guidance, group, "param", ""};
+    };
+    auto flt = [&](const char* key, float def, const char* def_text, const char* text,
+                   const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        float_default_map[k] = def;
+        help_map[k] = {"float", def_text, text, guidance, group, "param", ""};
+    };
+
+    declare_sample_basin_snap_parameters(float_default_map, string_default_map, help_map, prefix);
+    flt("sample_basin_area_mismatch_tolerance", 1.25f, "1.25",
+        "Ratio tolerance (> 1) between the DEM drainage area and the reported area.",
+        "A basin with A_dem / A_reported outside [1/tol, tol] has area_check mismatch. Also the "
+        "matching tolerance of reported_area snapping. Replaces "
+        "erosion_rate_area_mismatch_tolerance (still accepted, with a warning).");
+    str("sample_basin_area_mismatch_action", "exclude",
+        "What a basin with an area mismatch does: exclude (status area_mismatch, kept out of the "
+        "nesting and of every fit) or flag (kept, area_check mismatch).",
+        "Replaces erosion_rate_area_mismatch_action (still accepted, with a warning).");
+    str("sample_basin_nesting_policy", "keep",
+        "Nested sample basins: keep, outermost or innermost.",
+        "keep uses all basins (nesting groups are recorded, and are the bootstrap clusters of the "
+        "erodibility calibration); outermost keeps only basins nested in no other sample; "
+        "innermost only basins containing no other sample. Replaces erosion_rate_nested_basins "
+        "(still accepted, with a warning).");
+    integer("sample_basin_coarse_coordinate_decimals", -1,
+            "Snap samples with coarse coordinates within a wider radius: a sample whose latitude "
+            "or longitude, as written in a CSV, has at most this many decimal places. -1 = off.",
+            "Such a sample is snapped within "
+            "sample_basin_coarse_coordinate_snap_max_search_radius_metres, every other one within "
+            "sample_basin_snap_max_search_radius_metres; area matching applies either way. The "
+            "precision of a vector layer's coordinates is unknown, so its samples always use the "
+            "normal radius.");
+    flt("sample_basin_coarse_coordinate_snap_max_search_radius_metres", 2000.0f, "2000",
+        "Search radius in metres for samples with coarse coordinates.",
+        "Used only when sample_basin_coarse_coordinate_decimals >= 0. Converted to pixels with "
+        "the cell size and rounded up.");
+    integer("sample_basin_min_reach_pixels", 10,
+            "Minimum channel nodes for a basin reach to qualify for the basin k_sn.",
+            "Reaches run between confluences, sources and the outlet. Replaces "
+            "erosion_rate_min_reach_pixels (still accepted, with a warning).");
+}
+
+void declare_sample_points_input_parameters(std::map<std::string, bool>&        bool_default_map,
+                                            std::map<std::string, std::string>& string_default_map,
+                                            lsdtt_help_registry&                help_map,
+                                            const std::string&                  prefix)
+{
+    const std::string group = prefixed_group_label(prefix, "Sample points");
+    const std::string dep = "sample_points_fname";
+    auto str = [&](const char* key, const char* def, const char* text, const char* guidance,
+                   const char* depends) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        string_default_map[k] = def;
+        help_map[k] = {"string", def, text, guidance, group, "param", depends};
+    };
+    auto flag = [&](const char* key, bool def, const char* text, const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        bool_default_map[k] = def;
+        help_map[k] = {"bool", def ? "true" : "false", text, guidance, group, "param", dep};
+    };
+
+    str("sample_points_fname", "",
+        "Sample points (e.g. gauges) for the sample-basin table: a CSV with latitude/longitude "
+        "(EPSG:4326) or an OGR point layer in any CRS. Empty = off.",
+        "One row per sample: an outlet and optionally its reported drainage area; no erosion "
+        "rate. Each sample is snapped, its basin delineated and checked against the reported "
+        "area, and the samples are nested (sample_basin_* parameters).",
+        "");
+    str("sample_points_layer_name", "", "Layer of a vector sample-points file.",
+        "Empty takes the only (or first) layer. Not used for CSV.", dep.c_str());
+    str("sample_points_id_columns", "sample_id",
+        "Comma list of the columns that identify a sample (e.g. dataset,gauge_id).",
+        "Each is read as text and written verbatim as its own output column, so leading zeros "
+        "survive. A column not in the file is an error.", dep.c_str());
+    str("sample_points_latitude_column", "latitude", "CSV column holding the sample latitude.",
+        "WGS84 decimal degrees. Not used for vector input.", dep.c_str());
+    str("sample_points_longitude_column", "longitude", "CSV column holding the sample longitude.",
+        "WGS84 decimal degrees. Not used for vector input.", dep.c_str());
+    str("sample_points_reported_area_column", "reported_area_km2",
+        "Column holding each sample's reported drainage area in km^2.",
+        "Used for area-matched snapping, the DEM-vs-reported area check and too_small_for_dem "
+        "(a reported area below threshold_contributing_pixels pixels is not snapped). Empty, or "
+        "a column not in the file, skips all three.", dep.c_str());
+    str("sample_points_passthrough_columns", "",
+        "Comma list of columns copied verbatim to <write_fname>_sample_basins.csv.",
+        "A column not in the file is an error.", dep.c_str());
+    flag("write_sample_basin_ksn_tables", true,
+         "Write the basin k_sn of every ok sample per m/n (<write_fname>_sample_basins_ksn_mn_*.csv).",
+         "Each sample outlet gets its own chi network and fit, as in the erodibility calibration; "
+         "fit_chi_networks is not needed. Reaches qualify with sample_basin_min_reach_pixels.");
+    flag("write_sample_basin_polygons", true,
+         "Write the complete sample basins as polygons (write_vector_format).",
+         "<write_fname>_sample_basins.<fgb|gpkg>, for checking the snapping in a GIS.");
+}
+
+
+void declare_dams_input_parameters(std::map<std::string, float>&       float_default_map,
+                                   std::map<std::string, std::string>& string_default_map,
+                                   lsdtt_help_registry&                help_map)
+{
+    const std::string group = "Dams";
+    auto str = [&](const char* key, const char* def, const char* text, const char* guidance, const char* depends) {
+        string_default_map[key] = def;
+        help_map[key] = {"string", def, text, guidance, group, "param", depends};
+    };
+    str("dams_fname", "",
+        "Dam points, to measure the dams upstream of each sample (sample_points_fname). Empty = off.",
+        "Built for the barriers layer of the Global Dam Watch database v1.0 "
+        "(doi:10.6084/m9.figshare.25988293), whose column names are the defaults; any point layer "
+        "or CSV (EPSG:4326) with a catchment area and a capacity will do. Dams marked planned, "
+        "under construction, removed, destroyed, replaced or subsumed (TIMELINE) are left out. "
+        "Adds to <write_fname>_sample_basins.csv the number of dams, their storage as a depth over "
+        "the basin, the largest dam and the part of the basin that drains through a dam, and writes "
+        "<write_fname>_sample_basins_dams.csv, one row per dam per basin. No basin is excluded.",
+        "sample_points_fname");
+    str("dams_layer_name", "", "Layer of a vector dams file.",
+        "Empty takes the only (or first) layer. Not used for CSV.", "dams_fname");
+    str("dams_id_column", "GDW_ID", "Column that identifies a dam.", "", "dams_fname");
+    str("dams_catchment_area_column", "CATCH_SKM", "Column holding the catchment area of each dam in km^2.",
+        "Used to move the dam onto the right channel. A value <= 0 is missing.", "dams_fname");
+    str("dams_capacity_column", "CAP_MCM", "Column holding the storage capacity of each dam in million m^3.",
+        "A value <= 0 is missing: the dam is counted in n_dams_unknown_capacity and adds no storage.",
+        "dams_fname");
+    str("dams_latitude_column", "latitude", "CSV column holding the dam latitude.",
+        "WGS84 decimal degrees. Not used for vector input.", "dams_fname");
+    str("dams_longitude_column", "longitude", "CSV column holding the dam longitude.",
+        "WGS84 decimal degrees. Not used for vector input.", "dams_fname");
+    float_default_map["dams_snap_max_search_radius_metres"] = 1000.0f;
+    help_map["dams_snap_max_search_radius_metres"] = {"float", "1000.0",
+        "How far (m) a dam may be moved to the channel with its catchment area.",
+        "Global Dam Watch points are on a grid of about 460 m. A dam with no such channel in reach "
+        "stays where its point is and is counted in n_dams_unmatched.",
+        group, "param", "dams_fname"};
+    float_default_map["dams_area_mismatch_tolerance"] = 1.5f;
+    help_map["dams_area_mismatch_tolerance"] = {"float", "1.5",
+        "Largest ratio between a dam's catchment area and the DEM drainage area of its channel pixel.",
+        "Must be > 1.", group, "param", "dams_fname"};
 }
 
 
