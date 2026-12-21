@@ -444,8 +444,15 @@ void test_sequence(const std::string& dir)
                       "must increase"), "equal levels are refused");
     check(throws_with([] { lsdtt_strat_sequence({"a", "b"}, {5.0}, {1, 0}); }, "K of unit 'b'"),
           "K <= 0 is refused");
-    check(throws_with([] { lsdtt_strat_sequence({"a", "a"}, {5.0}, {1, 1}); }, "used twice"),
-          "duplicate names are refused");
+    const lsdtt_strat_sequence repeated({"hard", "soft", "hard", "soft", "base"},
+                                        {0.0, 10.0, 20.0, 30.0}, {1, 5, 1, 5, 2});
+    check(repeated.unit_index(25.0) == 3 && repeated.names()[3] == "soft",
+          "repeated names are allowed; each row is its own layer");
+    check(repeated.distinct_names() == std::vector<std::string>({"hard", "soft", "base"}) &&
+              repeated.name_codes() == std::vector<int>({0, 1, 0, 1, 2}),
+          "layers that share a name share a name code (first-appearance order)");
+    check(throws_with([] { lsdtt_strat_sequence({"a", ""}, {5.0}, {1, 1}); }, "name is empty"),
+          "an empty name is refused");
     check(throws_with([] { lsdtt_strat_sequence({"a", "b"}, {}, {1, 1}); }, "1 contact levels"),
           "the wrong number of levels is refused");
 

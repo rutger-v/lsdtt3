@@ -103,10 +103,22 @@ cover,,0.0002
 
 | Column | Required | Meaning |
 |---|---|---|
-| `name` | yes | Unit name. Names must be unique. |
+| `name` | yes | Unit name. A name may be repeated: each row is still its own layer, with its own contacts and `K`. |
 | `top_level` | yes | `phi` of the unit's upper contact, increasing down the file. Leave it blank on the last (youngest) row: the youngest unit is unbounded above. |
 | `K` | yes | Erodibility of the unit, finite and `> 0`. |
 | `D` | no | Hillslope diffusivity (m² yr⁻¹). Read and checked, but not used yet: `D` from the parameter file applies everywhere. |
+
+Repeated names describe repeated lithologies, for example alternating
+resistant and weak beds:
+
+```text
+name,top_level,K
+hard,-150,0.00001
+soft,-100,0.0001
+hard,-50,0.00001
+soft,0,0.0001
+hard,,0.00001
+```
 
 With `n` units there are `n - 1` contacts. Unit `k` lies between the top of
 unit `k - 1` and its own top; the oldest unit extends without limit below the
@@ -354,11 +366,11 @@ the end (frame `_modelled`). Each frame has:
 |---|---|---|
 | `<write_fname>_initial_topography.tif`, `<write_fname>_model_iteration_<N>.tif`, `<write_fname>_modelled_topography.tif` | always | Elevation. |
 | `<write_fname><frame>_cumulative_uplift.tif` | always | Cumulative uplift `Uc` (m). A resumed run reads it back. |
-| `<write_fname><frame>_unit_code.tif` | `write_unit_maps` | Unit code of the rock at the surface (Int16; 0 = oldest unit, in `units_csv` order). |
+| `<write_fname><frame>_unit_code.tif` | `write_unit_maps` | Name code of the rock at the surface (Int16): one code per distinct unit name, numbered from 0 in order of first appearance in `units_csv`, so layers that share a name share a code. |
 | `<write_fname><frame>_unit_code.qml` | `write_unit_maps` | QGIS style for the unit code raster, labelling every code with its unit name. |
 | `<write_fname><frame>_erodibility.tif` | `write_erodibility_rasters` | `K` at the surface. |
 | `<write_fname><frame>_phi.tif` | `write_phi_rasters` | `phi` of the surface rock. Contacts are its contours at the `top_level` values. |
-| `<write_fname>_unit_legend.csv` | `write_unit_maps` | Once per run: `code, name, bottom_level, top_level, K` (and `D` if given). |
+| `<write_fname>_unit_legend.csv` | `write_unit_maps` | Once per run, one row per layer: `layer, code, name, bottom_level, top_level, K` (and `D` if given). `layer` is the row of `units_csv` (0 = oldest), `code` the name code used in the unit map. |
 
 **Map of unit names.** A raster holds numbers, so the unit map is written as
 codes, with two companions that carry the names: the QGIS style file next to
@@ -368,8 +380,8 @@ shows the map coloured and labelled by unit name. In other software, join the
 codes to `<write_fname>_unit_legend.csv`.
 
 The run log lists the units and the structure (with the limb dips of every
-fold) at the start, and the share of the final surface covered by each unit at
-the end.
+fold) at the start, and the share of the final surface covered by each unit
+name at the end.
 
 ## Continuation
 
@@ -469,7 +481,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `units_csv` | `string` | - | `io` | - | CSV of rock units, oldest first: name, top_level, K (and optionally D). | Required. top_level is the phi value of the unit's upper contact; leave it blank for the youngest unit, which is unbounded above. K is the erodibility of the unit in m^(1-2m) yr^-1; with use_specific_drainage_area it is K_a (Bonetti et al., 2020, PNAS), equivalent to K*dx^m (Litwin et al., 2025, ESurf), in m^(1-m) yr^-1. A D column is read and checked but not used yet: D from the parameter file applies everywhere. A relative path is relative to the working directory. |
+| `units_csv` | `string` | - | `io` | - | CSV of rock units, oldest first: name, top_level, K (and optionally D). | Required. A name may be repeated (e.g. alternating hard and soft beds); each row is still its own layer with its own contacts and K. top_level is the phi value of the unit's upper contact; leave it blank for the youngest unit, which is unbounded above. K is the erodibility of the unit in m^(1-2m) yr^-1; with use_specific_drainage_area it is K_a (Bonetti et al., 2020, PNAS), equivalent to K*dx^m (Litwin et al., 2025, ESurf), in m^(1-m) yr^-1. A D column is read and checked but not used yet: D from the parameter file applies everywhere. A relative path is relative to the working directory. |
 | `structure_csv` | `string` | - | `io` | - | CSV of deformation steps, oldest first (planar and folded). | Optional; empty gives flat-lying strata (phi = z). Columns: type (planar or folded), step, name, dip, dip_direction, overturned (planar), amplitude, wavelength, trend, plunge, axial_dip (folded), x0, y0, z0 (both). Steps are composed: phi is found by undoing them, youngest first, back to flat layers. A relative path is relative to the working directory. |
 | `structure_coordinates` | `string` | `relative` | `param` | - | How x0 and y0 in structure_csv are given: relative or absolute. | relative: metres from the lower-left (south-west) corner of the grid. absolute: map coordinates in the grid's CRS. |
 | `check_periodic_geology` | `bool` | `true` | `switch` | - | Refuse geology that does not repeat across periodic boundaries. | On a periodic axis phi must repeat over one domain length, or the units jump at the seam. Set false only if such a seam is intended. |
@@ -531,7 +543,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `frequency_of_output_writing` | `int` | `0` | `param` | - | Write elevation every N iterations; 0 disables intermediate output. | Initial and final elevation are always written, each with a cumulative uplift raster (&lt;frame&gt;_cumulative_uplift.tif), which is also what a resumed run reads back. |
-| `write_unit_maps` | `bool` | `true` | `switch` | - | Write a map of the unit at the surface with each elevation output. | &lt;frame&gt;_unit_code.tif holds the unit code (0 = oldest unit, in units_csv order) of the rock at the surface; &lt;frame&gt;_unit_code.qml beside it is a QGIS style that labels every code with its unit name, so QGIS opens the raster as a map of unit names. &lt;write_fname&gt;_unit_legend.csv lists code, name, contact levels and K. |
+| `write_unit_maps` | `bool` | `true` | `switch` | - | Write a map of the unit at the surface with each elevation output. | &lt;frame&gt;_unit_code.tif holds the name code of the rock at the surface: one code per distinct unit name, numbered from 0 in order of first appearance in units_csv, so layers that share a name share a code. &lt;frame&gt;_unit_code.qml beside it is a QGIS style that labels every code with its name, so QGIS opens the raster as a map of unit names. &lt;write_fname&gt;_unit_legend.csv lists every layer: layer, code, name, contact levels and K. |
 | `write_erodibility_rasters` | `bool` | `false` | `switch` | - | Write the erodibility K at the surface with each elevation output. | &lt;frame&gt;_erodibility.tif: the K the fluvial step used (initial and intermediate frames) or would use next (final frame). |
 | `write_phi_rasters` | `bool` | `false` | `switch` | - | Write phi of the rock at the surface with each elevation output. | &lt;frame&gt;_phi.tif: the potential field at the surface, i.e. the elevation the surface rock had before deformation. Contacts are its contour lines at the units_csv top_level values. |
 | `write_hillshade_rasters` | `bool` | `false` | `switch` | - | Write hillshade diagnostic rasters. | Written for the initial, intermediate and final topography, in the format set by diagnostics_write_output_format. |

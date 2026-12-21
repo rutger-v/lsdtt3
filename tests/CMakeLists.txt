@@ -2712,7 +2712,7 @@ add_lsdtt_cli_smoke_test(
     --expect ll_modelled_phi.tif
     --expect ll_modelled_cumulative_uplift.tif
     --expect ll_unit_legend.csv
-    --expect-file-contains "ll_unit_legend.csv:code,name,bottom_level,top_level,K"
+    --expect-file-contains "ll_unit_legend.csv:layer,code,name,bottom_level,top_level,K"
     --expect-file-contains "ll_modelled_unit_code.qml:label=\"upper sandstone\""
     --stdout-contains "Units exposed at the final surface"
     --expect-raster-size ll_modelled_topography.tif:50x40

@@ -250,7 +250,9 @@ int main(int argc, char* argv[])
     string_default_map["units_csv"] = "";
     help_map["units_csv"] = {
         "string", "", "CSV of rock units, oldest first: name, top_level, K (and optionally D).",
-        "Required. top_level is the phi value of the unit's upper contact; leave it "
+        "Required. A name may be repeated (e.g. alternating hard and soft beds); "
+        "each row is still its own layer with its own contacts and K. "
+        "top_level is the phi value of the unit's upper contact; leave it "
         "blank for the youngest unit, which is unbounded above. K is the erodibility "
         "of the unit in m^(1-2m) yr^-1; with use_specific_drainage_area it is K_a "
         "(Bonetti et al., 2020, PNAS), equivalent to K*dx^m (Litwin et al., 2025, "
@@ -446,11 +448,13 @@ int main(int argc, char* argv[])
     bool_default_map["write_unit_maps"] = true;
     help_map["write_unit_maps"] = {
         "bool", "true", "Write a map of the unit at the surface with each elevation output.",
-        "<frame>_unit_code.tif holds the unit code (0 = oldest unit, in "
-        "units_csv order) of the rock at the surface; <frame>_unit_code.qml "
-        "beside it is a QGIS style that labels every code with its unit "
-        "name, so QGIS opens the raster as a map of unit names. "
-        "<write_fname>_unit_legend.csv lists code, name, contact levels and K.",
+        "<frame>_unit_code.tif holds the name code of the rock at the surface: "
+        "one code per distinct unit name, numbered from 0 in order of first "
+        "appearance in units_csv, so layers that share a name share a code. "
+        "<frame>_unit_code.qml beside it is a QGIS style that labels every code "
+        "with its name, so QGIS opens the raster as a map of unit names. "
+        "<write_fname>_unit_legend.csv lists every layer: layer, code, name, "
+        "contact levels and K.",
         "Outputs", "switch", ""};
 
     bool_default_map["write_erodibility_rasters"] = false;
@@ -608,6 +612,10 @@ int main(int argc, char* argv[])
     // -------------------------------------------------------------------------
     std::vector<std::string> unit_names;
     std::vector<double> unit_levels, unit_K, unit_D;
+    // Units may share a name (e.g. repeated hard and soft beds). Maps of unit
+    // names are coded by name: name_codes[unit] indexes distinct_names.
+    std::vector<std::string> distinct_names;
+    std::vector<int> name_codes;
     try
     {
         const lsdtt::lsdtt_strat_sequence units =
@@ -616,6 +624,8 @@ int main(int argc, char* argv[])
         unit_levels = units.levels();
         unit_K = units.K();
         unit_D = units.D();
+        distinct_names = units.distinct_names();
+        name_codes = units.name_codes();
     }
     catch (const std::exception& e)
     {
@@ -805,11 +815,11 @@ int main(int argc, char* argv[])
             std::cerr << "FATAL: cannot write " << legend_path << "\n";
             return 1;
         }
-        legend << "code,name,bottom_level,top_level,K" << (unit_D.empty() ? "" : ",D") << "\n"
-               << std::setprecision(10);
+        legend << "layer,code,name,bottom_level,top_level,K" << (unit_D.empty() ? "" : ",D")
+               << "\n" << std::setprecision(10);
         for (std::size_t k = 0; k < unit_names.size(); ++k)
         {
-            legend << k << "," << csv_quote(unit_names[k]) << ",";
+            legend << k << "," << name_codes[k] << "," << csv_quote(unit_names[k]) << ",";
             if (k > 0) legend << unit_levels[k - 1];
             legend << ",";
             if (k + 1 < unit_names.size()) legend << unit_levels[k];
@@ -948,11 +958,12 @@ int main(int argc, char* argv[])
         {
             std::vector<float> codes(units.size(), nodata);
             for (std::size_t i = 0; i < units.size(); ++i)
-                if (units[i] >= 0) codes[i] = static_cast<float>(units[i]);
+                if (units[i] >= 0)
+                    codes[i] = static_cast<float>(name_codes[static_cast<std::size_t>(units[i])]);
             const std::string path = diagnostic_path("", frame, "_unit_code", ".tif");
             loader.write_full(codes, meta, path, geology_format,
                               lsdtt::lsdtt_pixel_type::int16);
-            write_unit_qml(path, unit_names);
+            write_unit_qml(path, distinct_names);
         }
         if (bf.at("write_erodibility_rasters"))
             loader.write_full(
@@ -1074,13 +1085,17 @@ int main(int argc, char* argv[])
     write_diagnostics(current, "_modelled");
     write_geology(current, surface_units, "_modelled");
 
-    std::vector<std::size_t> unit_counts(unit_names.size(), 0);
+    std::vector<std::size_t> unit_counts(distinct_names.size(), 0);
     std::size_t n_valid = 0;
     for (int u : surface_units)
-        if (u >= 0) { ++unit_counts[static_cast<std::size_t>(u)]; ++n_valid; }
-    std::cout << "\nUnits exposed at the final surface:\n";
-    for (std::size_t k = 0; k < unit_names.size(); ++k)
-        std::cout << "  " << std::left << std::setw(20) << unit_names[k] << std::right
+        if (u >= 0)
+        {
+            ++unit_counts[static_cast<std::size_t>(name_codes[static_cast<std::size_t>(u)])];
+            ++n_valid;
+        }
+    std::cout << "\nUnits exposed at the final surface (by name):\n";
+    for (std::size_t k = 0; k < distinct_names.size(); ++k)
+        std::cout << "  " << std::left << std::setw(20) << distinct_names[k] << std::right
                   << std::setw(8) << std::fixed << std::setprecision(2)
                   << (n_valid ? 100.0 * static_cast<double>(unit_counts[k]) /
                                     static_cast<double>(n_valid) : 0.0)

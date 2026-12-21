@@ -52,7 +52,8 @@ class lsdtt_strat_sequence
 public:
     // names, K (and D if given): n entries; levels: n - 1 entries, strictly
     // increasing and finite. K finite and > 0; D finite and >= 0. D may be
-    // empty (no diffusivity per unit). Names must be non-empty and unique.
+    // empty (no diffusivity per unit). Names must be non-empty; the same name
+    // may be used for several units (e.g. repeated hard and soft beds).
     // Throws std::invalid_argument.
     lsdtt_strat_sequence(std::vector<std::string> names,
                          std::vector<double>      levels,
@@ -65,6 +66,14 @@ public:
     [[nodiscard]] const std::vector<double>&      K()      const { return K_; }
     [[nodiscard]] const std::vector<double>&      D()      const { return D_; }
     [[nodiscard]] bool has_diffusivity() const { return !D_.empty(); }
+
+    // The distinct unit names, in order of first appearance (oldest first).
+    [[nodiscard]] std::vector<std::string> distinct_names() const;
+
+    // For every unit, the index of its name in distinct_names(). Units that
+    // share a name share a code, so a map of names can be made from a unit
+    // grid: name_code[unit_index].
+    [[nodiscard]] std::vector<int> name_codes() const;
 
     // Index of the unit containing phi, 0 to n_units - 1. The number of levels
     // <= phi, so a point exactly on a contact goes to the younger unit. Throws

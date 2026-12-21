@@ -63,13 +63,8 @@ lsdtt_strat_sequence::lsdtt_strat_sequence(std::vector<std::string> names,
         throw std::invalid_argument("stratigraphy: " + std::to_string(n) + " units need " +
                                     std::to_string(n) + " D values, got " +
                                     std::to_string(D_.size()));
-    std::set<std::string> seen;
     for (const auto& name : names_)
-    {
         if (name.empty()) throw std::invalid_argument("stratigraphy: a unit name is empty");
-        if (!seen.insert(name).second)
-            throw std::invalid_argument("stratigraphy: unit name '" + name + "' is used twice");
-    }
     for (std::size_t k = 0; k < levels_.size(); ++k)
     {
         if (!std::isfinite(levels_[k]))
@@ -90,6 +85,25 @@ lsdtt_strat_sequence::lsdtt_strat_sequence(std::vector<std::string> names,
             throw std::invalid_argument("stratigraphy: D of unit '" + names_[k] +
                                         "' must be finite and >= 0, got " + fmt(D_[k]));
     }
+}
+
+std::vector<std::string> lsdtt_strat_sequence::distinct_names() const
+{
+    std::vector<std::string> out;
+    for (const auto& name : names_)
+        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    return out;
+}
+
+std::vector<int> lsdtt_strat_sequence::name_codes() const
+{
+    const std::vector<std::string> distinct = distinct_names();
+    std::vector<int> codes;
+    codes.reserve(names_.size());
+    for (const auto& name : names_)
+        codes.push_back(static_cast<int>(std::find(distinct.begin(), distinct.end(), name) -
+                                         distinct.begin()));
+    return codes;
 }
 
 int lsdtt_strat_sequence::unit_index(double phi) const
