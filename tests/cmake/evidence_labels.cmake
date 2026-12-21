@@ -251,6 +251,7 @@ lsdtt_evidence(rigorous_bankfull_width_legacy_points_key system smoke characteri
 lsdtt_evidence(smoke_marsh_topography system smoke characterisation metamorphic)
 lsdtt_evidence(smoke_water_centreline system smoke characterisation metamorphic)
 lsdtt_evidence(smoke_advection_diffusion_resume system smoke characterisation metamorphic)  # resumed = uninterrupted hash
+lsdtt_evidence(smoke_litho_lem_resume system smoke characterisation metamorphic)  # resumed = uninterrupted hash
 lsdtt_evidence(smoke_slope_area system smoke characterisation metamorphic)
 lsdtt_evidence(smoke_slope_area_d8 system smoke characterisation)
 lsdtt_evidence(smoke_slope_area_no_flowinfo system smoke characterisation metamorphic)    # same row, flowinfo off
@@ -772,6 +773,7 @@ lsdtt_evidence(unit_lem_stream_power_tvd unit exact_solution metamorphic)
 lsdtt_evidence(rigorous_lem_stream_power_tvd_network unit exact_solution metamorphic)
 lsdtt_evidence(unit_hillslope_explicit_fv_rkl2 unit exact_solution)
 lsdtt_evidence(unit_lem_lithology_erodibility unit exact_solution negative)
+lsdtt_evidence(unit_lem_potential_lithology unit exact_solution metamorphic negative)  # closed forms; round trips, composition
 lsdtt_evidence(unit_thread_count_invariance unit metamorphic property)
 lsdtt_evidence(unit_hillslope_implicit unit exact_solution metamorphic property)        # locked
 lsdtt_evidence(unit_hillslope_newton unit metamorphic exact_solution property)          # locked

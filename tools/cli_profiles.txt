@@ -44,6 +44,7 @@ qgis lsdtt-swath-profile
 qgis lsdtt-drainage-analysis
 
 core lsdtt-advection-diffusion
+core lsdtt-litho-lem
 core lsdtt-bankfull-width
 core lsdtt-basin-extraction
 core lsdtt-basin-stats

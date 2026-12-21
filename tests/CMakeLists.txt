@@ -2675,6 +2675,85 @@ foreach(_ad_bad
 endforeach()
 
 # =============================================================================
+# lsdtt-litho-lem
+#
+# The geology is upright north-south folds tilted to the north
+# (tests/data/potential_lithology), on the same 40 x 50 red-noise surface as
+# the advection-diffusion tests. With random_seed and n_threads fixed the
+# outputs are byte-identical between runs, so the surfaces are pinned by hash.
+#
+# smoke_litho_lem is the fixture for the resume test, which reads its out/
+# directory and must reproduce the uninterrupted 30-step surface exactly: the
+# cumulative uplift it reads back is what the geology is queried with. The
+# resume parameter file gives the CSVs relative to its work directory, so the
+# data are copied next to it.
+# =============================================================================
+file(COPY "${LSDTT_TEST_DATA_DIR}/potential_lithology"
+     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+set(LSDTT_LITHO_LEM_RUN_DIR "${CMAKE_CURRENT_BINARY_DIR}/smoke_litho_lem/out")
+
+add_lsdtt_cli_smoke_test(
+    smoke_litho_lem
+    lsdtt-litho-lem
+    litho_lem_smoke.param.in
+    ll_modelled_topography.tif
+    --expect ll_initial_topography.tif
+    --expect ll_initial_unit_code.tif
+    --expect ll_initial_unit_code.qml
+    --expect ll_initial_cumulative_uplift.tif
+    --expect ll_model_iteration_10.tif
+    --expect ll_model_iteration_10_unit_code.tif
+    --expect ll_model_iteration_10_erodibility.tif
+    --expect ll_model_iteration_10_phi.tif
+    --expect ll_model_iteration_20_cumulative_uplift.tif
+    --expect ll_modelled_unit_code.tif
+    --expect ll_modelled_unit_code.qml
+    --expect ll_modelled_erodibility.tif
+    --expect ll_modelled_phi.tif
+    --expect ll_modelled_cumulative_uplift.tif
+    --expect ll_unit_legend.csv
+    --expect-file-contains "ll_unit_legend.csv:code,name,bottom_level,top_level,K"
+    --expect-file-contains "ll_modelled_unit_code.qml:label=\"upper sandstone\""
+    --stdout-contains "Units exposed at the final surface"
+    --expect-raster-size ll_modelled_topography.tif:50x40
+    --expect-sha256 ll_initial_topography.tif:d9e4784b61dd93005bea0f05ef2bff35c6e2638c5a8ccb789d97d68595795ddf
+    --expect-sha256 ll_modelled_topography.tif:33cf475b1e4325219152bf3c05168f4bf5a84bef8758b6160a1e710b69d8b07a
+    --expect-sha256 ll_modelled_unit_code.tif:ce28bd40828323a926b98c5a6623c4b0cc0cb0bd47ee95a3399340d004361cb6
+    --expect-sha256 ll_modelled_cumulative_uplift.tif:dbf6b9c6d0405c79ef55b8a894ef4f6f71eb9d6e116c91317bfeeb336b12c4e4
+)
+lsdtt_set_tests_properties(smoke_litho_lem PROPERTIES
+    FIXTURES_SETUP litho_lem_run)
+
+add_lsdtt_cli_smoke_test(
+    smoke_litho_lem_resume
+    lsdtt-litho-lem
+    litho_lem_resume.param.in
+    ../../smoke_litho_lem/out/ll_model_iteration_30.tif
+    --read-path "${LSDTT_LITHO_LEM_RUN_DIR}"
+    --stdout-contains "Resuming from intermediate output at iteration 20"
+    --stdout-contains "Resuming cumulative uplift"
+    --expect-sha256 ../../smoke_litho_lem/out/ll_model_iteration_30.tif:62f9ebf9f46486adfd3c73f8bbaf8303486687325e48d38ba4d463ba29a62de7
+)
+lsdtt_set_tests_properties(smoke_litho_lem_resume PROPERTIES
+    FIXTURES_REQUIRED litho_lem_run)
+
+foreach(_ll_bad
+        "periodic|phi is not periodic across the west-east boundaries"
+        "units|units_csv is required")
+    string(REPLACE "|" ";" _ll_bad "${_ll_bad}")
+    list(GET _ll_bad 0 _ll_case)
+    list(GET _ll_bad 1 _ll_message)
+    add_lsdtt_cli_smoke_test(
+        failure_litho_lem_bad_${_ll_case}
+        lsdtt-litho-lem
+        litho_lem_bad_${_ll_case}.param.in
+        ll_modelled_topography.tif
+        --expect-failure
+        --stderr-contains "FATAL: ${_ll_message}"
+    )
+endforeach()
+
+# =============================================================================
 # lsdtt-slope-area
 #
 # No test until 2026-10-14. Runs on the basin_stats fixture DEM (200 x 200, 30 m,
@@ -8482,6 +8561,17 @@ add_test(NAME unit_lem_lithology_erodibility
          COMMAND lsdtt-test-lithology-erodibility
                  "${CMAKE_CURRENT_BINARY_DIR}/lem_lithology_erodibility_work")
 lsdtt_set_tests_properties(unit_lem_lithology_erodibility PROPERTIES LABELS "lem")
+
+# The stratigraphic potential field and its units (lsdtt-litho-lem's library):
+# planar and folded steps against closed forms, exact round trips, composition
+# (a fold then a tilt is the fold rotated), the north-up grid, periodic checks,
+# contacts going to the younger unit, the CSV readers and the rock frame.
+add_executable(lsdtt-test-potential-lithology cpp/test_potential_lithology.cpp)
+target_link_libraries(lsdtt-test-potential-lithology PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_potential_lithology
+         COMMAND lsdtt-test-potential-lithology
+                 "${CMAKE_CURRENT_BINARY_DIR}/lem_potential_lithology_work")
+lsdtt_set_tests_properties(unit_lem_potential_lithology PROPERTIES LABELS "lem")
 
 # k_sn by lithologic unit: contact distance, node -> segment, bookkeeping, and
 # the known-answer steady states (two units, n = 1 and n = 2).

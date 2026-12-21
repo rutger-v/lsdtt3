@@ -26,3 +26,4 @@
 # One entry per line: <cli-name>  # reason
 # (none: lsdtt-cosmo-storage was released to the wheel by Simon Mudd 2026-12-10;
 #  its -h status stays "experimental")
+lsdtt-litho-lem  # new 2026-12-21; geology inputs (units and structure CSVs) still settling; awaiting review

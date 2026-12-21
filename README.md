@@ -487,6 +487,7 @@ lsdtt-drainage-analysis     my_params.driver
 |---|---|---|
 | `lsdtt-lem` | Landscape evolution model: D-infinity flow routing, implicit stream-power fluvial incision (Anand et al. 2020 / Braun & Willett 2013), Cidre linear/nonlinear hillslope transport (Carretier et al. 2016), uniform uplift. Runs from a synthetic flat or noise surface, or an input DEM. | [reference](https://lsdtopotools.github.io/lsdtt3/cli_reference/cli_reference_lsdtt_lem.html) |
 | `lsdtt-advection-diffusion` | A minimal transient landscape-evolution model. | [reference](https://lsdtopotools.github.io/lsdtt3/cli_reference/cli_reference_lsdtt_advection_diffusion.html) |
+| `lsdtt-litho-lem` | A transient landscape-evolution model whose erodibility comes from 3D folded and planar strata. | [reference](https://lsdtopotools.github.io/lsdtt3/cli_reference/cli_reference_lsdtt_litho_lem.html) |
 | `lsdtt-sediment-routing` | 1-D reach-scale bedload sediment routing, built from a port of d-CASCADE (Battista et al. 2022). | [reference](https://lsdtopotools.github.io/lsdtt3/cli_reference/cli_reference_lsdtt_sediment_routing.html) |
 
 ### Utilities

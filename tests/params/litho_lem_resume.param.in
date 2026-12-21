@@ -1,0 +1,37 @@
+# Resume test for lsdtt-litho-lem. write_path is the smoke_litho_lem run
+# directory (passed as the read path), which holds iterations 10 and 20, so the
+# CLI resumes from iteration 20 and reads ll_model_iteration_20_cumulative_uplift.tif.
+# Its final surface must equal the uninterrupted 30-step run bit for bit (the
+# hash in tests/CMakeLists.txt).
+#
+# The CSVs are given relative to the working directory (the test's work
+# directory in the build tree), because the read path is the fixture run, not
+# tests/data; tests/CMakeLists.txt copies tests/data/potential_lithology there.
+write_path: __READ_PATH__
+write_fname: ll
+n_threads: 1
+
+n_rows: 40
+n_cols: 50
+cell_size_metres: 2
+noise_target_stddev_metres: 4
+random_seed: 33
+boundary_conditions: opop
+baselevel_elevation: 0
+fill_initial_surface: true
+
+units_csv: ../potential_lithology/units.csv
+structure_csv: ../potential_lithology/structure.csv
+structure_coordinates: relative
+
+fluvial_incision_model: dinf
+hillslope_model: adi
+D: 0.025
+uplift_rate: 0.005
+m_exponent: 0.5
+n_exponent: 1
+
+timestep: 40
+number_of_iterations: 30
+frequency_of_output_writing: 10
+progress_reporting_interval: 10

@@ -1,0 +1,3 @@
+step,type,name,dip,dip_direction,amplitude,wavelength,trend,axial_dip,x0,y0,z0
+1,folded,upright north-south folds,,,3,50,0,,25,0,0
+2,planar,later tilt to the north,10,0,,,,,0,40,0
