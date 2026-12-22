@@ -2712,6 +2712,14 @@ add_lsdtt_cli_smoke_test(
     --expect ll_modelled_erodibility.tif
     --expect ll_modelled_phi.tif
     --expect ll_modelled_diffusivity.tif
+    --expect ll_initial_section_x25_unit_code.tif
+    --expect ll_model_iteration_10_section_y41_profile.csv
+    --expect ll_modelled_section_x25_unit_code.tif
+    --expect ll_modelled_section_x25_unit_code.qml
+    --expect ll_modelled_section_y41_profile.csv
+    --expect-file-contains "ll_modelled_section_y41_profile.csv:distance,along,x,y,column,row,surface_elevation,cumulative_uplift,surface_code,surface_name"
+    --expect-raster-size ll_modelled_section_x25_unit_code.tif:40x100
+    --expect-raster-size ll_modelled_section_y41_unit_code.tif:50x100
     --expect ll_modelled_cumulative_uplift.tif
     --expect ll_unit_legend.csv
     --expect-file-contains "ll_unit_legend.csv:layer,code,name,bottom_level,top_level,K,D"
@@ -2742,7 +2750,8 @@ lsdtt_set_tests_properties(smoke_litho_lem_resume PROPERTIES
 foreach(_ll_bad
         "periodic|FATAL: phi is not periodic across the west-east boundaries"
         "units|FATAL: units_csv is required"
-        "unit_diffusivity|units_no_D.csv: the column 'D' is required")
+        "unit_diffusivity|units_no_D.csv: the column 'D' is required"
+        "section|FATAL: section_x_coordinates: 120 is outside the grid")
     string(REPLACE "|" ";" _ll_bad "${_ll_bad}")
     list(GET _ll_bad 0 _ll_case)
     list(GET _ll_bad 1 _ll_message)

@@ -421,6 +421,77 @@ The run log lists the units and the structure (with the limb dips of every
 fold) at the start, and the share of the final surface covered by each unit
 name at the end.
 
+## Cross-sections
+
+`lsdtt-litho-lem` can write vertical cross-sections through the model at a
+list of x and/or y coordinates, with every elevation output (initial,
+intermediate and final frames). Each shows the rock units below the surface,
+in the same codes and colours as the unit map, and the surface itself.
+
+```text
+section_x_coordinates: 500,1200
+section_y_coordinates: 750
+section_coordinates: relative
+section_bottom_elevation_metres: -200
+section_top_elevation_metres: 400
+section_dz_metres: 2
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `section_x_coordinates` | empty | x of north-south sections, comma separated, no spaces. |
+| `section_y_coordinates` | empty | y of west-east sections, comma separated, no spaces. |
+| `section_coordinates` | `relative` | `relative`: metres from the grid's lower-left corner; `absolute`: map coordinates. |
+| `section_bottom_elevation_metres` | `0` | Bottom of every section. |
+| `section_top_elevation_metres` | `0` | Top of every section; must be above the bottom. |
+| `section_dz_metres` | `1` | Height of each elevation bin. |
+
+**Snapping.** A section runs along the grid column (for x) or row (for y)
+whose cells contain the coordinate, at the cells' centres, so the surface along
+it is exactly the elevation raster's. A coordinate on a cell edge belongs to
+the cell above (east or north of) it, and on the grid's outer edge to the edge
+cell. File names carry the snapped coordinate. Two coordinates that snap to
+the same column or row give one section. A coordinate outside the grid stops
+the run before it starts.
+
+**Fixed extent.** The bottom and top are fixed for the whole run, so every
+frame of a section has the same size and extent and the frames can be
+animated directly. If `top - bottom` is not a whole number of bins, the top is
+raised to the next bin. Set the top above the highest surface the run will
+reach; a surface above it is cut off, and the run log notes it once.
+
+**What each cell shows.** Each cell of a section shows the unit of the rock
+at its centre, found in the frame of the rock (at `z − Uc`, as for the map;
+see [The rock frame](#the-rock-frame)). Cells above the surface are nodata. The
+model itself does not use the sections: the unit at each surface pixel comes
+from its exact elevation, so `section_dz_metres` only affects the picture.
+Contacts are placed to within `dz/2` vertically and half a cell horizontally.
+A contact with apparent dip `θ` in the section plane is drawn in steps about
+`dz / tan θ` wide; `dz <= cell_size_metres × tan θ` keeps the steps no coarser
+than the columns. Steep contacts are limited by the cell size, gentle ones by
+`dz`.
+
+**Files**, per section and frame (`<s>` is `x<x>` or `y<y>`, the snapped
+coordinate, e.g. `x505`):
+
+| File | Content |
+|---|---|
+| `<write_fname><frame>_section_<s>_unit_code.tif` | Unit name codes (Int16), one row per elevation bin (top row first), one column per cell along the section. Nodata above the surface and in nodata columns. GeoTIFF without a CRS: the horizontal axis is the map coordinate along the section, the vertical axis is elevation, and pixels are `cell_size_metres` wide and `section_dz_metres` tall. |
+| `<write_fname><frame>_section_<s>_unit_code.qml` | The same QGIS style as the unit map. |
+| `<write_fname><frame>_section_<s>_profile.csv` | The surface along the section, one row per cell: `distance` (m from the first cell), `along` (the map coordinate on the section's horizontal axis), `x`, `y`, `column`, `row`, `surface_elevation`, `cumulative_uplift`, `surface_code`, `surface_name`. Nodata cells have the last four blank. |
+
+**Orientation.** A north-south (`x`) section has y on its horizontal axis,
+increasing to the right: south on the left, north on the right, as seen from
+the east. A west-east (`y`) section has x increasing to the right: west on the
+left, as seen from the south.
+
+**Viewing.** QGIS opens a section raster as a flat image with the unit
+colours and names, at the right aspect ratio. It treats the vertical axis as
+if it were northing, so open sections in a project of their own; they do not
+line up with the map. For figures, plot with, for example, matplotlib: the
+raster with `imshow` (extent from the GeoTIFF's geotransform, colours from the
+legend) and `surface_elevation` against `along` from the profile CSV.
+
 ## Continuation
 
 As in `lsdtt-advection-diffusion`, continuation is automatic when no input
@@ -470,6 +541,12 @@ write_erodibility_rasters: true
 write_diffusivity_rasters: true
 write_phi_rasters: true
 write_hillshade_rasters: true
+
+section_x_coordinates: 1500
+section_y_coordinates: 1000
+section_bottom_elevation_metres: -200
+section_top_elevation_metres: 500
+section_dz_metres: 5
 ```
 
 `units.csv` (alternating strong and weak beds above a strong basement):
@@ -497,6 +574,10 @@ repeat across it; the axial surfaces dip 60° south, so the folds verge north.
 The later tilt rotates the whole structure about an east-west axis, which also
 keeps it periodic in x. A tilt towards the east would be refused, because the
 units would then change across the west-east seam.
+
+The two cross-sections snap to the column centred on x = 1505 m and the row
+centred on y = 1005 m (`folds<frame>_section_x1505_*` and
+`folds<frame>_section_y1005_*`). The north-south one cuts across the folds.
 
 <!-- BEGIN GENERATED CLI PARAMETERS -->
 ## Parameters
@@ -590,5 +671,16 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `intermediate_hillshade_write_path` | `string` | - | `io` | - | Optional directory for hillshade outputs. | Empty uses write_path. |
 | `intermediate_drainage_area_write_path` | `string` | - | `io` | - | Optional directory for drainage-area outputs. | Empty uses write_path. |
 | `write_intermediate_png_sidecars` | `bool` | `false` | `switch` | - | Keep PNG georeferencing sidecars. | False removes .wld/.pgw and .aux.xml sidecars after writing. |
+
+### Cross-sections
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `section_x_coordinates` | `string` | - | `param` | - | x coordinates of north-south cross-sections, comma separated (e.g. 250,500). | Each section runs along the grid column whose cells contain that x, snapped to the column's centre, so its surface is exactly the elevation raster's. Written with every elevation output: &lt;frame&gt;_section_x&lt;x&gt;_unit_code.tif (units, with the unit-map QGIS style beside it) and &lt;frame&gt;_section_x&lt;x&gt;_profile.csv (the surface). &lt;x&gt; is the snapped coordinate, in the convention of section_coordinates. In the section raster the horizontal axis is y, increasing northward (the section seen from the east); the vertical axis is elevation. |
+| `section_y_coordinates` | `string` | - | `param` | - | y coordinates of west-east cross-sections, comma separated (e.g. 750). | As section_x_coordinates, along a grid row: &lt;frame&gt;_section_y&lt;y&gt;_unit_code.tif and _profile.csv. The horizontal axis is x, increasing eastward (the section seen from the south). |
+| `section_coordinates` | `string` | `relative` | `param` | - | How section coordinates are given: relative or absolute. | relative: metres from the lower-left (south-west) corner of the grid. absolute: map coordinates in the grid's CRS. |
+| `section_bottom_elevation_metres` | `float` | `0` | `param` | - | Elevation of the bottom of every cross-section (m). | Fixed for the whole run, with section_top_elevation_metres, so every frame of a section has the same size and extent. |
+| `section_top_elevation_metres` | `float` | `0` | `param` | - | Elevation of the top of every cross-section (m). | Must be above section_bottom_elevation_metres when sections are requested. Set it above the highest surface of the run: a surface above it is cut off (the run log notes it once). |
+| `section_dz_metres` | `float` | `1` | `param` | - | Height of each elevation bin in the cross-sections (m). | Each section cell shows the unit at its centre, so contacts are placed to within dz/2 vertically (and cell_size_metres/2 horizontally). A contact with apparent dip theta is drawn in steps about dz/tan(theta) wide; dz &lt;= cell_size_metres * tan(theta) keeps them no coarser than the columns. dz only affects the sections, not the model. |
 
 <!-- END GENERATED CLI PARAMETERS -->

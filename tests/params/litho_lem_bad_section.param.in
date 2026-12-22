@@ -1,0 +1,38 @@
+# Failure test for lsdtt-litho-lem: a cross-section x coordinate lies outside
+# the 100 m wide grid, so the run must be refused before it starts.
+write_path: __WRITE_PATH__
+write_fname: ll
+n_threads: 1
+
+n_rows: 40
+n_cols: 50
+cell_size_metres: 2
+noise_target_stddev_metres: 4
+random_seed: 33
+boundary_conditions: opop
+baselevel_elevation: 0
+fill_initial_surface: true
+
+units_csv: __READ_PATH__/potential_lithology/units.csv
+structure_csv: __READ_PATH__/potential_lithology/structure.csv
+structure_coordinates: relative
+
+fluvial_incision_model: dinf
+hillslope_model: adi
+uplift_rate: 0.005
+m_exponent: 0.5
+n_exponent: 1
+
+timestep: 40
+number_of_iterations: 20
+frequency_of_output_writing: 10
+progress_reporting_interval: 10
+
+write_unit_maps: true
+write_erodibility_rasters: true
+write_diffusivity_rasters: true
+write_phi_rasters: true
+
+section_x_coordinates: 25,120
+section_bottom_elevation_metres: -20
+section_top_elevation_metres: 30

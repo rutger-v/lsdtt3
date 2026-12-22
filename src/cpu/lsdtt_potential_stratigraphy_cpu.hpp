@@ -102,6 +102,8 @@ private:
 // -----------------------------------------------------------------------------
 lsdtt_strat_sequence load_strat_sequence_csv(const std::string& path);
 
+struct lsdtt_grid_section;   // below
+
 class lsdtt_potential_stratigraphy
 {
 public:
@@ -131,6 +133,22 @@ public:
         const lsdtt_raster_meta& meta, const std::vector<double>& z_rock,
         const std::vector<std::uint8_t>& mask, int n_threads = 0) const;
 
+    // Units in a vertical section along `section` (see lsdtt_grid_section).
+    // Returns n_levels rows by section.cells.size() columns, row-major, TOP row
+    // first: row k samples elevation z_k = z_bottom + (n_levels - k - 0.5) dz,
+    // the centre of the k-th bin from the top. Cell (k, j) is the unit of the
+    // rock at the centre of grid cell section.cells[j] and elevation z_k, i.e.
+    // unit_at(x_j, y_j, z_k - uplift[cell]) in the frame of the rock at t = 0,
+    // if z_k <= surface[cell] and the cell is valid; otherwise -1 (air, or a
+    // nodata column). surface, uplift and mask are full-grid sized (mask may be
+    // empty). Throws std::invalid_argument for bad sizes, dz <= 0 or
+    // n_levels <= 0.
+    [[nodiscard]] std::vector<int> unit_on_section(
+        const lsdtt_raster_meta& meta, const lsdtt_grid_section& section,
+        const std::vector<float>& surface, const std::vector<double>& uplift,
+        const std::vector<std::uint8_t>& mask, double z_bottom, double dz, int n_levels,
+        int n_threads = 0) const;
+
     // A per-unit property mapped through a unit grid from unit_on_grid
     // (-1 -> nodata_value).
     [[nodiscard]] static std::vector<float> map_units(const std::vector<int>&    units,
@@ -141,6 +159,33 @@ private:
     lsdtt_potential_field field_;
     lsdtt_strat_sequence  sequence_;
 };
+
+// -----------------------------------------------------------------------------
+// lsdtt_grid_section
+//
+// A vertical section through the grid along one column or one row, snapped to
+// the cell centres so that the surface along it is exactly the elevation
+// raster's.
+//   axis 'x': a north-south section at fixed x (one column). `along` is the
+//             y map coordinate, increasing northward.
+//   axis 'y': a west-east section at fixed y (one row). `along` is the x map
+//             coordinate, increasing eastward.
+// cells and along are in order of increasing `along`.
+// -----------------------------------------------------------------------------
+struct lsdtt_grid_section
+{
+    char                     axis = 'x';
+    int                      index = 0;          // column ('x') or row ('y')
+    double                   coordinate = 0.0;   // map x ('x') or y ('y') of that column / row centre
+    std::vector<std::size_t> cells;              // flat raster indices
+    std::vector<double>      along;              // map coordinate of each cell centre along the section
+};
+
+// The section through the column (row) whose cell contains map coordinate x (y).
+// A coordinate on the grid's outer edge belongs to the edge cell. Throws
+// std::invalid_argument if the coordinate is outside the grid or not finite.
+[[nodiscard]] lsdtt_grid_section lsdtt_section_at_x(const lsdtt_raster_meta& meta, double x);
+[[nodiscard]] lsdtt_grid_section lsdtt_section_at_y(const lsdtt_raster_meta& meta, double y);
 
 // -----------------------------------------------------------------------------
 // lsdtt_rock_frame

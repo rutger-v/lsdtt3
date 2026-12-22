@@ -567,6 +567,95 @@ void test_stratigraphy_and_rock_frame()
 }
 } // namespace
 
+// -----------------------------------------------------------------------------
+void test_sections()
+{
+    std::cout << "Cross-sections\n";
+    // 4 rows x 5 columns of 10 m cells, lower-left corner (1000, 2000).
+    const auto m = grid(4, 5, 10.0);
+
+    const auto sx = lsdtt_section_at_x(m, 1027.0);
+    check(sx.axis == 'x' && sx.index == 2 && near(sx.coordinate, 1025.0),
+          "x section snaps to the column containing x, at its centre");
+    check(sx.cells == std::vector<std::size_t>({17, 12, 7, 2}) && near(sx.along.front(), 2005.0) &&
+              near(sx.along.back(), 2035.0),
+          "x section runs south to north (bottom row first)");
+    check(lsdtt_section_at_x(m, 1050.0).index == 4 && lsdtt_section_at_x(m, 1000.0).index == 0,
+          "x on the grid's outer edges belongs to the edge columns");
+    const auto sy = lsdtt_section_at_y(m, 2001.0);
+    check(sy.axis == 'y' && sy.index == 3 && near(sy.coordinate, 2005.0) &&
+              sy.cells == std::vector<std::size_t>({15, 16, 17, 18, 19}) && near(sy.along[1], 1015.0),
+          "y section: the southernmost row, west to east");
+    check(lsdtt_section_at_y(m, 2040.0).index == 0, "y on the northern edge belongs to row 0");
+    check(throws_with([&] { (void)lsdtt_section_at_x(m, 999.0); }, "outside the grid") &&
+              throws_with([&] { (void)lsdtt_section_at_y(m, 2040.5); }, "outside the grid"),
+          "coordinates outside the grid are refused");
+
+    // Flat strata (phi = z): contacts at 0 and 10. Surface and uplift vary along
+    // the section; one cell is masked.
+    const lsdtt_potential_stratigraphy flat(
+        lsdtt_potential_field(),
+        lsdtt_strat_sequence({"low", "mid", "high"}, {0.0, 10.0}, {1e-6, 2e-6, 3e-6}, {0.1, 0.1, 0.1}));
+    std::vector<float> surface(20, 0.0f);
+    std::vector<double> uplift(20, 0.0);
+    std::vector<std::uint8_t> mask(20, 1);
+    surface[17] = 14.0f;                     // section cell 0
+    surface[12] = 14.0f; uplift[12] = 5.0;   // section cell 1: rock raised 5 m
+    surface[7] = 3.0f;                       // section cell 2
+    mask[2] = 0;                             // section cell 3
+    // Bins of 2 m from -4 to 16: 10 rows, centres 15, 13, ..., -3 (top first).
+    const auto u = flat.unit_on_section(m, sx, surface, uplift, mask, -4.0, 2.0, 10, 1);
+    auto at = [&](int k, int j) { return u[static_cast<std::size_t>(k) * 4 + static_cast<std::size_t>(j)]; };
+    check(at(0, 0) == -1 && at(1, 0) == 2 && at(2, 0) == 2 && at(3, 0) == 1 && at(7, 0) == 1 &&
+              at(8, 0) == 0 && at(9, 0) == 0,
+          "air above the surface; units by bin centre (contact at z = 0 goes to the younger unit)");
+    // Rows k = 1, 5, 6 sample z = 13, 5, 3: rock from z = 8, 0, -2 at t = 0.
+    check(at(1, 1) == 1 && at(5, 1) == 1 && at(6, 1) == 0,
+          "uplift shifts the column: z = 13 is rock from z = 8 at t = 0");
+    // Surface at 3: the bin centred on 3 is rock, the one on 5 is air.
+    check(at(5, 2) == -1 && at(6, 2) == 1 && at(7, 2) == 1 && at(8, 2) == 0,
+          "a low surface leaves more air");
+    bool masked_empty = true;
+    for (int k = 0; k < 10; ++k) masked_empty = masked_empty && at(k, 3) == -1;
+    check(masked_empty, "a masked column is empty");
+
+    // Folded geology: every section cell equals a direct unit_at query, and the
+    // y section agrees with the x section where they cross.
+    lsdtt_potential_field folded;
+    lsdtt_phi_folded f;
+    f.amplitude = 6.0; f.wavelength = 30.0; f.trend = 0.0; f.axial_dip = 70.0;
+    f.x0 = 1010.0; f.y0 = 2000.0; f.z0 = 0.0;
+    folded.add_step(f);
+    const lsdtt_potential_stratigraphy geo(
+        folded, lsdtt_strat_sequence({"a", "b", "a", "b"}, {-6.0, -2.0, 2.0}, {1, 2, 1, 2}, {1, 1, 1, 1}));
+    std::vector<float> z2(20);
+    std::vector<double> uc2(20);
+    for (std::size_t i = 0; i < 20; ++i) { z2[i] = 4.0f + static_cast<float>(i % 7); uc2[i] = 0.25 * (i % 3); }
+    const auto ufold = geo.unit_on_section(m, sx, z2, uc2, {}, -10.0, 0.5, 50, 2);
+    bool all = true;
+    for (int j = 0; j < 4; ++j)
+        for (int k = 0; k < 50; ++k)
+        {
+            const std::size_t cell = sx.cells[static_cast<std::size_t>(j)];
+            const double zc = -10.0 + (50 - k - 0.5) * 0.5;
+            const int r = static_cast<int>(cell / 5), c = static_cast<int>(cell % 5);
+            const int expect = zc > z2[cell] ? -1
+                : geo.unit_at(lsdtt_cell_centre_x(m, c), lsdtt_cell_centre_y(m, r), zc - uc2[cell]);
+            all = all && ufold[static_cast<std::size_t>(k) * 4 + static_cast<std::size_t>(j)] == expect;
+        }
+    check(all, "folded geology: every section cell is the unit at its centre, less the uplift");
+    const auto sy2 = lsdtt_section_at_y(m, 2025.0);   // row 1, crossing column 2 at cell 7
+    const auto uy = geo.unit_on_section(m, sy2, z2, uc2, {}, -10.0, 0.5, 50, 1);
+    bool cross = true;
+    for (int k = 0; k < 50; ++k) cross = cross && uy[static_cast<std::size_t>(k) * 5 + 2] == ufold[static_cast<std::size_t>(k) * 4 + 2];
+    check(cross, "crossing x and y sections agree on their shared column");
+
+    check(throws_with([&] { (void)flat.unit_on_section(m, sx, surface, uplift, mask, 0.0, 0.0, 10); }, "dz") &&
+              throws_with([&] { (void)flat.unit_on_section(m, sx, std::vector<float>(3), uplift, mask, 0.0, 1.0, 10); },
+                          "on the grid"),
+          "bad dz and wrong-sized inputs are refused");
+}
+
 int main(int argc, char* argv[])
 {
     const std::string dir = argc > 1 ? argv[1] : "potential_lithology_work";
@@ -581,6 +670,7 @@ int main(int argc, char* argv[])
     test_sequence(dir);
     test_structure_csv(dir);
     test_stratigraphy_and_rock_frame();
+    test_sections();
 
     std::cout << "\n" << (g_checks - g_failures) << " / " << g_checks << " checks passed\n";
     return g_failures == 0 ? 0 : 1;

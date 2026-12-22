@@ -5,7 +5,9 @@
 #
 # boundary_conditions opop makes x periodic: the 50 m fold wavelength divides
 # the 100 m width and the tilt strikes east-west, so the geology passes the
-# periodic check. random_seed and n_threads are fixed so the hashes in
+# periodic check. One north-south and one west-east cross-section are written
+# (x = 25 snaps to the column centred on 25 m, y = 40 to the row centred on
+# 41 m). random_seed and n_threads are fixed so the hashes in
 # tests/CMakeLists.txt are reproducible.
 #
 # This run is also the FIXTURE for smoke_litho_lem_resume, which reads its
@@ -42,3 +44,9 @@ write_unit_maps: true
 write_erodibility_rasters: true
 write_diffusivity_rasters: true
 write_phi_rasters: true
+
+section_x_coordinates: 25
+section_y_coordinates: 40
+section_bottom_elevation_metres: -20
+section_top_elevation_metres: 30
+section_dz_metres: 0.5

@@ -18,6 +18,10 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "lsdtt_csv_table.hpp"
 
 namespace lsdtt
@@ -209,6 +213,94 @@ std::vector<int> lsdtt_potential_stratigraphy::unit_on_grid(
         units[i] = sequence_.unit_index(phi[i]);
     }
     return units;
+}
+
+std::vector<int> lsdtt_potential_stratigraphy::unit_on_section(
+    const lsdtt_raster_meta& meta, const lsdtt_grid_section& section,
+    const std::vector<float>& surface, const std::vector<double>& uplift,
+    const std::vector<std::uint8_t>& mask, double z_bottom, double dz, int n_levels,
+    int n_threads) const
+{
+    const std::size_t n = static_cast<std::size_t>(meta.n_rows) * static_cast<std::size_t>(meta.n_cols);
+    if (surface.size() != n || uplift.size() != n || (!mask.empty() && mask.size() != n))
+        throw std::invalid_argument("stratigraphy section: surface, uplift and mask must be on the grid");
+    if (!(dz > 0.0) || !std::isfinite(dz) || !std::isfinite(z_bottom))
+        throw std::invalid_argument("stratigraphy section: dz must be finite and > 0");
+    if (n_levels <= 0)
+        throw std::invalid_argument("stratigraphy section: n_levels must be > 0");
+    for (std::size_t c : section.cells)
+        if (c >= n) throw std::invalid_argument("stratigraphy section: a cell is off the grid");
+
+    const int n_along = static_cast<int>(section.cells.size());
+    std::vector<int> out(static_cast<std::size_t>(n_levels) * static_cast<std::size_t>(n_along), -1);
+    int threads = 1;
+#ifdef _OPENMP
+    threads = n_threads > 0 ? n_threads : omp_get_max_threads();
+#else
+    (void)n_threads;
+#endif
+    bool bad = false;
+#pragma omp parallel for schedule(dynamic, 4) num_threads(threads)
+    for (int j = 0; j < n_along; ++j)
+    {
+        const std::size_t cell = section.cells[static_cast<std::size_t>(j)];
+        if (!mask.empty() && mask[cell] == 0) continue;
+        const int r = static_cast<int>(cell / static_cast<std::size_t>(meta.n_cols));
+        const int c = static_cast<int>(cell % static_cast<std::size_t>(meta.n_cols));
+        const double x = lsdtt_cell_centre_x(meta, c);
+        const double y = lsdtt_cell_centre_y(meta, r);
+        const double top = static_cast<double>(surface[cell]);
+        for (int k = 0; k < n_levels; ++k)
+        {
+            const double z = z_bottom + (static_cast<double>(n_levels - k) - 0.5) * dz;
+            if (z > top) continue;
+            const double phi = field_.evaluate(x, y, z - uplift[cell]);
+            if (std::isnan(phi)) { bad = true; continue; }
+            out[static_cast<std::size_t>(k) * static_cast<std::size_t>(n_along) +
+                static_cast<std::size_t>(j)] = sequence_.unit_index(phi);
+        }
+    }
+    if (bad) throw std::invalid_argument("stratigraphy section: phi is NaN in the section");
+    return out;
+}
+
+lsdtt_grid_section lsdtt_section_at_x(const lsdtt_raster_meta& meta, double x)
+{
+    if (!std::isfinite(x) || x < meta.x_min || x > meta.x_max())
+        throw std::invalid_argument("section at x = " + std::to_string(x) + " is outside the grid (x " +
+                                    std::to_string(meta.x_min) + " to " + std::to_string(meta.x_max()) + ")");
+    lsdtt_grid_section s;
+    s.axis = 'x';
+    s.index = std::min(meta.n_cols - 1, static_cast<int>(std::floor((x - meta.x_min) / meta.cell_size)));
+    s.coordinate = lsdtt_cell_centre_x(meta, s.index);
+    // Rows run north to south; the section runs south to north.
+    for (int r = meta.n_rows - 1; r >= 0; --r)
+    {
+        s.cells.push_back(static_cast<std::size_t>(r) * static_cast<std::size_t>(meta.n_cols) +
+                          static_cast<std::size_t>(s.index));
+        s.along.push_back(lsdtt_cell_centre_y(meta, r));
+    }
+    return s;
+}
+
+lsdtt_grid_section lsdtt_section_at_y(const lsdtt_raster_meta& meta, double y)
+{
+    if (!std::isfinite(y) || y < meta.y_min || y > meta.y_max())
+        throw std::invalid_argument("section at y = " + std::to_string(y) + " is outside the grid (y " +
+                                    std::to_string(meta.y_min) + " to " + std::to_string(meta.y_max()) + ")");
+    lsdtt_grid_section s;
+    s.axis = 'y';
+    const int from_south = std::min(meta.n_rows - 1,
+                                    static_cast<int>(std::floor((y - meta.y_min) / meta.pixel_height())));
+    s.index = meta.n_rows - 1 - from_south;
+    s.coordinate = lsdtt_cell_centre_y(meta, s.index);
+    for (int c = 0; c < meta.n_cols; ++c)
+    {
+        s.cells.push_back(static_cast<std::size_t>(s.index) * static_cast<std::size_t>(meta.n_cols) +
+                          static_cast<std::size_t>(c));
+        s.along.push_back(lsdtt_cell_centre_x(meta, c));
+    }
+    return s;
 }
 
 std::vector<float> lsdtt_potential_stratigraphy::map_units(const std::vector<int>&    units,

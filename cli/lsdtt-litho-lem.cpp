@@ -139,6 +139,38 @@ private:
     std::ostringstream sink_;
 };
 
+// A list of coordinates: numbers separated by commas. Empty
+// gives an empty list.
+std::vector<double> parse_coordinate_list(const std::string& text, const std::string& name)
+{
+    std::vector<double> out;
+    std::string token;
+    std::istringstream in(text);
+    while (std::getline(in, token, ','))
+    {
+        std::istringstream words(token);
+        std::string word;
+        while (words >> word)
+        {
+            std::size_t used = 0;
+            double v = 0.0;
+            try { v = std::stod(word, &used); } catch (const std::exception&) { used = 0; }
+            require(used == word.size() && std::isfinite(v),
+                    name + ": '" + word + "' is not a number (give a comma-separated list such as 250,500,750)");
+            out.push_back(v);
+        }
+    }
+    return out;
+}
+
+// Shortest decimal form of a coordinate for a file name (505, 10.5, 713455).
+std::string coordinate_label(double v)
+{
+    std::ostringstream o;
+    o << std::setprecision(12) << v;
+    return o.str();
+}
+
 std::string xml_escape(const std::string& s)
 {
     std::string out;
@@ -482,6 +514,60 @@ int main(int argc, char* argv[])
         "contour lines at the units_csv top_level values.",
         "Outputs", "switch", ""};
 
+    // --- Cross-sections ---
+    string_default_map["section_x_coordinates"] = "";
+    help_map["section_x_coordinates"] = {
+        "string", "", "x coordinates of north-south cross-sections, comma separated (e.g. 250,500).",
+        "Each section runs along the grid column whose cells contain that x, "
+        "snapped to the column's centre, so its surface is exactly the "
+        "elevation raster's. Written with every elevation output: "
+        "<frame>_section_x<x>_unit_code.tif (units, with the unit-map QGIS "
+        "style beside it) and <frame>_section_x<x>_profile.csv (the surface). "
+        "<x> is the snapped coordinate, in the convention of section_coordinates. "
+        "In the section raster the horizontal axis is y, increasing northward "
+        "(the section seen from the east); the vertical axis is elevation.",
+        "Cross-sections", "param", ""};
+
+    string_default_map["section_y_coordinates"] = "";
+    help_map["section_y_coordinates"] = {
+        "string", "", "y coordinates of west-east cross-sections, comma separated (e.g. 750).",
+        "As section_x_coordinates, along a grid row: "
+        "<frame>_section_y<y>_unit_code.tif and _profile.csv. The horizontal "
+        "axis is x, increasing eastward (the section seen from the south).",
+        "Cross-sections", "param", ""};
+
+    string_default_map["section_coordinates"] = "relative";
+    help_map["section_coordinates"] = {
+        "string", "relative", "How section coordinates are given: relative or absolute.",
+        "relative: metres from the lower-left (south-west) corner of the grid. "
+        "absolute: map coordinates in the grid's CRS.",
+        "Cross-sections", "param", ""};
+
+    float_default_map["section_bottom_elevation_metres"] = 0.0f;
+    help_map["section_bottom_elevation_metres"] = {
+        "float", "0", "Elevation of the bottom of every cross-section (m).",
+        "Fixed for the whole run, with section_top_elevation_metres, so every "
+        "frame of a section has the same size and extent.",
+        "Cross-sections", "param", ""};
+
+    float_default_map["section_top_elevation_metres"] = 0.0f;
+    help_map["section_top_elevation_metres"] = {
+        "float", "0", "Elevation of the top of every cross-section (m).",
+        "Must be above section_bottom_elevation_metres when sections are "
+        "requested. Set it above the highest surface of the run: a surface "
+        "above it is cut off (the run log notes it once).",
+        "Cross-sections", "param", ""};
+
+    float_default_map["section_dz_metres"] = 1.0f;
+    help_map["section_dz_metres"] = {
+        "float", "1", "Height of each elevation bin in the cross-sections (m).",
+        "Each section cell shows the unit at its centre, so contacts are placed "
+        "to within dz/2 vertically (and cell_size_metres/2 horizontally). A "
+        "contact with apparent dip theta is drawn in steps about dz/tan(theta) "
+        "wide; dz <= cell_size_metres * tan(theta) keeps them no coarser than "
+        "the columns. dz only affects the sections, not the model.",
+        "Cross-sections", "param", ""};
+
     bool_default_map["write_hillshade_rasters"] = false;
     help_map["write_hillshade_rasters"] = {
         "bool", "false", "Write hillshade diagnostic rasters.",
@@ -822,6 +908,96 @@ int main(int argc, char* argv[])
     }
     std::cout << "\n";
 
+    // -------------------------------------------------------------------------
+    // Cross-sections: snapped to grid columns / rows, fixed vertical extent.
+    // -------------------------------------------------------------------------
+    struct section_output
+    {
+        lsdtt::lsdtt_grid_section section;
+        std::string               label;   // e.g. "_section_x505"
+    };
+    std::vector<section_output> sections;
+    double section_bottom = 0.0, section_dz = 1.0;
+    int section_levels = 0;
+    try
+    {
+        const std::vector<double> xs =
+            parse_coordinate_list(sf.at("section_x_coordinates"), "section_x_coordinates");
+        const std::vector<double> ys =
+            parse_coordinate_list(sf.at("section_y_coordinates"), "section_y_coordinates");
+        if (!xs.empty() || !ys.empty())
+        {
+            const std::string& convention = sf.at("section_coordinates");
+            require(convention == "relative" || convention == "absolute",
+                    "section_coordinates must be relative or absolute (got " + convention + ")");
+            const bool relative = convention == "relative";
+            section_bottom = ff.at("section_bottom_elevation_metres");
+            const double top = ff.at("section_top_elevation_metres");
+            section_dz = ff.at("section_dz_metres");
+            require(section_dz > 0.0, "section_dz_metres must be > 0");
+            require(top > section_bottom,
+                    "cross-sections need section_top_elevation_metres above "
+                    "section_bottom_elevation_metres (got " + coordinate_label(section_bottom) +
+                    " to " + coordinate_label(top) + ")");
+            const double n_bins = std::ceil((top - section_bottom) / section_dz - 1e-9);
+            require(n_bins <= 100000.0,
+                    "cross-sections would have " + coordinate_label(n_bins) +
+                    " elevation bins; use a larger section_dz_metres (at most 100000 bins)");
+            section_levels = static_cast<int>(n_bins);
+
+            auto add = [&](char axis, double given)
+            {
+                const double origin = axis == 'x' ? meta.x_min : meta.y_min;
+                const double map_value = relative ? origin + given : given;
+                lsdtt::lsdtt_grid_section sec;
+                try
+                {
+                    sec = axis == 'x' ? lsdtt::lsdtt_section_at_x(meta, map_value)
+                                      : lsdtt::lsdtt_section_at_y(meta, map_value);
+                }
+                catch (const std::exception&)
+                {
+                    const double lo = relative ? 0.0 : origin;
+                    const double hi = lo + (axis == 'x' ? meta.n_cols * meta.cell_size
+                                                        : meta.n_rows * meta.pixel_height());
+                    throw std::runtime_error(
+                        std::string("section_") + axis + "_coordinates: " + coordinate_label(given) +
+                        " is outside the grid (" + coordinate_label(lo) + " to " +
+                        coordinate_label(hi) + ", " + convention + ")");
+                }
+                for (const auto& other : sections)
+                    if (other.section.axis == axis && other.section.index == sec.index)
+                    {
+                        std::cout << "  NOTE: section " << axis << " = " << coordinate_label(given)
+                                  << " snaps to the same " << (axis == 'x' ? "column" : "row")
+                                  << " as an earlier one; written once.\n";
+                        return;
+                    }
+                const double shown = relative ? sec.coordinate - origin : sec.coordinate;
+                sections.push_back({std::move(sec),
+                                    std::string("_section_") + axis + coordinate_label(shown)});
+            };
+            for (double x : xs) add('x', x);
+            for (double y : ys) add('y', y);
+
+            std::cout << "Cross-sections (" << convention << " coordinates), elevation "
+                      << coordinate_label(section_bottom) << " to "
+                      << coordinate_label(section_bottom + section_levels * section_dz)
+                      << " m in " << section_levels << " bins of " << coordinate_label(section_dz)
+                      << " m:\n";
+            for (const auto& so : sections)
+                std::cout << "    " << parser.get_write_fname() << "<frame>" << so.label
+                          << "_unit_code.tif   (" << (so.section.axis == 'x' ? "column " : "row ")
+                          << so.section.index << ")\n";
+            std::cout << "\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+
     // The geology at the surface: unit index of the rock at zeta - Uc.
     auto units_at_surface = [&](const lsdtt::lsdtt_raster_cpu& surface)
     {
@@ -967,6 +1143,7 @@ int main(int argc, char* argv[])
             }
         }
     };
+    bool section_top_warned = false;
     // Geology rasters for one output frame, from the unit grid of `surface`.
     auto write_geology = [&](const lsdtt::lsdtt_raster_cpu& surface,
                              const std::vector<int>& units,
@@ -995,6 +1172,69 @@ int main(int argc, char* argv[])
             loader.write_full(
                 lsdtt::lsdtt_potential_stratigraphy::map_units(units, unit_D, nodata), meta,
                 diagnostic_path("", frame, "_diffusivity", ".tif"), geology_format);
+        if (!sections.empty())
+        {
+            const std::vector<float>& z = surface.get_data();
+            const std::vector<double>& uc = rock_frame.cumulative_uplift();
+            const double section_top = section_bottom + section_levels * section_dz;
+            for (const auto& so : sections)
+            {
+                const auto& sec = so.section;
+                const std::vector<int> section_units = geology->unit_on_section(
+                    meta, sec, z, uc, valid, section_bottom, section_dz, section_levels,
+                    ifs.at("n_threads"));
+                std::vector<float> codes(section_units.size(), nodata);
+                for (std::size_t i = 0; i < section_units.size(); ++i)
+                    if (section_units[i] >= 0)
+                        codes[i] = static_cast<float>(
+                            name_codes[static_cast<std::size_t>(section_units[i])]);
+
+                // Horizontal axis: the map coordinate along the section; vertical
+                // axis: elevation. No CRS: it is not a map.
+                lsdtt::lsdtt_raster_meta sm;
+                sm.n_rows = section_levels;
+                sm.n_cols = static_cast<int>(sec.cells.size());
+                sm.cell_size = sec.axis == 'x' ? meta.pixel_height() : meta.cell_size;
+                sm.cell_size_y = section_dz;
+                sm.x_min = sec.along.front() - 0.5 * sm.cell_size;
+                sm.y_min = section_bottom;
+                sm.no_data_value = meta.no_data_value;
+                const std::string path = diagnostic_path("", frame, so.label + "_unit_code", ".tif");
+                loader.write_full(codes, sm, path, lsdtt::raster_output_format::gtiff,
+                                  lsdtt::lsdtt_pixel_type::int16);
+                write_unit_qml(path, distinct_names);
+
+                // The surface along the section, exactly as in the elevation raster.
+                std::ofstream csv(diagnostic_path("", frame, so.label + "_profile", ".csv"));
+                csv << "distance,along,x,y,column,row,surface_elevation,cumulative_uplift,"
+                       "surface_code,surface_name\n" << std::setprecision(12);
+                for (std::size_t j = 0; j < sec.cells.size(); ++j)
+                {
+                    const std::size_t cell = sec.cells[j];
+                    const int r = static_cast<int>(cell / static_cast<std::size_t>(meta.n_cols));
+                    const int c = static_cast<int>(cell % static_cast<std::size_t>(meta.n_cols));
+                    csv << sec.along[j] - sec.along.front() << "," << sec.along[j] << ","
+                        << lsdtt::lsdtt_cell_centre_x(meta, c) << ","
+                        << lsdtt::lsdtt_cell_centre_y(meta, r) << "," << c << "," << r << ",";
+                    if (valid[cell] && units[cell] >= 0)
+                    {
+                        const std::size_t layer = static_cast<std::size_t>(units[cell]);
+                        csv << z[cell] << "," << uc[cell] << "," << name_codes[layer] << ","
+                            << csv_quote(unit_names[layer]);
+                        if (!section_top_warned && static_cast<double>(z[cell]) > section_top)
+                        {
+                            section_top_warned = true;
+                            std::cout << "NOTE: the surface reaches " << z[cell]
+                                      << " m, above section_top_elevation_metres; sections "
+                                         "are cut off there.\n";
+                        }
+                    }
+                    else
+                        csv << ",,,";
+                    csv << "\n";
+                }
+            }
+        }
         if (bf.at("write_phi_rasters"))
         {
             const std::vector<double> phi = geology->phi_on_grid(
