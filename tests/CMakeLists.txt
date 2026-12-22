@@ -8459,6 +8459,13 @@ add_test(NAME unit_channel_link_bearing_periodic
                  ${CMAKE_CURRENT_BINARY_DIR}/channel_link_bearing_periodic_output)
 lsdtt_set_tests_properties(unit_channel_link_bearing_periodic PROPERTIES LABELS "network")
 
+# Pit filling with boundary conditions seeds only the exit edges ('o', 'b'):
+# a hollow on a no-flux edge is filled, so the router can route it.
+add_executable(lsdtt-test-fill-closed-edges cpp/test_fill_closed_edges.cpp)
+target_link_libraries(lsdtt-test-fill-closed-edges PRIVATE lsdtt3_cpu)
+add_test(NAME unit_fill_closed_edges COMMAND lsdtt-test-fill-closed-edges)
+lsdtt_set_tests_properties(unit_fill_closed_edges PROPERTIES LABELS "flow")
+
 # Multipart geometry on read.
 add_executable(lsdtt-test-multipart-geometry cpp/test_multipart_geometry.cpp)
 target_link_libraries(lsdtt-test-multipart-geometry PRIVATE lsdtt3_core)

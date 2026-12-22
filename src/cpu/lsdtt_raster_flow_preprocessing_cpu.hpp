@@ -167,26 +167,32 @@ lsdtt_raster_cpu fill_pits(
 );
 
 // -----------------------------------------------------------------------------
-// fill_pits (periodic-aware overload)
+// fill_pits (boundary-conditions overload)
 //
-// Same filling, but honouring a NESW boundary_conditions string so that a
-// PERIODIC edge is treated as what it is: not a boundary. Two things change on
-// a periodic axis --
+// Same filling, but honouring a NESW boundary_conditions string the way the
+// router does, so the filled surface can always be routed with the same string:
 //
-//   1. its edges are NOT seeded as spill points, because water does not leave
-//      the grid there; and
-//   2. the neighbour walk WRAPS across the seam, so a depression that spills
-//      round the edge is filled to the level it actually spills at.
+//   1. only an EXIT edge is seeded as a spill point. 'o' and 'b' are exits;
+//      'n' (no flux) and 'p' (periodic) are not, because water does not leave
+//      the grid there. A corner cell is seeded when either of its two edges is
+//      an exit, since the router lets it drain straight out through that edge.
+//      Cells next to nodata stay exits, as in the plain fill.
+//   2. on a periodic axis the neighbour walk WRAPS across the seam, so a
+//      depression that spills round the edge is filled to the level it
+//      actually spills at.
 //
-// Without this, filling with open edges and then routing with 'p' leaves cells
-// that have no downhill neighbour once the router wraps, and routing fails with
-// "could not assign a receiver".
+// Without this, filling from every edge and then routing with 'n' or 'p'
+// leaves cells against a closed edge with no downhill neighbour, and routing
+// fails with "could not assign a receiver".
 //
-// Periodic in BOTH directions is refused: the grid would then have no drainage
-// exit at all and every cell would fill to the global maximum.
+// Periodic in BOTH directions is refused. Any other string with no exit edge
+// ('nnnn', 'npnp', ...) throws std::runtime_error unless the raster has nodata
+// cells to drain into: there would be nowhere to fill from.
 //
-// Always uses the priority-flood backend, even at min_slope <= 0: the
-// reconstruction fast path has its own neighbour walk and does not wrap.
+// A string made only of 'o' and 'b' is exactly the plain overload (and keeps
+// its reconstruction fast path). Any 'n' or 'p' edge uses the priority-flood
+// backend, even at min_slope <= 0: the reconstruction backend seeds the whole
+// border and does not wrap.
 // -----------------------------------------------------------------------------
 lsdtt_raster_cpu fill_pits(
     const lsdtt_raster_cpu& raster,
@@ -218,17 +224,16 @@ lsdtt_raster_cpu fill_pits(
 // priority queue) and the resolver runs with the near-zero guard on and the
 // given n_threads.
 //
-// Boundary conditions: the fill above treats only 'p' (periodic) specially;
-// every other code ('o', 'n', 'b', ...) leaves the border as a spill point,
-// so the raster border is an exit for the fill whatever the code. The barnes
-// path uses the same exit rule (every border cell, and every cell touching
-// nodata), so for non-periodic strings it agrees with the fill and the string
-// is not otherwise used. A periodic edge would need the resolver to wrap,
-// which it does not, so a barnes2014b option with any 'p' edge throws
+// Boundary conditions: the barnes path treats every border cell (and every
+// cell touching nodata) as an exit, which agrees with the fill above only when
+// every edge is 'o' or 'b'. A periodic edge would need the resolver to wrap,
+// and a no-flux edge would need it to stop treating that edge as an exit;
+// it does neither, so a barnes2014b option with any 'p' or 'n' edge throws
 // std::invalid_argument with the message
 //   lsdtt::fill_pits: fill_flat_resolution_choice '<choice>' does not support
 //   periodic boundary_conditions ('<bc>'); use inline_gradient
-// (one line). inline_gradient keeps the periodic fill and its checks.
+// or the same with "no-flux" for 'n' (one line). inline_gradient keeps the
+// boundary-aware fill and its checks.
 //
 // The enum class does not convert from an integer or a string, so these do not
 // compete with the overloads above in any existing call.

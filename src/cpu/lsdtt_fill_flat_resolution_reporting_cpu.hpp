@@ -116,11 +116,13 @@ lsdtt_raster_cpu fill_pits_reporting_flat_resolution(
 // Throws std::invalid_argument:
 //   * choice inline_gradient: the resolver's own message (the caller keeps
 //     the input as it is under inline_gradient instead of calling this);
-//   * a periodic ('p') edge in boundary_conditions, with the message
+//   * a periodic ('p') or no-flux ('n') edge in boundary_conditions, with
+//     the message
 //       lsdtt::resolve_flats_of_filled_raster_reporting:
 //       fill_flat_resolution_choice '<choice>' does not support periodic
 //       boundary_conditions ('<bc>'); use inline_gradient
-//     (the resolver treats the raster border as an exit and does not wrap);
+//     or the same with "no-flux" for an 'n' edge (the resolver treats the
+//     raster border as an exit and does not wrap);
 //   * flats with no outlet, i.e. the input is NOT depression-filled: the
 //     resolver's message (prefix "lsdtt::compute_barnes2014b_flat_mask: ")
 //     followed by "; set raster_is_filled: false";

@@ -514,17 +514,37 @@ static void priority_flood_core(
 // seed_raster_boundary
 // -----------------------------------------------------------------------------
 
+// Which raster edges are drainage exits for the fill. The plain fill uses
+// every edge; the boundary-conditions overload uses only the edges the router
+// lets water leave through ('o' and 'b'), so a no-flux or periodic edge is
+// never a spill point.
+struct fill_edge_exits
+{
+    bool north = true;
+    bool east  = true;
+    bool south = true;
+    bool west  = true;
+};
+
+static fill_edge_exits exits_except_periodic(bool per_ns, bool per_ew)
+{
+    fill_edge_exits e;
+    e.north = e.south = !per_ns;
+    e.east  = e.west  = !per_ew;
+    return e;
+}
+
 template <class PriorityQueue>
-static void seed_raster_boundary(
+static bool seed_raster_boundary(
     const lsdtt_array2d<float>&   filled,
     lsdtt_array2d<int>&           idx,
     PriorityQueue&                pq,
     int nrows, int ncols,
     int r0, int r1,
-    bool per_ns,
-    bool per_ew,
+    const fill_edge_exits&        exits,
     const lsdtt_array2d<uint8_t>* sink_plane = nullptr)
 {
+    bool any_seed = false;
     // The 8-neighbour scan below exists solely to find cells adjacent to an
     // INTERIOR nodata void, so that those voids also act as drainage exits.
     // Most rasters have no interior voids at all, and for those the scan is
@@ -552,13 +572,16 @@ static void seed_raster_boundary(
         {
             if (idx(r, c) == k_nodata) continue;
 
-            // A PERIODIC edge is not a drainage exit. Seeding it would let
-            // water leave the grid through a boundary that is really joined to
-            // the far side, which both under-fills the depressions that should
-            // spill across the seam and leaves cells with no downhill
-            // neighbour once the router wraps.
-            bool seed = (!per_ns && (r == 0 || r == nrows - 1)) ||
-                        (!per_ew && (c == 0 || c == ncols - 1));
+            // Only an exit edge is seeded. A PERIODIC edge is joined to the
+            // far side, and a NO-FLUX edge is closed: seeding either would let
+            // water leave the grid where the router does not, leaving cells
+            // with no downhill neighbour. A corner is seeded when either of
+            // its edges is an exit, because the router lets a corner drain
+            // straight out through that edge.
+            bool seed = (exits.north && r == 0) ||
+                        (exits.south && r == nrows - 1) ||
+                        (exits.west  && c == 0) ||
+                        (exits.east  && c == ncols - 1);
 
             // A designated sink is a drainage exit in its own right. It is
             // seeded at its OWN elevation, so the flood starts from the floor
@@ -583,9 +606,14 @@ static void seed_raster_boundary(
                 }
             }
 
-            if (seed) try_seed(filled, idx, pq, r, c);
+            if (seed && idx(r, c) == k_open)
+            {
+                try_seed(filled, idx, pq, r, c);
+                any_seed = true;
+            }
         }
     }
+    return any_seed;
 }
 
 // -----------------------------------------------------------------------------
@@ -593,7 +621,7 @@ static void seed_raster_boundary(
 // -----------------------------------------------------------------------------
 
 template <class PriorityQueue>
-static void fill_serial_impl(
+static bool fill_serial_impl(
     lsdtt_array2d<float>&         filled,
     lsdtt_array2d<int>&           idx,
     const lsdtt_raster_meta&      meta,
@@ -601,18 +629,22 @@ static void fill_serial_impl(
     PriorityQueue&                 pq,
     bool                          per_ns     = false,
     bool                          per_ew     = false,
-    const lsdtt_array2d<uint8_t>* sink_plane = nullptr)
+    const lsdtt_array2d<uint8_t>* sink_plane = nullptr,
+    const fill_edge_exits*        exits      = nullptr)
 {
     const int nrows = meta.n_rows;
     const int ncols = meta.n_cols;
 
-    seed_raster_boundary(filled, idx, pq, nrows, ncols, 0, nrows,
-                         per_ns, per_ew, sink_plane);
+    const fill_edge_exits e =
+        exits != nullptr ? *exits : exits_except_periodic(per_ns, per_ew);
+    const bool any_seed = seed_raster_boundary(filled, idx, pq, nrows, ncols,
+                                               0, nrows, e, sink_plane);
     priority_flood_core(filled, idx, pq, meta, min_slope, 0, nrows, 0, ncols,
                         per_ns, per_ew);
+    return any_seed;
 }
 
-static void fill_serial(
+static bool fill_serial(
     lsdtt_array2d<float>&         filled,
     lsdtt_array2d<int>&           idx,
     const lsdtt_raster_meta&      meta,
@@ -621,20 +653,18 @@ static void fill_serial(
     bool                          per_ew = false,
     const lsdtt_array2d<uint8_t>* sink_plane = nullptr,
     priority_flood_queue_backend  queue_backend =
-        priority_flood_queue_backend::binary_heap)
+        priority_flood_queue_backend::binary_heap,
+    const fill_edge_exits*        exits = nullptr)
 {
     if (queue_backend == priority_flood_queue_backend::radix_hybrid)
     {
         pf_radix_priority_queue pq;
-        fill_serial_impl(filled, idx, meta, min_slope, pq, per_ns, per_ew,
-                         sink_plane);
+        return fill_serial_impl(filled, idx, meta, min_slope, pq, per_ns,
+                                per_ew, sink_plane, exits);
     }
-    else
-    {
-        pf_heap pq;
-        fill_serial_impl(filled, idx, meta, min_slope, pq, per_ns, per_ew,
-                         sink_plane);
-    }
+    pf_heap pq;
+    return fill_serial_impl(filled, idx, meta, min_slope, pq, per_ns, per_ew,
+                            sink_plane, exits);
 }
 
 // -----------------------------------------------------------------------------
@@ -756,23 +786,53 @@ lsdtt_raster_cpu fill_pits(
             "BOTH directions, so the grid has no drainage exit at all and every "
             "cell would fill to the global maximum. Leave one pair open.");
 
-    // No periodic direction: nothing here differs from the plain overload, so
+    // An edge is a drainage exit unless it is no-flux ('n') or periodic ('p'),
+    // matching the router, which lets water leave only through 'o' and 'b'.
+    auto is_closed = [&](std::size_t i)
+    {
+        return bc.size() > i &&
+               (bc[i] == 'n' || bc[i] == 'N' || bc[i] == 'p' || bc[i] == 'P');
+    };
+    fill_edge_exits exits;
+    exits.north = !is_closed(0);
+    exits.east  = !is_closed(1);
+    exits.south = !is_closed(2);
+    exits.west  = !is_closed(3);
+
+    // Every edge an exit: nothing here differs from the plain overload, so
     // defer to it and keep its reconstruction fast path.
-    if (!per_ns && !per_ew)
+    if (exits.north && exits.east && exits.south && exits.west)
         return fill_pits(raster, min_slope, n_threads, queue_backend);
 
-    // Periodic always takes the priority-flood backend. The reconstruction
-    // backend is a separate implementation with its own neighbour walk and has
-    // not been given the wrap, so routing through it would silently ignore the
-    // seam. Cost is the O(N log N) flood instead of O(N); correctness first.
+    // Otherwise always the priority-flood backend. The reconstruction backend
+    // is a separate implementation that seeds the whole border and has no
+    // wrap, so it would ignore both closed edges and the seam. Cost is the
+    // O(N log N) flood instead of O(N); correctness first.
     const lsdtt_raster_meta& meta = raster.get_meta();
     if (!meta.is_valid())
         throw std::runtime_error(
             "lsdtt::fill_pits: invalid raster metadata");
 
     fill_inputs inputs = make_fill_inputs(raster);
-    fill_serial(inputs.dem, inputs.idx, meta, min_slope, per_ns, per_ew,
-                nullptr, queue_backend);
+    const bool any_seed = fill_serial(inputs.dem, inputs.idx, meta, min_slope,
+                                      per_ns, per_ew, nullptr, queue_backend,
+                                      &exits);
+
+    // No exit edge and no nodata to drain into: there is nowhere for the
+    // flood to start, so nothing would be filled and the router would then
+    // find no outlet. Say so here rather than return the raster unfilled.
+    if (!any_seed)
+    {
+        const auto& m = inputs.mask.get_vector();
+        const bool has_valid = std::any_of(m.begin(), m.end(),
+                                           [](uint8_t v) { return v != 0; });
+        if (has_valid)
+            throw std::runtime_error(
+                "lsdtt::fill_pits: boundary_conditions '" + bc + "' has no "
+                "open ('o') or base-level ('b') edge and the raster has no "
+                "nodata cells to drain into, so there is no drainage exit to "
+                "fill from. Open at least one edge.");
+    }
 
     return lsdtt_raster_cpu(
         std::move(inputs.dem.get_vector()),
@@ -802,8 +862,10 @@ static flat_resolution_result fill_then_resolve_barnes2014b(
                                      options);
 }
 
-// Refuses a periodic edge under a barnes2014b option. Only 'p' changes the
-// fill's exit rule (see the header), so every other string is accepted.
+// Refuses a periodic or no-flux edge under a barnes2014b option. Both change
+// the fill's exit rule (see the header), and the reconstruction fill and the
+// Barnes resolver treat the whole border as an exit, so only strings made of
+// 'o' and 'b' are accepted.
 static void check_barnes2014b_boundary_conditions(
     const std::string&     boundary_conditions,
     flat_resolution_choice flat_resolution)
@@ -816,6 +878,12 @@ static void check_barnes2014b_boundary_conditions(
                 std::string("lsdtt::fill_pits: fill_flat_resolution_choice '") +
                 flat_resolution_choice_name(flat_resolution) +
                 "' does not support periodic boundary_conditions ('" + bc +
+                "'); use inline_gradient");
+        if (bc[i] == 'n' || bc[i] == 'N')
+            throw std::invalid_argument(
+                std::string("lsdtt::fill_pits: fill_flat_resolution_choice '") +
+                flat_resolution_choice_name(flat_resolution) +
+                "' does not support no-flux boundary_conditions ('" + bc +
                 "'); use inline_gradient");
     }
 }

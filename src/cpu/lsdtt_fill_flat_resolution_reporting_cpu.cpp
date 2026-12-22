@@ -205,8 +205,8 @@ lsdtt_raster_cpu resolve_flats_of_filled_raster_reporting(
     flat_resolution_choice  choice,
     int                     n_threads)
 {
-    // Same rule as the fill dispatch: only 'p' changes the exit rule, and the
-    // resolver does not wrap.
+    // Same rule as the fill dispatch: 'p' and 'n' change the exit rule, and the
+    // resolver neither wraps nor closes an edge.
     if (choice != flat_resolution_choice::inline_gradient)
     {
         const std::string& bc = boundary_conditions;
@@ -218,6 +218,13 @@ lsdtt_raster_cpu resolve_flats_of_filled_raster_reporting(
                                 "fill_flat_resolution_choice '") +
                     flat_resolution_choice_name(choice) +
                     "' does not support periodic boundary_conditions ('" + bc +
+                    "'); use inline_gradient");
+            if (bc[i] == 'n' || bc[i] == 'N')
+                throw std::invalid_argument(
+                    std::string("lsdtt::resolve_flats_of_filled_raster_reporting: "
+                                "fill_flat_resolution_choice '") +
+                    flat_resolution_choice_name(choice) +
+                    "' does not support no-flux boundary_conditions ('" + bc +
                     "'); use inline_gradient");
         }
     }

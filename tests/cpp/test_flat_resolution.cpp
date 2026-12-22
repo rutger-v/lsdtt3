@@ -76,7 +76,8 @@
 //   Barnes dispatch: fill_pits(r, 1e-4, barnes2014b_*) is bitwise
 //       resolve_flats_barnes2014b(fill_pits_reconstruction(r)); the
 //       diagnostics variant returns the resolver's diagnostics; routable.
-//   F11b A periodic edge with a barnes2014b option throws the exact message.
+//   F11b A periodic edge with a barnes2014b option throws the exact message;
+//       so does a no-flux edge (dispatch checks).
 //   parse_flat_resolution_choice round trip and exact error;
 //       declare_fill_flat_resolution_parameter's key and default.
 //
@@ -524,6 +525,19 @@ void check_descent(const std::string& name, const lsdtt::lsdtt_raster_cpu& dem,
               std::to_string(n_bad_low_step) + " bad low-edge");
     check("F3 " + name + ": every NO_FLOW cell is labelled with t >= 2 and mask >= 4",
           n_unlabelled == 0, std::to_string(n_unlabelled) + " cells");
+}
+
+// True when f throws std::invalid_argument whose what() contains needle.
+template <class F>
+bool expect_invalid_argument_containing(F f, const std::string& needle)
+{
+    try { f(); }
+    catch (const std::invalid_argument& e)
+    {
+        return std::string(e.what()).find(needle) != std::string::npos;
+    }
+    catch (...) { return false; }
+    return false;
 }
 
 // Runs compute_barnes2014b_flat_mask and returns the what() of the
@@ -2582,13 +2596,13 @@ void run_f14_checks()
             check("F14 " + tag + ": radix_hybrid queue",
                   same_raster_bits(lsdtt::fill_pits(r, s, inl, 0, radix),
                                    lsdtt::fill_pits(r, s, 0, radix)));
-            for (const std::string bc : {"oooo", "nnnn", "onon"})
+            for (const std::string bc : {"oooo", "nnon", "onon"})
                 check("F14 " + tag + ": boundary_conditions '" + bc + "'",
                       same_raster_bits(lsdtt::fill_pits(r, s, bc, inl),
                                        lsdtt::fill_pits(r, s, bc)));
-            check("F14 " + tag + ": boundary_conditions 'nnnn', radix_hybrid",
-                  same_raster_bits(lsdtt::fill_pits(r, s, std::string("nnnn"), inl, 0, radix),
-                                   lsdtt::fill_pits(r, s, std::string("nnnn"), 0, radix)));
+            check("F14 " + tag + ": boundary_conditions 'nnon', radix_hybrid",
+                  same_raster_bits(lsdtt::fill_pits(r, s, std::string("nnon"), inl, 0, radix),
+                                   lsdtt::fill_pits(r, s, std::string("nnon"), 0, radix)));
 
             const lsdtt::flat_resolution_result d =
                 lsdtt::fill_pits_with_flat_resolution(r, s, inl);
@@ -2657,17 +2671,27 @@ void run_barnes_dispatch_checks()
                   same_raster_bits(d.resolved, ref.resolved) && same_diagnostics(d, ref),
                   gradient_string(d) + " vs " + gradient_string(ref));
 
-            // The non-periodic boundary-conditions overload is the same path;
-            // the queue backend and n_threads do not change the result.
-            check("dispatch " + tag + ": 'nnnn' / 'oooo' overloads, radix queue, n_threads 3",
-                  same_raster_bits(lsdtt::fill_pits(r, 1.0e-4f, std::string("nnnn"), method),
+            // A boundary-conditions string of exit edges only ('o', 'b') is the
+            // same path; the queue backend and n_threads do not change the
+            // result. A no-flux edge is refused (the resolver treats the whole
+            // border as an exit); see unit_fill_closed_edges for the fill.
+            check("dispatch " + tag + ": 'nnnn' / 'onon' throw (no-flux edge)",
+                  expect_invalid_argument_containing(
+                      [&] { (void)lsdtt::fill_pits(r, 1.0e-4f, std::string("nnnn"), method); },
+                      "does not support no-flux boundary_conditions") &&
+                      expect_invalid_argument_containing(
+                          [&] { (void)lsdtt::fill_pits_with_flat_resolution(
+                                    r, 1.0e-4f, std::string("onon"), method); },
+                          "does not support no-flux boundary_conditions"));
+            check("dispatch " + tag + ": 'bbbb' / 'oooo' overloads, radix queue, n_threads 3",
+                  same_raster_bits(lsdtt::fill_pits(r, 1.0e-4f, std::string("bbbb"), method),
                                    ref.resolved) &&
                       same_raster_bits(
                           lsdtt::fill_pits(r, 1.0e-4f, std::string("oooo"), method, 3,
                                            lsdtt::priority_flood_queue_backend::radix_hybrid),
                           ref.resolved) &&
                       same_diagnostics(lsdtt::fill_pits_with_flat_resolution(
-                                           r, 1.0e-4f, std::string("onon"), method), ref));
+                                           r, 1.0e-4f, std::string("obob"), method), ref));
             check_routable("dispatch " + tag, got);
         }
     }
