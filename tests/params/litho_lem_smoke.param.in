@@ -50,3 +50,6 @@ section_y_coordinates: 40
 section_bottom_elevation_metres: -20
 section_top_elevation_metres: 30
 section_dz_metres: 0.5
+
+write_channel_network: true
+channel_network_threshold_contributing_pixels: 20

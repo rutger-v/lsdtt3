@@ -133,6 +133,21 @@ Controls how channel link geometry is sampled when fitting a bearing direction.
 | `link_sampling_min_nodes` | int | `2` | Minimum number of sampled nodes required to fit a bearing. Links with fewer nodes are skipped. |
 | `channel_link_bearing_sample_anchor` | string | `upstream_end` | Which end of the compact downstream link to anchor bearing sampling. `upstream_end` or `downstream_end`. |
 
+The bearing is the direction of the orthogonal (total least squares) line
+through the centres of the sampled pixels, pointed downstream. The junction
+angles use the same fit for each arm: the two donor links sampled from their
+downstream (junction) end and the receiver link from its upstream end, so with
+`full_link` a junction arm is the fit of the whole adjoining link.
+
+**Periodic boundaries.** Where a link crosses a periodic edge, its pixel
+coordinates are unwrapped before the fit and the length are computed:
+consecutive pixels of a link are D8 neighbours, so a step of more than one
+cell can only be a wrap across the edge. The link is measured and fitted
+along its real path, continuing past the edge, rather than on coordinates
+that jump by the width of the grid. (Before this was done, such a link came
+out as running along the periodic axis, with a length of about the grid
+width, and the junctions it joins got wrong angles.)
+
 ---
 
 ## Step 6: Channel-link bearing analysis
@@ -145,6 +160,23 @@ One record is written per analysed compact downstream link. Attributes include: 
 | `write_vector_format` | string | `flatgeobuf` | Record-output format: `flatgeobuf` / `fgb`, `gpkg`, or `csv`. |
 | `write_channel_link_bearing_vectors` | bool | `false` | `<write_fname>_channel_link_bearing_vectors.<ext>` — short line features for visual QA in a GIS. CSV is not supported for vector outputs. |
 | `qa_write_vector_format` | string | `same_as_write_vector_format` | Override for line-based QA layers: `flatgeobuf` / `fgb` or `gpkg`. |
+| `write_channel_link_fit_lines` | bool | `false` | `<write_fname>_channel_link_fit_lines.csv` — the fitted straight segment of every analysed link, always CSV (see below). |
+
+`_channel_link_fit_lines.csv` has one row per fitted link:
+
+| Column | Meaning |
+|---|---|
+| `upstream_junction`, `downstream_junction` | The link, as in `_channel_link_bearings`. |
+| `stream_order` | Strahler order of the link. |
+| `n_nodes_used` | Pixels the line was fitted to. |
+| `bearing_deg` | The bearing of the fit (from true north with `bearings_relative_to_true_north`). |
+| `fit_linearity` | As in `_channel_link_bearings`. |
+| `x0, y0, x1, y1` | The fitted line drawn over the sampled pixels: through their centroid, from the first to the last pixel's projection onto the line. `(x0, y0)` is the upstream end. Grid coordinates in the raster CRS. |
+| `crosses_periodic_edge` | 1 if the link wraps a periodic edge. Its segment is in the unwrapped coordinates, so it can reach up to the link's length beyond the grid edge. |
+
+Unlike `write_channel_link_bearing_vectors` (short display arrows of a third
+of the mean link length), these are the lines the bearings and junction
+angles are computed from.
 
 The whole network can be written too, so maps can show analysed links and
 junctions against the rest:
@@ -697,6 +729,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `write_channel_link_bearings` | `bool` | `false` | `switch` | - | Write channel-link bearing output. | Writes one record per analysed compact downstream link. bearing_rad and bearing_deg are clockwise from grid north, or from true north (at the link's representative point) with bearings_relative_to_true_north; direction_x and direction_y stay grid components. |
+| `write_channel_link_fit_lines` | `bool` | `false` | `switch` | - | Write the fitted straight segment of every analysed link as CSV. | &lt;write_fname&gt;_channel_link_fit_lines.csv, one row per link: upstream_junction, downstream_junction, stream_order, n_nodes_used, bearing_deg, fit_linearity, x0, y0, x1, y1, crosses_periodic_edge. The segment is the line fitted to the link's sampled nodes (the one that gives bearing_deg, and with link_sampling_mode full_link also the junction-angle arms), drawn through their centroid from the first to the last node's projection; (x0, y0) is the upstream end, in the raster CRS. Links that cross a periodic edge are fitted on coordinates continuous across it, so their segment can reach up to the link's length beyond the grid edge (crosses_periodic_edge = 1). bearing_deg follows bearings_relative_to_true_north; the coordinates stay grid coordinates. Always CSV, whatever write_vector_format. |
 
 ### Output
 

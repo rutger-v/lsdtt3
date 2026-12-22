@@ -514,6 +514,29 @@ int main(int argc, char* argv[])
         "contour lines at the units_csv top_level values.",
         "Outputs", "switch", ""};
 
+    // --- Channel network ---
+    bool_default_map["write_channel_network"] = false;
+    help_map["write_channel_network"] = {
+        "bool", "false", "Write the channel network with each elevation output.",
+        "Channels are the pixels with at least "
+        "channel_network_threshold_contributing_pixels contributing pixels "
+        "(the pixel itself included), routed D8 (steepest descent) on the "
+        "model surface of that frame as it is: no pit filling. A pit or flat "
+        "pixel with no lower neighbour ends the flow there. Boundaries follow "
+        "boundary_conditions, so channels wrap across periodic edges. "
+        "<frame>_channel_network.tif holds the drainage area (m^2) on channel "
+        "pixels, nodata elsewhere; <frame>_channel_network.csv lists every "
+        "channel pixel with its D8 receiver (blank where the flow leaves the "
+        "grid or ends in a pit), drainage area and contributing pixels. The "
+        "network is D8 whatever fluvial_incision_model is.",
+        "Channel network", "switch", ""};
+
+    int_default_map["channel_network_threshold_contributing_pixels"] = 50;
+    help_map["channel_network_threshold_contributing_pixels"] = {
+        "int", "50", "Contributing pixels (itself included) for a pixel to be a channel.",
+        "Drainage area threshold = this x cell_size_metres^2. Must be >= 1.",
+        "Channel network", "param", "write_channel_network"};
+
     // --- Cross-sections ---
     string_default_map["section_x_coordinates"] = "";
     help_map["section_x_coordinates"] = {
@@ -921,6 +944,9 @@ int main(int argc, char* argv[])
     int section_levels = 0;
     try
     {
+        if (bf.at("write_channel_network"))
+            require(ifs.at("channel_network_threshold_contributing_pixels") >= 1,
+                    "channel_network_threshold_contributing_pixels must be >= 1");
         const std::vector<double> xs =
             parse_coordinate_list(sf.at("section_x_coordinates"), "section_x_coordinates");
         const std::vector<double> ys =
@@ -1144,6 +1170,58 @@ int main(int argc, char* argv[])
         }
     };
     bool section_top_warned = false;
+    // The D8 channel network of `surface` (unfilled), for one output frame.
+    auto write_channel_network = [&](const lsdtt::lsdtt_raster_cpu& surface,
+                                     const std::string& frame)
+    {
+        lsdtt::lsdtt_flowinfo_options flow_options;
+        flow_options.boundary_conditions = sf.at("boundary_conditions");
+        flow_options.build_s_vector = false;
+        flow_options.allow_pits_as_outlets = true;   // no filling: pits end channels
+        flow_options.n_threads = ifs.at("n_threads");
+        const lsdtt::lsdtt_flowinfo flow(surface.get_data_array(), surface.get_mask_array(),
+                                         surface.get_meta(), flow_options);
+        // Weight 1 per valid cell counts contributing pixels, itself included
+        // (the default weight is the cell area).
+        std::vector<double> ones(n_cells, 0.0);
+        for (std::size_t i = 0; i < n_cells; ++i)
+            if (valid[i]) ones[i] = 1.0;
+        const std::vector<double> pixels = flow.accumulate(ones);
+        const double cell_area = meta.cell_size * meta.pixel_height();
+        const double threshold =
+            static_cast<double>(ifs.at("channel_network_threshold_contributing_pixels"));
+        const float nodata = static_cast<float>(meta.no_data_value);
+
+        std::vector<float> area(n_cells, nodata);
+        std::ofstream csv(diagnostic_path("", frame, "_channel_network", ".csv"));
+        csv << "column,row,x,y,receiver_column,receiver_row,receiver_x,receiver_y,"
+               "drainage_area_m2,contributing_pixels\n" << std::setprecision(12);
+        std::size_t n_channel = 0;
+        for (std::size_t i = 0; i < n_cells; ++i)
+        {
+            if (!valid[i] || pixels[i] < threshold) continue;
+            ++n_channel;
+            area[i] = static_cast<float>(pixels[i] * cell_area);
+            const int r = static_cast<int>(i / static_cast<std::size_t>(meta.n_cols));
+            const int c = static_cast<int>(i % static_cast<std::size_t>(meta.n_cols));
+            csv << c << "," << r << "," << lsdtt::lsdtt_cell_centre_x(meta, c) << ","
+                << lsdtt::lsdtt_cell_centre_y(meta, r) << ",";
+            const std::int64_t rec = flow.receiver_of_unchecked(static_cast<std::int64_t>(i));
+            if (rec >= 0 && static_cast<std::size_t>(rec) != i)
+            {
+                const int rr = static_cast<int>(rec / meta.n_cols);
+                const int rc = static_cast<int>(rec % meta.n_cols);
+                csv << rc << "," << rr << "," << lsdtt::lsdtt_cell_centre_x(meta, rc) << ","
+                    << lsdtt::lsdtt_cell_centre_y(meta, rr);
+            }
+            else
+                csv << ",,,";
+            csv << "," << pixels[i] * cell_area << "," << pixels[i] << "\n";
+        }
+        loader.write_full(area, meta, diagnostic_path("", frame, "_channel_network", ".tif"),
+                          geology_format);
+        return n_channel;
+    };
     // Geology rasters for one output frame, from the unit grid of `surface`.
     auto write_geology = [&](const lsdtt::lsdtt_raster_cpu& surface,
                              const std::vector<int>& units,
@@ -1245,6 +1323,10 @@ int main(int argc, char* argv[])
             loader.write_full(out, meta, diagnostic_path("", frame, "_phi", ".tif"),
                               geology_format);
         }
+        if (bf.at("write_channel_network") && write_channel_network(surface, frame) == 0)
+            std::cout << "NOTE: no channel pixels in frame " << frame << " (fewer than "
+                      << ifs.at("channel_network_threshold_contributing_pixels")
+                      << " contributing pixels everywhere); the channel network files are empty.\n";
     };
 
     std::vector<int> surface_units;

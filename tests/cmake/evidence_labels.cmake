@@ -554,6 +554,7 @@ endforeach()
 lsdtt_evidence(unit_channel_bearing_statistics_isotropic_null unit property)
 lsdtt_evidence(unit_channel_profile_attributes unit exact_solution property)  # P2 one cell per cell; P3/P4
 lsdtt_evidence(unit_link_length_periodic unit exact_solution)
+lsdtt_evidence(unit_channel_link_bearing_periodic unit metamorphic property)
 lsdtt_evidence(unit_channel_threshold_units unit exact_solution)
 lsdtt_evidence(unit_drainage_area_exceedance_ols unit characterisation)  # old ols_fit vs new
 lsdtt_evidence(unit_lithology_channel_network_stats unit exact_solution)

@@ -2717,6 +2717,10 @@ add_lsdtt_cli_smoke_test(
     --expect ll_modelled_section_x25_unit_code.tif
     --expect ll_modelled_section_x25_unit_code.qml
     --expect ll_modelled_section_y41_profile.csv
+    --expect ll_initial_channel_network.tif
+    --expect ll_model_iteration_10_channel_network.csv
+    --expect ll_modelled_channel_network.tif
+    --expect-file-contains "ll_modelled_channel_network.csv:column,row,x,y,receiver_column,receiver_row,receiver_x,receiver_y,drainage_area_m2,contributing_pixels"
     --expect-file-contains "ll_modelled_section_y41_profile.csv:distance,along,x,y,column,row,surface_elevation,cumulative_uplift,surface_code,surface_name"
     --expect-raster-size ll_modelled_section_x25_unit_code.tif:40x100
     --expect-raster-size ll_modelled_section_y41_unit_code.tif:50x100
@@ -8443,6 +8447,17 @@ add_test(NAME unit_link_length_periodic
          COMMAND lsdtt-test-link-length-periodic
                  ${CMAKE_CURRENT_BINARY_DIR}/link_length_output)
 lsdtt_set_tests_properties(unit_link_length_periodic PROPERTIES LABELS "network")
+
+# Channel-link bearings, fitted segments and junction angles under periodic
+# boundaries: links that wrap an edge are fitted on continuous coordinates, so
+# moving the seam (rolling the DEM) leaves every bearing and angle unchanged.
+add_executable(lsdtt-test-channel-link-bearing-periodic cpp/test_channel_link_bearing_periodic.cpp)
+target_link_libraries(lsdtt-test-channel-link-bearing-periodic PRIVATE lsdtt3_cpu)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/channel_link_bearing_periodic_output)
+add_test(NAME unit_channel_link_bearing_periodic
+         COMMAND lsdtt-test-channel-link-bearing-periodic
+                 ${CMAKE_CURRENT_BINARY_DIR}/channel_link_bearing_periodic_output)
+lsdtt_set_tests_properties(unit_channel_link_bearing_periodic PROPERTIES LABELS "network")
 
 # Multipart geometry on read.
 add_executable(lsdtt-test-multipart-geometry cpp/test_multipart_geometry.cpp)

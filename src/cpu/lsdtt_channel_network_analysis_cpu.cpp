@@ -13,6 +13,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
+#include <iomanip>
 #include <stdexcept>
 #include <vector>
 #include <limits>
@@ -696,15 +698,46 @@ lsdtt_traced_channel_link trace_channel_link_between_junctions(
         );
     }
 
+    // Consecutive nodes are D8 neighbours, so a row or column step larger
+    // than one cell can only be a wrap across a periodic edge: undo it, so
+    // the coordinates (and the length and fitted direction) follow the real
+    // path rather than jumping across the grid.
     traced.xy.reserve(traced.flats.size());
-    for (const std::int64_t flat : traced.flats)
     {
-        const int row = flow.row_from_flat_unchecked(flat);
-        const int col = flow.col_from_flat_unchecked(flat);
-
-        traced.xy.push_back(
-            cell_center_from_row_col(flow.meta(), row, col)
-        );
+        const int n_rows = flow.n_rows();
+        const int n_cols = flow.n_cols();
+        auto unwrap = [](int step, int n)
+        {
+            if (step > 1)  return step - n;
+            if (step < -1) return step + n;
+            return step;
+        };
+        int prev_row = 0, prev_col = 0;     // raw, in the grid
+        int cont_row = 0, cont_col = 0;     // continuous
+        for (std::size_t i = 0; i < traced.flats.size(); ++i)
+        {
+            const int row = flow.row_from_flat_unchecked(traced.flats[i]);
+            const int col = flow.col_from_flat_unchecked(traced.flats[i]);
+            if (i == 0)
+            {
+                cont_row = row;
+                cont_col = col;
+            }
+            else
+            {
+                const int drow = unwrap(row - prev_row, n_rows);
+                const int dcol = unwrap(col - prev_col, n_cols);
+                if (drow != row - prev_row || dcol != col - prev_col)
+                    traced.crosses_periodic_edge = true;
+                cont_row += drow;
+                cont_col += dcol;
+            }
+            prev_row = row;
+            prev_col = col;
+            traced.xy.push_back(
+                cell_center_from_row_col(flow.meta(), cont_row, cont_col)
+            );
+        }
     }
 
     traced.cumulative_distance_from_upstream_metres =
@@ -962,6 +995,29 @@ lsdtt_channel_bearing_fit fit_channel_bearing_to_sampled_link(
     result.direction_x   = direction_x;
     result.direction_y   = direction_y;
     result.fit_linearity = fit.linearity_ratio;
+
+    {
+        double cx = 0.0, cy = 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            cx += x[i];
+            cy += y[i];
+        }
+        cx /= static_cast<double>(x.size());
+        cy /= static_cast<double>(y.size());
+        double t_min = std::numeric_limits<double>::infinity();
+        double t_max = -std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            const double t = (x[i] - cx) * direction_x + (y[i] - cy) * direction_y;
+            t_min = std::min(t_min, t);
+            t_max = std::max(t_max, t);
+        }
+        result.fit_x0 = cx + t_min * direction_x;
+        result.fit_y0 = cy + t_min * direction_y;
+        result.fit_x1 = cx + t_max * direction_x;
+        result.fit_y1 = cy + t_max * direction_y;
+    }
     result.bearing_rad   = bearing_clockwise_from_north(direction_x, direction_y);
     result.bearing_deg   = result.bearing_rad * 180.0 / std::acos(-1.0);
 
@@ -1055,6 +1111,11 @@ std::vector<lsdtt_channel_link_bearing> calculate_channel_link_bearings(
         record.bearing_rad   = fit.bearing_rad;
         record.bearing_deg   = fit.bearing_deg;
         record.fit_linearity = fit.fit_linearity;
+        record.fit_x0 = fit.fit_x0;
+        record.fit_y0 = fit.fit_y0;
+        record.fit_x1 = fit.fit_x1;
+        record.fit_y1 = fit.fit_y1;
+        record.crosses_periodic_edge = traced_link.crosses_periodic_edge;
 
         if (!sampled_link.empty())
         {
@@ -1064,11 +1125,12 @@ std::vector<lsdtt_channel_link_bearing> calculate_channel_link_bearings(
             record.representative_flat =
                 sampled_link.flats[mid];
 
-            record.representative_x =
-                sampled_link.xy[mid].x;
-
-            record.representative_y =
-                sampled_link.xy[mid].y;
+            // In-grid position (sampled_link.xy is continuous across
+            // periodic edges and can lie outside the grid).
+            const lsdtt_xy representative =
+                flat_to_xy(flow, sampled_link.flats[mid]);
+            record.representative_x = representative.x;
+            record.representative_y = representative.y;
         }
 
         record.sampled_flats = sampled_link.flats;
@@ -1651,7 +1713,13 @@ void write_channel_link_bearings(
                 record.fit_linearity
             };
         append_extra_values(values, extra, static_cast<std::size_t>(&record - records.data()));
-        loader.write_line(traced.xy, values);
+        // In-grid pixel centres, as this layer always had (traced.xy is
+        // continuous across periodic edges).
+        std::vector<lsdtt_xy> grid_xy;
+        grid_xy.reserve(traced.flats.size());
+        for (const std::int64_t flat : traced.flats)
+            grid_xy.push_back(flat_to_xy(flow, flat));
+        loader.write_line(grid_xy, values);
     }
 
     loader.finish_vector_write();
@@ -2003,6 +2071,39 @@ void write_junction_angle_data(
 // -----------------------------------------------------------------------------
 // write_channel_link_bearing_vectors
 // -----------------------------------------------------------------------------
+void write_channel_link_fit_lines_csv(
+    const std::vector<lsdtt_channel_link_bearing>& records,
+    const std::string&                             out_path
+)
+{
+    std::ofstream out(out_path);
+    if (!out)
+    {
+        throw std::runtime_error(
+            "write_channel_link_fit_lines_csv: cannot open " + out_path);
+    }
+    out << "upstream_junction,downstream_junction,stream_order,n_nodes_used,"
+           "bearing_deg,fit_linearity,x0,y0,x1,y1,crosses_periodic_edge\n";
+    out << std::setprecision(15);
+    for (const auto& r : records)
+    {
+        if (r.empty() || !std::isfinite(r.fit_x0) || !std::isfinite(r.fit_x1))
+        {
+            continue;
+        }
+        out << r.upstream_junction << ',' << r.downstream_junction << ','
+            << r.stream_order << ',' << r.n_nodes_used << ','
+            << r.bearing_deg << ',' << r.fit_linearity << ','
+            << r.fit_x0 << ',' << r.fit_y0 << ',' << r.fit_x1 << ',' << r.fit_y1 << ','
+            << (r.crosses_periodic_edge ? 1 : 0) << '\n';
+    }
+    if (!out)
+    {
+        throw std::runtime_error(
+            "write_channel_link_fit_lines_csv: write failed for " + out_path);
+    }
+}
+
 void write_channel_link_bearing_vectors(
     const std::vector<lsdtt_channel_link_bearing>& records,
     const lsdtt_flow_base&                         flow,

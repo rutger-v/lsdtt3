@@ -421,6 +421,35 @@ The run log lists the units and the structure (with the limb dips of every
 fold) at the start, and the share of the final surface covered by each unit
 name at the end.
 
+## Channel network
+
+With `write_channel_network: true`, every elevation output (initial,
+intermediate and final frames) also writes the channel network of that
+surface:
+
+```text
+write_channel_network: true
+channel_network_threshold_contributing_pixels: 50
+```
+
+A pixel is a channel when at least
+`channel_network_threshold_contributing_pixels` pixels drain through it, the
+pixel itself included (a drainage-area threshold of that number times the cell
+area). Flow is routed D8 (steepest descent) on the model surface of the frame
+**as it is, without pit filling**: a pit or flat pixel with no lower neighbour
+ends the flow there. Boundaries follow `boundary_conditions`, so channels wrap
+across periodic edges. The network is D8 whatever `fluvial_incision_model` the
+model uses, so with `dinf` it is a single-flow-direction view of the surface,
+not the routing of the incision step.
+
+| File | Content |
+|---|---|
+| `<write_fname><frame>_channel_network.tif` | Drainage area (m²) on channel pixels, nodata elsewhere. |
+| `<write_fname><frame>_channel_network.csv` | One row per channel pixel: `column, row, x, y, receiver_column, receiver_row, receiver_x, receiver_y, drainage_area_m2, contributing_pixels`. The receiver is the D8 downstream pixel; it is blank where the flow leaves the grid or ends in a pit. Across a periodic edge the receiver is on the opposite side of the grid. |
+
+If no pixel reaches the threshold, the files are written empty and the run
+log notes it.
+
 ## Cross-sections
 
 `lsdtt-litho-lem` can write vertical cross-sections through the model at a
@@ -671,6 +700,13 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `intermediate_hillshade_write_path` | `string` | - | `io` | - | Optional directory for hillshade outputs. | Empty uses write_path. |
 | `intermediate_drainage_area_write_path` | `string` | - | `io` | - | Optional directory for drainage-area outputs. | Empty uses write_path. |
 | `write_intermediate_png_sidecars` | `bool` | `false` | `switch` | - | Keep PNG georeferencing sidecars. | False removes .wld/.pgw and .aux.xml sidecars after writing. |
+
+### Channel network
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `write_channel_network` | `bool` | `false` | `switch` | - | Write the channel network with each elevation output. | Channels are the pixels with at least channel_network_threshold_contributing_pixels contributing pixels (the pixel itself included), routed D8 (steepest descent) on the model surface of that frame as it is: no pit filling. A pit or flat pixel with no lower neighbour ends the flow there. Boundaries follow boundary_conditions, so channels wrap across periodic edges. &lt;frame&gt;_channel_network.tif holds the drainage area (m^2) on channel pixels, nodata elsewhere; &lt;frame&gt;_channel_network.csv lists every channel pixel with its D8 receiver (blank where the flow leaves the grid or ends in a pit), drainage area and contributing pixels. The network is D8 whatever fluvial_incision_model is. |
+| `channel_network_threshold_contributing_pixels` | `int` | `50` | `param` | `write_channel_network` | Contributing pixels (itself included) for a pixel to be a channel. | Drainage area threshold = this x cell_size_metres^2. Must be &gt;= 1. |
 
 ### Cross-sections
 

@@ -81,10 +81,18 @@ struct lsdtt_traced_channel_link
     std::int64_t downstream_flat = -1;
 
     std::vector<std::int64_t> flats;
+    // Pixel centres along the link, CONTINUOUS across periodic edges: a step
+    // that wraps a periodic boundary is unwrapped (the point is placed one
+    // cell beyond the edge, outside the grid, instead of on the opposite
+    // side), so lengths and fitted directions are those of the real path.
+    // For the in-grid position of a node use flats.
     std::vector<lsdtt_xy>     xy;
     std::vector<double>       cumulative_distance_from_upstream_metres;
 
     double total_length_metres = 0.0;
+
+    // True when the link wraps a periodic boundary somewhere.
+    bool crosses_periodic_edge = false;
 
     bool empty() const noexcept
     {
@@ -176,6 +184,16 @@ struct lsdtt_channel_bearing_fit
 
     double fit_linearity = std::numeric_limits<double>::quiet_NaN();
 
+    // The fitted line drawn over the sampled nodes: through their centroid,
+    // along the (downstream) fitted direction, from the smallest to the
+    // largest projection of a node onto it. (x0, y0) is the upstream end. In
+    // the continuous coordinates of lsdtt_traced_channel_link::xy, so a link
+    // that crosses a periodic edge can reach outside the grid.
+    double fit_x0 = std::numeric_limits<double>::quiet_NaN();
+    double fit_y0 = std::numeric_limits<double>::quiet_NaN();
+    double fit_x1 = std::numeric_limits<double>::quiet_NaN();
+    double fit_y1 = std::numeric_limits<double>::quiet_NaN();
+
     bool empty() const noexcept
     {
         return !valid;
@@ -208,8 +226,17 @@ struct lsdtt_channel_link_bearing
 
     double fit_linearity = std::numeric_limits<double>::quiet_NaN();
 
+    // The fitted segment (see lsdtt_channel_bearing_fit::fit_x0) and whether
+    // the link crosses a periodic edge.
+    double fit_x0 = std::numeric_limits<double>::quiet_NaN();
+    double fit_y0 = std::numeric_limits<double>::quiet_NaN();
+    double fit_x1 = std::numeric_limits<double>::quiet_NaN();
+    double fit_y1 = std::numeric_limits<double>::quiet_NaN();
+    bool crosses_periodic_edge = false;
+
     // Representative point used for visual bearing-vector output.
-    // This is taken from the centre sampled node of the fitted link segment.
+    // This is the in-grid centre of the middle sampled node of the fitted
+    // link segment.
     std::int64_t representative_flat = -1;
 
     double representative_x = std::numeric_limits<double>::quiet_NaN();
@@ -434,6 +461,19 @@ void write_channel_link_bearings(
     const std::string&                             layer_name = "channel_link_bearings",
     bool                                           spatial_index = true,
     const lsdtt_channel_record_extra_columns*      extra = nullptr
+);
+
+// -----------------------------------------------------------------------------
+// Write the fitted segment of every link as CSV, one row per record:
+//   upstream_junction, downstream_junction, stream_order, n_nodes_used,
+//   bearing_deg, fit_linearity, x0, y0, x1, y1, crosses_periodic_edge
+// (x0, y0) is the upstream end; coordinates are in the raster CRS and
+// continuous across periodic edges (see lsdtt_channel_bearing_fit::fit_x0).
+// Empty and unfitted records are skipped.
+// -----------------------------------------------------------------------------
+void write_channel_link_fit_lines_csv(
+    const std::vector<lsdtt_channel_link_bearing>& records,
+    const std::string&                             out_path
 );
 
 // -----------------------------------------------------------------------------

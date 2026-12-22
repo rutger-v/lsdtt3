@@ -244,6 +244,23 @@ int main(int argc, char* argv[])
         "direction_x and direction_y stay grid components.",
         "Bearing outputs", "switch", ""};
 
+    bool_default_map["write_channel_link_fit_lines"] = false;
+    help_map["write_channel_link_fit_lines"] = {"bool","false",
+        "Write the fitted straight segment of every analysed link as CSV.",
+        "<write_fname>_channel_link_fit_lines.csv, one row per link: "
+        "upstream_junction, downstream_junction, stream_order, n_nodes_used, "
+        "bearing_deg, fit_linearity, x0, y0, x1, y1, crosses_periodic_edge. "
+        "The segment is the line fitted to the link's sampled nodes (the one that "
+        "gives bearing_deg, and with link_sampling_mode full_link also the "
+        "junction-angle arms), drawn through their centroid from the first to the "
+        "last node's projection; (x0, y0) is the upstream end, in the raster CRS. "
+        "Links that cross a periodic edge are fitted on coordinates continuous "
+        "across it, so their segment can reach up to the link's length beyond "
+        "the grid edge (crosses_periodic_edge = 1). bearing_deg follows "
+        "bearings_relative_to_true_north; the coordinates stay grid coordinates. "
+        "Always CSV, whatever write_vector_format.",
+        "Bearing outputs", "switch", ""};
+
     lsdtt::declare_vector_output_format_parameter(string_default_map, help_map);
     help_map["write_vector_format"] = {"string", "flatgeobuf",
         "Format for record-oriented network outputs.",
@@ -762,6 +779,7 @@ int main(int argc, char* argv[])
 
 
     const bool do_link_bearings      = bf["write_channel_link_bearings"];
+    const bool do_link_fit_lines     = bf["write_channel_link_fit_lines"];
     const bool do_junction_angles    = bf["write_junction_angles"];
     const bool do_strahler_channels  = bf["write_strahler_channels"];
     const bool do_tokunaga_channels  = bf["write_tokunaga_channels"];
@@ -786,6 +804,7 @@ int main(int argc, char* argv[])
 
     const bool do_any_output =
         do_link_bearings                  ||
+        do_link_fit_lines                 ||
         do_link_bearing_vectors           ||
         do_junction_angles                ||
         do_junction_angle_bearing_vectors ||
@@ -2015,7 +2034,7 @@ int main(int argc, char* argv[])
     // -------------------------------------------------------------------------
     std::vector<lsdtt::lsdtt_channel_link_bearing> bearing_records;
 
-    if (do_link_bearings || do_link_bearing_vectors || do_bearing_statistics)
+    if (do_link_bearings || do_link_fit_lines || do_link_bearing_vectors || do_bearing_statistics)
     {
         std::cout << "\n--- Channel-link bearing analysis ---\n";
 
@@ -2081,6 +2100,25 @@ int main(int argc, char* argv[])
         catch (const std::exception& e)
         {
             std::cerr << "FATAL: writing channel-link bearings failed: "
+                      << e.what() << "\n";
+            return 1;
+        }
+    }
+
+    if (do_link_fit_lines)
+    {
+        const std::string output_file =
+            pp.make_output_path("_channel_link_fit_lines", ".csv");
+
+        std::cout << "Writing: " << output_file << "\n";
+
+        try
+        {
+            lsdtt::write_channel_link_fit_lines_csv(bearing_records_out, output_file);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: writing channel-link fit lines failed: "
                       << e.what() << "\n";
             return 1;
         }
